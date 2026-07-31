@@ -1,0 +1,110 @@
+services:
+  # ==================== 基础设施 ====================
+  mysql:
+    image: mysql:8.0
+    container_name: oa-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-123456wang566}
+      TZ: Asia/Shanghai
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./sql:/docker-entrypoint-initdb.d
+      - ./my.cnf:/etc/mysql/conf.d/my.cnf
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: oa-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+
+  nacos:
+    image: nacos/nacos-server:v2.4.0
+    container_name: oa-nacos
+    environment:
+      - MODE=standalone
+      - PREFER_HOST_MODE=hostname
+    ports:
+      - "8848:8848"
+      - "9848:9848"
+      - "9849:9849"
+    volumes:
+      - nacos-data:/home/nacos/data
+      - nacos-logs:/home/nacos/logs
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  # ==================== 后端服务 ====================
+  oa-gateway:
+    build:
+      context: ./oa-gateway
+      dockerfile: Dockerfile
+    container_name: oa-gateway
+    ports:
+      - "8080:8080"
+    environment:
+      - NACOS_ADDR=nacos:8848
+      - REDIS_HOST=redis
+    depends_on:
+      - nacos
+      - redis
+
+  oa-system-service:
+    build:
+      context: ./oa-system-service
+      dockerfile: Dockerfile
+    container_name: oa-system-service
+    environment:
+      - NACOS_ADDR=nacos:8848
+      - DB_HOST=mysql
+      - DB_PORT=3306
+      - DB_USER=root
+      - DB_PASSWORD=${DB_PASSWORD:-123456wang566}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      nacos:
+        condition: service_started
+
+  oa-business-service:
+    build:
+      context: ./oa-business-service
+      dockerfile: Dockerfile
+    container_name: oa-business-service
+    environment:
+      - NACOS_ADDR=nacos:8848
+      - DB_HOST=mysql
+      - DB_PORT=3306
+      - DB_USER=root
+      - DB_PASSWORD=${DB_PASSWORD:-123456wang566}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      nacos:
+        condition: service_started
+
+  # ==================== 前端 ====================
+  oa-frontend:
+    build:
+      context: ./oa-frontend
+      dockerfile: Dockerfile
+    container_name: oa-frontend
+    ports:
+      - "80:80"
+    depends_on:
+      - oa-gateway
+
+volumes:
+  mysql-data:
+  redis-data:
+  nacos-data:
+  nacos-logs:

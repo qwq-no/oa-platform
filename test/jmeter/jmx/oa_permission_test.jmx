@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<jmeterTestPlan version="1.2" properties="5.0" jmeter="5.6.3">
+  <hashTree>
+    <TestPlan guiclass="TestPlanGui" testclass="TestPlan" testname="OA — 全功能权限测试">
+      <stringProp name="TestPlan.comments">setUp 创建部门+各角色用户 → 5角色遍历全部接口，调用方 8080 Gateway，验证两层权限控制</stringProp>
+      <boolProp name="TestPlan.serialize_threadgroups">true</boolProp>
+      <boolProp name="TestPlan.tearDown_on_shutdown">true</boolProp>
+      <elementProp name="TestPlan.user_defined_variables" elementType="Arguments">
+        <collectionProp name="Arguments.arguments">
+          <elementProp name="HOST" elementType="Argument"><stringProp name="Argument.name">HOST</stringProp><stringProp name="Argument.value">localhost</stringProp></elementProp>
+          <elementProp name="PORT" elementType="Argument"><stringProp name="Argument.name">PORT</stringProp><stringProp name="Argument.value">8080</stringProp></elementProp>
+        </collectionProp>
+      </elementProp>
+    </TestPlan>
+    <hashTree>
+
+      <!-- ============================ setUp ============================ -->
+      <SetupThreadGroup guiclass="SetupThreadGroupGui" testclass="SetupThreadGroup" testname="setUp-初始化">
+        <intProp name="ThreadGroup.num_threads">1</intProp><intProp name="ThreadGroup.ramp_time">1</intProp>
+        <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
+        <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController">
+          <stringProp name="LoopController.loops">1</stringProp><boolProp name="LoopController.continue_forever">false</boolProp>
+        </elementProp>
+      </SetupThreadGroup>
+      <hashTree>
+        <HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="全局Header"><collectionProp name="HeaderManager.headers">
+          <elementProp name="" elementType="Header"><stringProp name="Header.name">Content-Type</stringProp><stringProp name="Header.value">application/json</stringProp></elementProp>
+        </collectionProp></HeaderManager><hashTree/>
+
+        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="S1-Admin登录"><stringProp name="HTTPSampler.domain">${HOST}</stringProp><stringProp name="HTTPSampler.port">${PORT}</stringProp><stringProp name="HTTPSampler.path">/api/auth/login</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><boolProp name="HTTPSampler.postBodyRaw">true</boolProp><elementProp name="HTTPsampler.Arguments" elementType="Arguments"><collectionProp name="Arguments.arguments"><elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.value">{&quot;username&quot;:&quot;admin&quot;,&quot;password&quot;:&quot;admin123&quot;}</stringProp></elementProp></collectionProp></elementProp></HTTPSamplerProxy>
+        <hashTree><tokExtract var="adminToken"/></hashTree>
+
+        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="S2-创建部门-公司"><stringProp name="HTTPSampler.domain">${HOST}</stringProp><stringProp name="HTTPSampler.port">${PORT}</stringProp><stringProp name="HTTPSampler.path">/api/departments</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><boolProp name="HTTPSampler.postBodyRaw">true</boolProp><elementProp name="HTTPsampler.Arguments" elementType="Arguments"><collectionProp name="Arguments.arguments"><elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.value">{&quot;name&quot;:&quot;公司&quot;,&quot;sortOrder&quot;:1}</stringProp></elementProp></collectionProp></elementProp></HTTPSamplerProxy>
+        <hashTree><authHdr token="adminToken"/><hashTree/><jsr223 label="存rootDeptId" code="def r=prev.getResponseDataAsString();def m=r=~/(?s)\{.*?&quot;id&quot;:&quot;([^&quot;]+)&quot;.*?&quot;name&quot;:&quot;公司&quot;/;if(m){props.put('rootDeptId',m[0][1])}"/></hashTree>
+
+        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="S3-创建部门-技术部"><stringProp name="HTTPSampler.domain">${HOST}</stringProp><stringProp name="HTTPSampler.port">${PORT}</stringProp><stringProp name="HTTPSampler.path">/api/departments</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><boolProp name="HTTPSampler.postBodyRaw">true</boolProp><elementProp name="HTTPsampler.Arguments" elementType="Arguments"><collectionProp name="Arguments.arguments"><elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.value">{&quot;name&quot;:&quot;技术部&quot;,&quot;parentId&quot;:&quot;${__P(rootDeptId)}&quot;,&quot;sortOrder&quot;:1}</stringProp></elementProp></collectionProp></elementProp></HTTPSamplerProxy>
+        <hashTree><authHdr token="adminToken"/><hashTree/><jsr223 label="存techDeptId" code="def r=prev.getResponseDataAsString();def m=r=~/(?s)\{.*?&quot;id&quot;:&quot;([^&quot;]+)&quot;.*?&quot;name&quot;:&quot;技术部&quot;/;if(m){props.put('techDeptId',m[0][1])}"/></hashTree>
+
+        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="S4-创建部门-人事部"><stringProp name="HTTPSampler.domain">${HOST}</stringProp><stringProp name="HTTPSampler.port">${PORT}</stringProp><stringProp name="HTTPSampler.path">/api/departments</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><boolProp name="HTTPSampler.postBodyRaw">true</boolProp><elementProp name="HTTPsampler.Arguments" elementType="Arguments"><collectionProp name="Arguments.arguments"><elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.value">{&quot;name&quot;:&quot;人事部&quot;,&quot;parentId&quot;:&quot;${__P(rootDeptId)}&quot;,&quot;sortOrder&quot;:2}</stringProp></elementProp></collectionProp></elementProp></HTTPSamplerProxy>
+        <hashTree><authHdr token="adminToken"/><hashTree/><jsr223 label="存hrDeptId" code="def r=prev.getResponseDataAsString();def m=r=~/(?s)\{.*?&quot;id&quot;:&quot;([^&quot;]+)&quot;.*?&quot;name&quot;:&quot;人事部&quot;/;if(m){props.put('hrDeptId',m[0][1])}"/></hashTree>
+
+        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="S5-创建Boss(admin角色)"><stringProp name="HTTPSampler.domain">${HOST}</stringProp><stringProp name="HTTPSampler.port">${PORT}</stringProp><stringProp name="HTTPSampler.path">/api/employees</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><boolProp name="HTTPSampler.postBodyRaw">true</boolProp><elementProp name="HTTPsampler.Arguments" elementType="Arguments"><collectionProp name="Arguments.arguments"><elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.value">{&quot;employeeNo&quot;:&quot;BOSS001&quot;,&quot;realName&quot;:&quot;张老板&quot;,&quot;departmentId&quot;:&quot;${__P(rootDeptId)}&quot;,&quot;roleIds&quot;:[&quot;r1&quot;]}</stringProp></elementProp></collectionProp></elementProp></HTTPSamplerProxy>
+        <hashTree><authHdr token="adminToken"/><hashTree/></hashTree>
+
+        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="S6-创建HR(hr角色)"><stringProp name="HTTPSampler.domain">${HOST}</stringProp><stringProp name="HTTPSampler.port">${PORT}</stringProp><stringProp name="HTTPSampler.path">/api/employees</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><boolProp name="HTTPSampler.postBodyRaw">true</boolProp><elementProp name="HTTPsampler.Arguments" elementType="Arguments"><collectionProp name="Arguments.arguments"><elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.value">{&quot;employeeNo&quot;:&quot;HR001&quot;,&quot;realName&quot;:&quot;李人事&quot;,&quot;departmentId&quot;:&quot;${__P(hrDeptId)}&quot;,&quot;roleIds&quot;:[&quot;r2&quot;]}</stringProp></elementProp></collectionProp></elementProp></HTTPSamplerProxy>
+        <hashTree><authHdr token="adminToken"/><hashTree/></hashTree>
+
+        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="S7-Boss登录"><stringProp name="HTTPSampler.domain">${HOST}</stringProp><stringProp name="HTTPSampler.port">${PORT}</stringProp><stringProp name="HTTPSampler.path">/api/auth/login</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><boolProp name="HTTPSampler.postBodyRaw">true</boolProp><elementProp name="HTTPsampler.Arguments" elementType="Arguments"><collectionProp name="Arguments.arguments"><elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.value">{&quot;username&quot;:&quot;BOSS001&quot;,&quot;password&quot;:&quot;123456&quot;}</stringProp></elementProp></collectionProp></elementProp></HTTPSamplerProxy>
+        <hashTree><tokExtract var="bossToken"/></hashTree>
+
+        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="S8-HR登录"><stringProp name="HTTPSampler.domain">${HOST}</stringProp><stringProp name="HTTPSampler.port">${PORT}</stringProp><stringProp name="HTTPSampler.path">/api/auth/login</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><boolProp name="HTTPSampler.postBodyRaw">true</boolProp><elementProp name="HTTPsampler.Arguments" elementType="Arguments"><collectionProp name="Arguments.arguments"><elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.value">{&quot;username&quot;:&quot;HR001&quot;,&quot;password&quot;:&quot;123456&quot;}</stringProp></elementProp></collectionProp></elementProp></HTTPSamplerProxy>
+        <hashTree><tokExtract var="hrToken"/></hashTree>
+
+        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="S9-HR创建主管(manager)"><stringProp name="HTTPSampler.domain">${HOST}</stringProp><stringProp name="HTTPSampler.port">${PORT}</stringProp><stringProp name="HTTPSampler.path">/api/employees</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><boolProp name="HTTPSampler.postBodyRaw">true</boolProp><elementProp name="HTTPsampler.Arguments" elementType="Arguments"><collectionProp name="Arguments.arguments"><elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.value">{&quot;employeeNo&quot;:&quot;MGR001&quot;,&quot;realName&quot;:&quot;王主管&quot;,&quot;departmentId&quot;:&quot;${__P(techDeptId)}&quot;,&quot;roleIds&quot;:[&quot;r3&quot;]}</stringProp></elementProp></collectionProp></elementProp></HTTPSamplerProxy>
+        <hashTree><authHdr token="hrToken"/><hashTree/></hashTree>
+
+        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="S10-HR创建员工(employee)"><stringProp name="HTTPSampler.domain">${HOST}</stringProp><stringProp name="HTTPSampler.port">${PORT}</stringProp><stringProp name="HTTPSampler.path">/api/employees</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><boolProp name="HTTPSampler.postBodyRaw">true</boolProp><elementProp name="HTTPsampler.Arguments" elementType="Arguments"><collectionProp name="Arguments.arguments"><elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.value">{&quot;employeeNo&quot;:&quot;EMP001&quot;,&quot;realName&quot;:&quot;赵员工&quot;,&quot;departmentId&quot;:&quot;${__P(techDeptId)}&quot;,&quot;roleIds&quot;:[&quot;r4&quot;]}</stringProp></elementProp></collectionProp></elementProp></HTTPSamplerProxy>
+        <hashTree><authHdr token="hrToken"/><hashTree/></hashTree>
+
+        <JSR223PostProcessor guiclass="TestBeanGUI" testclass="JSR223PostProcessor" testname="存凭据"><stringProp name="cacheKey">true</stringProp><stringProp name="script">props.put(&quot;r.0.u&quot;,&quot;admin&quot;);props.put(&quot;r.0.p&quot;,&quot;admin123&quot;);props.put(&quot;r.0.n&quot;,&quot;Admin(admin)&quot;)
+props.put(&quot;r.1.u&quot;,&quot;BOSS001&quot;);props.put(&quot;r.1.p&quot;,&quot;123456&quot;);props.put(&quot;r.1.n&quot;,&quot;Boss(admin)&quot;)
+props.put(&quot;r.2.u&quot;,&quot;HR001&quot;);props.put(&quot;r.2.p&quot;,&quot;123456&quot;);props.put(&quot;r.2.n&quot;,&quot;HR(hr)&quot;)
+props.put(&quot;r.3.u&quot;,&quot;MGR001&quot;);props.put(&quot;r.3.p&quot;,&quot;123456&quot;);props.put(&quot;r.3.n&quot;,&quot;Manager(manager)&quot;)
+props.put(&quot;r.4.u&quot;,&quot;EMP001&quot;);props.put(&quot;r.4.p&quot;,&quot;123456&quot;);props.put(&quot;r.4.n&quot;,&quot;Employee(employee)&quot;)
+props.put(&quot;r.c&quot;,&quot;5&quot;);log.info(&quot;[setUp] complete&quot;)</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223PostProcessor><hashTree/>
+      </hashTree>
+
+      <!-- ============================ 主测试 ============================ -->
+      <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="权限遍历(5角色)">
+        <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
+        <intProp name="ThreadGroup.num_threads">1</intProp><intProp name="ThreadGroup.ramp_time">1</intProp>
+        <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController">
+          <boolProp name="LoopController.continue_forever">false</boolProp><stringProp name="LoopController.loops">5</stringProp>
+        </elementProp>
+      </ThreadGroup>
+      <hashTree>
+        <HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="全局Auth+CT"><collectionProp name="HeaderManager.headers">
+          <elementProp name="" elementType="Header"><stringProp name="Header.name">Content-Type</stringProp><stringProp name="Header.value">application/json</stringProp></elementProp>
+          <elementProp name="" elementType="Header"><stringProp name="Header.name">Authorization</stringProp><stringProp name="Header.value">Bearer ${token}</stringProp></elementProp>
+        </collectionProp></HeaderManager><hashTree/>
+
+        <JSR223PreProcessor guiclass="TestBeanGUI" testclass="JSR223PreProcessor" testname="切换角色"><stringProp name="cacheKey">true</stringProp><stringProp name="script">def i=vars.getIteration()-1
+vars.put(&quot;ROLE_USER&quot;,props.get(&quot;r.&quot;+i+&quot;.u&quot;));vars.put(&quot;ROLE_PASS&quot;,props.get(&quot;r.&quot;+i+&quot;.p&quot;))
+def n=props.get(&quot;r.&quot;+i+&quot;.n&quot;);vars.put(&quot;ROLE_NAME&quot;,n);vars.put(&quot;ROLE_IDX&quot;,String.valueOf(i))
+log.info(&quot;=== [&quot;+i+&quot;] &quot;+n+&quot; ===&quot;)</stringProp><stringProp name="scriptLanguage">groovy</stringProp></JSR223PreProcessor><hashTree/>
+
+        <!-- 先登录 -->
+        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="登录-${ROLE_NAME}"><stringProp name="HTTPSampler.domain">${HOST}</stringProp><stringProp name="HTTPSampler.port">${PORT}</stringProp><stringProp name="HTTPSampler.path">/api/auth/login</stringProp><stringProp name="HTTPSampler.method">POST</stringProp><boolProp name="HTTPSampler.postBodyRaw">true</boolProp><elementProp name="HTTPsampler.Arguments" elementType="Arguments"><collectionProp name="Arguments.arguments"><elementProp name="" elementType="HTTPArgument"><boolProp name="HTTPArgument.always_encode">false</boolProp><stringProp name="Argument.value">{&quot;username&quot;:&quot;${ROLE_USER}&quot;,&quot;password&quot;:&quot;${ROLE_PASS}&quot;}</stringProp></elementProp></collectionProp></elementProp></HTTPSamplerProxy>
+        <hashTree><HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="CT-only"><collectionProp name="HeaderManager.headers"><elementProp name="" elementType="Header"><stringProp name="Header.name">Content-Type</stringProp><stringProp name="Header.value">application/json</stringProp></elementProp></collectionProp></HeaderManager><hashTree/><tokExtract var="token"/></hashTree>
+
+        <!-- ====== 接口列表 ====== -->
+        <!-- 每个接口: HTTPSamplerProxy + assert200 -->
+
+        <!-- 员工 GET/POST/PUT/DELETE -->
+        <apiGet label="GET /api/employees" path="/api/employees"/>
+        <apiPost label="POST /api/employees" path="/api/employees" body="{&quot;employeeNo&quot;:&quot;TT${__time(yyMMddHHmmss,)}&quot;,&quot;realName&quot;:&quot;临时&quot;,&quot;departmentId&quot;:&quot;${__P(rootDeptId)}&quot;,&quot;roleIds&quot;:[&quot;r4&quot;]}"/>
+        <apiPut label="PUT /api/employees/__d" path="/api/employees/__dummy" body="{&quot;phone&quot;:&quot;13800000000&quot;}"/>
+        <apiDel label="DELETE /api/employees/__d" path="/api/employees/__dummy"/>
+
+        <!-- 部门 GET/POST -->
+        <apiGet label="GET /api/departments" path="/api/departments"/>
+        <apiPost label="POST /api/departments" path="/api/departments" body="{&quot;name&quot;:&quot;TmpDept${__time(yyMMddHHmmss,)}&quot;,&quot;parentId&quot;:&quot;${__P(rootDeptId)}&quot;}"/>
+
+        <!-- 角色 GET/POST -->
+        <apiGet label="GET /api/roles" path="/api/roles"/>
+        <apiPost label="POST /api/roles" path="/api/roles" body="{&quot;code&quot;:&quot;t${__time(yyMMddHHmmss,)}&quot;,&quot;name&quot;:&quot;临时角色&quot;}"/>
+
+        <!-- 菜单 GET -->
+        <apiGet label="GET /api/menus" path="/api/menus"/>
+        <apiGet label="GET /api/auth/menus" path="/api/auth/menus"/>
+
+        <!-- 考勤 check-in/today/records -->
+        <apiPost label="POST /api/attendance/check-in" path="/api/attendance/check-in" body="{}"/>
+        <apiGet label="GET /api/attendance/today" path="/api/attendance/today"/>
+        <apiGet label="GET /api/attendance/records" path="/api/attendance/records"><elementProp name="HTTPsampler.Arguments" elementType="Arguments" guiclass="HTTPArgumentsPanel" testclass="Arguments"><collectionProp name="Arguments.arguments"><elementProp name="yearMonth" elementType="HTTPArgument"><stringProp name="Argument.value">2026-07</stringProp></elementProp></collectionProp></elementProp></apiGet>
+
+        <!-- 请假 apply/my/pending -->
+        <apiPost label="POST /api/leaves" path="/api/leaves" body="{&quot;leaveType&quot;:&quot;事假&quot;,&quot;startDate&quot;:&quot;2026-07-20&quot;,&quot;endDate&quot;:&quot;2026-07-21&quot;,&quot;reason&quot;:&quot;test&quot;}"/>
+        <apiGet label="GET /api/leaves/my" path="/api/leaves/my"/>
+        <apiGet label="GET /api/leaves/pending" path="/api/leaves/pending"/>
+
+        <!-- 通知 list/publish -->
+        <apiGet label="GET /api/notifications" path="/api/notifications"/>
+        <apiPost label="POST /api/notifications" path="/api/notifications" body="{&quot;title&quot;:&quot;T${__time(yyMMddHHmmss,)}&quot;,&quot;content&quot;:&quot;test&quot;,&quot;type&quot;:&quot;notice&quot;}"/>
+
+        <!-- 看板 + 个人中心 -->
+        <apiGet label="GET /api/dashboard" path="/api/dashboard"/>
+        <apiGet label="GET /api/profile" path="/api/profile"/>
+
+        <!-- 登出 -->
+        <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="POST /api/auth/logout"><stringProp name="HTTPSampler.domain">${HOST}</stringProp><stringProp name="HTTPSampler.port">${PORT}</stringProp><stringProp name="HTTPSampler.path">/api/auth/logout</stringProp><stringProp name="HTTPSampler.method">POST</stringProp></HTTPSamplerProxy><hashTree><assert200/></hashTree>
+      </hashTree>
+
+      <!-- 监听器 -->
+      <ResultCollector guiclass="ViewResultsFullVisualizer" testclass="ResultCollector" testname="察看结果树"><boolProp name="ResultCollector.error_logging">false</boolProp><objProp><name>saveConfig</name><value class="SampleSaveConfiguration"><time>true</time><latency>true</latency><timestamp>true</timestamp><success>true</success><label>true</label><code>true</code><message>true</message><threadName>true</threadName><dataType>true</dataType><encoding>false</encoding><assertions>true</assertions><subresults>true</subresults><responseData>false</responseData><samplerData>false</samplerData><xml>false</xml><fieldNames>true</fieldNames></value></objProp></ResultCollector><hashTree/>
+      <ResultCollector guiclass="SummaryReport" testclass="ResultCollector" testname="聚合报告"><boolProp name="ResultCollector.error_logging">false</boolProp><objProp><name>saveConfig</name><value class="SampleSaveConfiguration"><time>true</time><latency>true</latency><timestamp>true</timestamp><success>true</success><label>true</label><code>true</code><message>true</message><threadName>true</threadName><dataType>true</dataType><encoding>false</encoding><assertions>true</assertions><subresults>true</subresults><responseData>false</responseData><samplerData>false</samplerData><xml>false</xml><fieldNames>true</fieldNames></value></objProp></ResultCollector><hashTree/>
+    </hashTree>
+  </hashTree>
+</jmeterTestPlan>

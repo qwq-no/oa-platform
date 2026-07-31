@@ -1,0 +1,127 @@
+server:
+  port: 8080
+
+spring:
+  main:
+    web-application-type: reactive
+  application:
+    name: oa-gateway
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: 6379
+  cloud:
+    nacos:
+      discovery:
+        server-addr: ${NACOS_ADDR:localhost:8848}
+    gateway:
+      routes:
+        # 系统服务：认证 + 员工 + 部门 + 角色 + 菜单
+        - id: oa-system-service
+          uri: lb://oa-system-service
+          predicates:
+            - Path=/api/auth/**, /api/employees/**, /api/departments/**, /api/roles/**, /api/menus/**, /api/users/**, /api/profile/**
+          filters:
+            - StripPrefix=1
+        # 业务服务：考勤 + 请假 + 通知 + 看板
+        - id: oa-business-service
+          uri: lb://oa-business-service
+          predicates:
+            - Path=/api/attendance/**, /api/leaves/**, /api/notifications/**, /api/dashboard/**
+          filters:
+            - StripPrefix=1
+
+jwt:
+  secret: "oa-platform-secret-key-min-32-chars!!"
+  ttl-minutes: 30
+
+# ========== Gateway 鉴权配置 ==========
+app:
+  auth:
+    whitelist:
+      - /api/auth/login
+      - /api/auth/refresh
+
+    # === 路径→权限映射：第一层粗粒度校验 ===
+    # Gateway 根据请求路径+方法匹配，检查用户是否有对应权限
+    # 未匹配到的路径直接放行（白名单已处理，其余交给下游二次判断）
+    # 注意：精确匹配规则放前面，通配规则放后面（首次匹配即返回）
+    path-permissions:
+      # -- 员工管理（页面级权限：能进页面就能做所有操作）--
+      - method: GET
+        pattern: /api/employees/subordinates
+        permission: notification:publish
+      - method: "*"
+        pattern: /api/employees/**
+        permission: employee:list
+      # -- 部门管理 --
+      - method: GET
+        pattern: /api/departments/my-tree
+        permission: notification:publish
+      - method: "*"
+        pattern: /api/departments/**
+        permission: department:list
+      # -- 角色管理 --
+      - method: "*"
+        pattern: /api/roles/**
+        permission: role:list
+      # -- 菜单管理 --
+      - method: "*"
+        pattern: /api/menus/**
+        permission: menu:list
+      # -- 考勤 --
+      - method: POST
+        pattern: /api/attendance/check-in
+        permission: attendance:checkin
+      - method: GET
+        pattern: /api/attendance/today
+        permission: attendance:checkin
+      - method: GET
+        pattern: /api/attendance/records
+        permission: attendance:list
+      - method: GET
+        pattern: /api/attendance/time-configs
+        permission: attendance:config
+      - method: POST
+        pattern: /api/attendance/time-configs
+        permission: attendance:config
+      - method: PUT
+        pattern: /api/attendance/time-configs/**
+        permission: attendance:config
+      - method: DELETE
+        pattern: /api/attendance/time-configs/**
+        permission: attendance:config
+      # -- 请假 --
+      - method: POST
+        pattern: /api/leaves
+        permission: leave:apply
+      - method: GET
+        pattern: /api/leaves/my
+        permission: leave:list
+      - method: GET
+        pattern: /api/leaves/pending
+        permission: leave:approve
+      - method: PUT
+        pattern: /api/leaves/*/approve
+        permission: leave:approve
+      - method: GET
+        pattern: /api/leaves/approved
+        permission: leave:status
+      # -- 通知 --
+      - method: GET
+        pattern: /api/notifications
+        permission: notification:list
+      - method: GET
+        pattern: /api/notifications/unread-count
+        permission: notification:list
+      - method: PUT
+        pattern: /api/notifications/*/read
+        permission: notification:list
+      - method: POST
+        pattern: /api/notifications
+        permission: notification:publish
+      # -- 看板 --
+      - method: GET
+        pattern: /api/dashboard/**
+        permission: dashboard:view
+      # 个人中心 /api/profile、/api/auth/menus — 不在此配置，任何登录用户可访问

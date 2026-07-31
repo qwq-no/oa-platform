@@ -1,0 +1,59 @@
+### Maven ###
+target/
+!.mvn/wrapper/maven-wrapper.jar
+!**/src/main/**/target/
+!**/src/test/**/target/
+
+### Frontend ###
+oa-frontend/node_modules/
+oa-frontend/dist/
+*.local
+npm-debug.log*
+
+### IDE ###
+.idea/
+*.iws
+*.iml
+*.ipr
+.vscode/
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+/nbproject/private/
+/nbbuild/
+/nbdist/
+/.nb-gradle/
+
+### OS ###
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+### Compiled ###
+*.class
+
+### Logs ###
+logs/
+*.log
+
+### Docker volumes (local test data) ###
+mysql-data/
+redis-data/
+nacos-data/
+nacos-logs/
+
+### Local dev tools ###
+.claude/
+.codegraph/
+reports/
+
+### Env files ###
+.env
+.env.local
+.env.*.local

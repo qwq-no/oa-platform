@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.oa.system.mapper.RefreshTokenMapper">
+
+    <resultMap id="RefreshTokenResultMap" type="com.example.oa.system.pojo.entity.SysRefreshToken">
+        <id column="id" property="id" />
+        <result column="user_id" property="userId" />
+        <result column="token_hash" property="tokenHash" />
+        <result column="issued_at" property="issuedAt" />
+        <result column="expires_at" property="expiresAt" />
+        <result column="revoked" property="revoked" />
+        <result column="revoked_at" property="revokedAt" />
+        <result column="replaced_by" property="replacedBy" />
+        <result column="device_info" property="deviceInfo" />
+        <result column="ip" property="ip" />
+        <result column="last_used_at" property="lastUsedAt" />
+        <result column="created_at" property="createdAt" />
+        <result column="updated_at" property="updatedAt" />
+    </resultMap>
+
+    <select id="selectByTokenHash" resultMap="RefreshTokenResultMap" parameterType="string">
+        SELECT * FROM sys_refresh_token
+        WHERE token_hash = #{tokenHash} LIMIT 1
+    </select>
+
+    <select id="selectByTokenHashForUpdate" resultMap="RefreshTokenResultMap" parameterType="string">
+        SELECT * FROM sys_refresh_token
+        WHERE token_hash = #{tokenHash} LIMIT 1 FOR UPDATE
+    </select>
+
+    <update id="revokeAllByUserId" parameterType="map">
+        UPDATE sys_refresh_token
+        SET revoked = TRUE, revoked_at = #{revokedAt}, updated_at = #{revokedAt}
+        WHERE user_id = #{userId} AND revoked = FALSE
+    </update>
+
+</mapper>

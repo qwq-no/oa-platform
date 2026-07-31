@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.oa.system.mapper.EmployeeMapper">
+
+    <select id="selectPageWithDept" resultType="com.example.oa.system.pojo.vo.EmployeeVO">
+        SELECT e.id,
+               e.user_id,
+               e.department_id,
+               d.name AS department_name,
+               e.employee_no,
+               e.real_name,
+               e.gender,
+               e.phone,
+               e.email,
+               e.hire_date,
+               e.position,
+               e.status,
+               e.created_at,
+               e.updated_at,
+               sup.superior_id,
+               sup.superior_name
+        FROM sys_employee e
+        LEFT JOIN sys_department d ON e.department_id = d.id
+        LEFT JOIN (
+            SELECT rr.subordinate_id,
+                   rr.superior_id,
+                   s.real_name AS superior_name
+            FROM employee_report_relation rr
+            JOIN sys_employee s ON s.id = rr.superior_id
+        ) sup ON e.id = sup.subordinate_id
+        <where>
+            <if test="keyword != null and keyword != ''">
+                AND (e.real_name LIKE CONCAT('%', #{keyword}, '%')
+                     OR e.employee_no LIKE CONCAT('%', #{keyword}, '%')
+                     OR e.phone LIKE CONCAT('%', #{keyword}, '%'))
+            </if>
+            <if test="departmentId != null and departmentId != ''">
+                AND e.department_id = #{departmentId}
+            </if>
+            <if test="status != null">
+                AND e.status = #{status}
+            </if>
+        </where>
+        ORDER BY e.status DESC, e.updated_at DESC, e.id DESC
+    </select>
+
+    <select id="selectByIdWithDept" resultType="com.example.oa.system.pojo.vo.EmployeeVO">
+        SELECT e.id,
+               e.user_id,
+               e.department_id,
+               d.name AS department_name,
+               e.employee_no,
+               e.real_name,
+               e.gender,
+               e.phone,
+               e.email,
+               e.hire_date,
+               e.position,
+               e.status,
+               e.created_at,
+               e.updated_at,
+               sup.superior_id,
+               sup.superior_name
+        FROM sys_employee e
+        LEFT JOIN sys_department d ON e.department_id = d.id
+        LEFT JOIN (
+            SELECT rr.subordinate_id,
+                   rr.superior_id,
+                   s.real_name AS superior_name
+            FROM employee_report_relation rr
+            JOIN sys_employee s ON s.id = rr.superior_id
+        ) sup ON e.id = sup.subordinate_id
+        WHERE e.id = #{id}
+    </select>
+
+</mapper>

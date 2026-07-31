@@ -1,0 +1,139 @@
+import { defineStore } from 'pinia'
+import { ref, computed } from 'vue'
+import { getMenus } from '@/api/system/auth'
+
+// 菜单 component 字符串 → Vue 组件映射
+// 注意：后端种子数据的 component 字段与前端文件路径不一定一一对应
+const componentMap = {
+  // 直接映射
+  Dashboard: () => import('@/views/Dashboard.vue'),
+  'employee/EmployeeList': () => import('@/views/employee/EmployeeList.vue'),
+  'department/DepartmentList': () => import('@/views/department/DepartmentList.vue'),
+  'role/RoleList': () => import('@/views/role/RoleList.vue'),
+  'profile/Profile': () => import('@/views/profile/Profile.vue'),
+  // 后端种子数据别名 → 拆分后的独立页面
+  'department/DepartmentTree': () => import('@/views/department/DepartmentList.vue'),
+  'attendance/CheckIn': () => import('@/views/attendance/CheckIn.vue'),
+  'leave/LeaveApply': () => import('@/views/leave/LeaveApply.vue'),
+  'leave/MyLeaves': () => import('@/views/leave/MyLeaves.vue'),
+  'leave/LeaveApproval': () => import('@/views/leave/LeaveApproval.vue'),
+  'leave/LeaveStatus': () => import('@/views/leave/LeaveStatus.vue'),
+  'notification/AnnouncementPublish': () => import('@/views/notification/AnnouncementPublish.vue'),
+  'notification/NoticePublish': () => import('@/views/notification/NoticePublish.vue'),
+  'notification/NotificationList': () => import('@/views/notification/NotificationList.vue'),
+  'attendance/AttendanceRecords': () => import('@/views/attendance/AttendanceRecords.vue'),
+  'attendance/AttendanceSettings': () => import('@/views/attendance/AttendanceSettings.vue'),
+  'system/RoleList': () => import('@/views/role/RoleList.vue'),
+  'dashboard/Dashboard': () => import('@/views/Dashboard.vue'),
+}
+
+export const useUserStore = defineStore('user', () => {
+  // 从 localStorage 恢复状态（F5 刷新不丢失）
+  const stored = JSON.parse(localStorage.getItem('user') || 'null')
+
+  const accessToken = ref(localStorage.getItem('accessToken') || '')
+  const userCode = ref(stored?.userCode ?? null)
+  const username = ref(stored?.username ?? '')
+  const realName = ref(stored?.realName ?? '')
+  const roles = ref(stored?.roles ?? [])
+  const permissions = ref(stored?.permissions ?? [])
+  const scope = ref(stored?.scope ?? 1)
+
+  // 动态菜单
+  const menus = ref([])
+  const menusLoaded = ref(false)
+
+  const isLoggedIn = computed(() => !!accessToken.value)
+
+  function setAuth(token, user) {
+    accessToken.value = token
+    userCode.value = user.userCode
+    username.value = user.username
+    realName.value = user.realName
+    roles.value = user.roles || []
+    permissions.value = user.permissions || []
+    scope.value = user.scope ?? 1
+    // 登录后需要重新加载菜单（不同角色菜单不同）
+    menus.value = []
+    menusLoaded.value = false
+
+    localStorage.setItem('accessToken', token)
+    localStorage.setItem('user', JSON.stringify({
+      userCode: user.userCode,
+      username: user.username,
+      realName: user.realName,
+      roles: user.roles || [],
+      permissions: user.permissions || [],
+      scope: user.scope ?? 1,
+    }))
+  }
+
+  function clearAuth() {
+    accessToken.value = ''
+    userCode.value = null
+    username.value = ''
+    realName.value = ''
+    roles.value = []
+    permissions.value = []
+    scope.value = 1
+    menus.value = []
+    menusLoaded.value = false
+
+    localStorage.removeItem('accessToken')
+    localStorage.removeItem('user')
+  }
+
+  function hasPermission(perm) {
+    return permissions.value.includes(perm)
+  }
+
+  function hasRole(roleCode) {
+    return roles.value.includes(roleCode)
+  }
+
+  function setAccessToken(token) {
+    accessToken.value = token
+    localStorage.setItem('accessToken', token)
+  }
+
+  async function fetchMenus() {
+    try {
+      const res = await getMenus()
+      menus.value = res.data || []
+      menusLoaded.value = true
+      return menus.value
+    } catch {
+      menus.value = []
+      menusLoaded.value = false
+      throw new Error('获取菜单失败')
+    }
+  }
+
+  // 菜单 → 路由配置（仅 type=menu 创建路由，目录项递归处理子节点）
+  function buildRoutesFromMenus(menuTree) {
+    const routes = []
+    for (const m of menuTree) {
+      // type=menu → 创建路由
+      if (m.type === 'menu' && m.visible !== 0) {
+        routes.push({
+          path: m.path,
+          name: m.name || m.path?.replace(/\//g, '_'),
+          component: componentMap[m.component] || (() => import('@/views/Dashboard.vue')),
+          meta: { title: m.name, icon: m.icon, permission: m.permission },
+        })
+      }
+      // 递归处理子节点（目录和菜单都可能嵌套）
+      if (m.children?.length) {
+        routes.push(...buildRoutesFromMenus(m.children))
+      }
+    }
+    return routes
+  }
+
+  return {
+    accessToken, userCode, username, realName, roles, permissions, scope,
+    menus, menusLoaded,
+    isLoggedIn, setAuth, clearAuth, hasPermission, hasRole, setAccessToken,
+    fetchMenus, buildRoutesFromMenus,
+  }
+})
