@@ -32,7 +32,6 @@ export const useUserStore = defineStore('user', () => {
   const stored = JSON.parse(localStorage.getItem('user') || 'null')
 
   const accessToken = ref(localStorage.getItem('accessToken') || '')
-  const userCode = ref(stored?.userCode ?? null)
   const username = ref(stored?.username ?? '')
   const realName = ref(stored?.realName ?? '')
   const roles = ref(stored?.roles ?? [])
@@ -47,7 +46,6 @@ export const useUserStore = defineStore('user', () => {
 
   function setAuth(token, user) {
     accessToken.value = token
-    userCode.value = user.userCode
     username.value = user.username
     realName.value = user.realName
     roles.value = user.roles || []
@@ -59,7 +57,6 @@ export const useUserStore = defineStore('user', () => {
 
     localStorage.setItem('accessToken', token)
     localStorage.setItem('user', JSON.stringify({
-      userCode: user.userCode,
       username: user.username,
       realName: user.realName,
       roles: user.roles || [],
@@ -70,7 +67,6 @@ export const useUserStore = defineStore('user', () => {
 
   function clearAuth() {
     accessToken.value = ''
-    userCode.value = null
     username.value = ''
     realName.value = ''
     roles.value = []
@@ -131,7 +127,7 @@ export const useUserStore = defineStore('user', () => {
   }
 
   return {
-    accessToken, userCode, username, realName, roles, permissions, scope,
+    accessToken, username, realName, roles, permissions, scope,
     menus, menusLoaded,
     isLoggedIn, setAuth, clearAuth, hasPermission, hasRole, setAccessToken,
     fetchMenus, buildRoutesFromMenus,

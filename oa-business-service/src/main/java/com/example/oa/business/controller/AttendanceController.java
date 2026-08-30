@@ -1,14 +1,13 @@
 package com.example.oa.business.controller;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
-import com.example.oa.business.context.UserContext;
+import com.example.oa.common.annotation.OperationLog;
 import com.example.oa.business.service.AttendanceService;
 import com.example.oa.common.result.Result;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
-import java.util.concurrent.Callable;
 
 @RestController
 @RequestMapping("/attendance")
@@ -21,39 +20,31 @@ public class AttendanceController {
     }
 
     @PostMapping("/check-in")
-    public Callable<Result<Map<String, Object>>> checkIn(HttpServletRequest request) {
-        return () -> {
-            String employeeId = request.getHeader("X-Employee-Id");
-            if (employeeId == null || employeeId.isBlank()) {
-                employeeId = (String) request.getAttribute("employeeId");
-            }
-            String ip = getClientIp(request);
-            return Result.success(attendanceService.checkIn(employeeId, ip));
-        };
+    @OperationLog(module = "attendance", action = "check-in", needIp = false, detail = "打卡")
+    public Result<Map<String, Object>> checkIn(HttpServletRequest request) {
+        String employeeId = getEmployeeId(request);
+        String ip = getClientIp(request);
+        return Result.success(attendanceService.checkIn(employeeId, ip));
     }
 
     @GetMapping("/today")
-    public Callable<Result<Map<String, Object>>> today(HttpServletRequest request) {
-        return () -> {
-            String employeeId = getEmployeeId(request);
-            return Result.success(attendanceService.today(employeeId));
-        };
+    public Result<Map<String, Object>> today(HttpServletRequest request) {
+        String employeeId = getEmployeeId(request);
+        return Result.success(attendanceService.today(employeeId));
     }
 
     @GetMapping("/records")
-    public Callable<Result<IPage<Map<String, Object>>>> records(
+    public Result<IPage<Map<String, Object>>> records(
             HttpServletRequest request,
             @RequestParam(required = false, defaultValue = "") String yearMonth,
             @RequestParam(required = false) String deptId,
             @RequestParam(required = false) String checkInType,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "10") int pageSize) {
-        return () -> {
-            String employeeId = getEmployeeId(request);
-            int scope = getScope(request);
-            return Result.success(attendanceService.records(scope, employeeId, deptId,
-                    checkInType, yearMonth, page, pageSize));
-        };
+        String employeeId = getEmployeeId(request);
+        int scope = getScope(request);
+        return Result.success(attendanceService.records(scope, employeeId, deptId,
+                checkInType, yearMonth, page, pageSize));
     }
 
     private String getEmployeeId(HttpServletRequest request) {
@@ -84,7 +75,6 @@ public class AttendanceController {
     private String getClientIp(HttpServletRequest request) {
         String ip = request.getHeader("X-Forwarded-For");
         if (ip != null && !ip.isBlank() && !"unknown".equalsIgnoreCase(ip)) {
-            // 多级代理时取第一个
             int idx = ip.indexOf(',');
             if (idx > 0) ip = ip.substring(0, idx).trim();
             return ip;

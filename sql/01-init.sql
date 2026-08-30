@@ -1,7 +1,13 @@
 -- ============================================
--- OA 办公系统 — 数据库初始化脚本
+-- OA 办公系统 — 数据库初始化脚本（全新建库用）
 -- Database: oa_platform
--- 12 张表 + 预置角色/菜单数据
+-- 15 张表 + 预置角色/菜单数据
+--
+-- 已集成历史迁移（原 sql/15-op-log-and-cleanup.sql，已删除合并至此）：
+--   - 新建业务操作日志表 oa_operation_log（按月 RANGE 分区，保留 180 天定时清理）
+--   - sys_user 去除冗余列 user_code（username/employee_no 已唯一）
+--   - attendance_record 去除死字段 check_in_location / remark
+-- 全新建库执行本脚本 + 02-seed.sql 即可，无需再跑任何迁移脚本。
 -- ============================================
 
 SET NAMES utf8mb4;
@@ -29,6 +35,7 @@ DROP TABLE IF EXISTS attendance_record;
 DROP TABLE IF EXISTS leave_request;
 DROP TABLE IF EXISTS notification_user;
 DROP TABLE IF EXISTS notification;
+DROP TABLE IF EXISTS oa_operation_log;
 DROP TABLE IF EXISTS attendance_time_config;
 DROP TABLE IF EXISTS employee_report_relation;
 
@@ -36,7 +43,6 @@ CREATE TABLE sys_user (
     id                VARCHAR(36)  PRIMARY KEY,
     username          VARCHAR(50)  NOT NULL UNIQUE,
     password_hash     VARCHAR(255) NOT NULL,
-    user_code         INT          NOT NULL UNIQUE,
     failed_login_count INT         DEFAULT 0,
     lockout_until     DATETIME     DEFAULT NULL,
     password_changed_at DATETIME   DEFAULT NULL,
@@ -174,8 +180,6 @@ CREATE TABLE attendance_record (
     check_in_time    DATETIME     NOT NULL,
     check_in_type    VARCHAR(20)  NOT NULL DEFAULT 'normal',
     check_in_ip      VARCHAR(45)  DEFAULT NULL,
-    check_in_location VARCHAR(255) DEFAULT NULL,
-    remark           VARCHAR(255) DEFAULT NULL,
     created_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_employee_date (employee_id, check_in_date),
     UNIQUE KEY uk_employee_date_config (employee_id, check_in_date, time_config_id)
@@ -238,3 +242,39 @@ CREATE TABLE employee_report_relation (
     INDEX idx_superior_id (superior_id),
     INDEX idx_subordinate_id (subordinate_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================
+-- 三、业务操作日志（oa-operation-log）
+-- ============================================
+-- 15. 业务操作日志（按月 RANGE 分区，供管理员查询，保留 180 天定时清理）
+--    注意：分区键 created_at 必须包含在主键中，故主键 = (id, created_at)
+CREATE TABLE oa_operation_log (
+    id           BIGINT UNSIGNED AUTO_INCREMENT,
+    user_id      VARCHAR(36)  DEFAULT NULL COMMENT '操作人登录账号ID (sys_user.id)',
+    user_name    VARCHAR(50)  DEFAULT NULL COMMENT '操作人姓名（冗余）',
+    module       VARCHAR(50)  NOT NULL COMMENT '模块: auth/employee/department/role/menu/attendance/leave/notification',
+    action       VARCHAR(50)  NOT NULL COMMENT '动作: create/update/delete/disable/restore/assign/apply/approve/publish/login/logout...',
+    business_id  VARCHAR(100) DEFAULT NULL COMMENT '业务对象ID',
+    detail       VARCHAR(500) DEFAULT NULL COMMENT '一句话摘要',
+    ip           VARCHAR(45)  DEFAULT NULL COMMENT '来源IP（登录/敏感操作记录）',
+    created_at   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '记录时间',
+    KEY idx_user (user_id),
+    KEY idx_module_action (module, action),
+    KEY idx_business (business_id),
+    PRIMARY KEY (id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+PARTITION BY RANGE (TO_DAYS(created_at)) (
+    PARTITION p000000 VALUES LESS THAN (TO_DAYS('2026-01-01')),
+    PARTITION p202601 VALUES LESS THAN (TO_DAYS('2026-02-01')),
+    PARTITION p202602 VALUES LESS THAN (TO_DAYS('2026-03-01')),
+    PARTITION p202603 VALUES LESS THAN (TO_DAYS('2026-04-01')),
+    PARTITION p202604 VALUES LESS THAN (TO_DAYS('2026-05-01')),
+    PARTITION p202605 VALUES LESS THAN (TO_DAYS('2026-06-01')),
+    PARTITION p202606 VALUES LESS THAN (TO_DAYS('2026-07-01')),
+    PARTITION p202607 VALUES LESS THAN (TO_DAYS('2026-08-01')),
+    PARTITION p202608 VALUES LESS THAN (TO_DAYS('2026-09-01')),
+    PARTITION p202609 VALUES LESS THAN (TO_DAYS('2026-10-01')),
+    PARTITION p202610 VALUES LESS THAN (TO_DAYS('2026-11-01')),
+    PARTITION p202611 VALUES LESS THAN (TO_DAYS('2026-12-01')),
+    PARTITION p202612 VALUES LESS THAN (TO_DAYS('2027-01-01'))
+);

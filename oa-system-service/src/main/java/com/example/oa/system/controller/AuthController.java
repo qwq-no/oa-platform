@@ -16,7 +16,6 @@ import org.springframework.web.util.WebUtils;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.Callable;
 
 @RestController
 @RequestMapping("/auth")
@@ -24,43 +23,54 @@ public class AuthController {
 
     private final AuthService authService;
     private final RefreshTokenService refreshTokenService;
+    private final com.example.oa.system.service.OperationLogService operationLogService;
 
     @Value("${app.cookie.secure:false}")
     private boolean cookieSecure;
 
-    public AuthController(AuthService authService, RefreshTokenService refreshTokenService) {
+    public AuthController(AuthService authService, RefreshTokenService refreshTokenService,
+                          com.example.oa.system.service.OperationLogService operationLogService) {
         this.authService = authService;
         this.refreshTokenService = refreshTokenService;
+        this.operationLogService = operationLogService;
     }
 
     // ================= 登录 =================
     @PostMapping("/login")
-    public Callable<ResponseEntity<?>> login(@RequestBody LoginDTO dto, HttpServletRequest request) {
+    public ResponseEntity<?> login(@RequestBody LoginDTO dto, HttpServletRequest request) {
         String clientIp = request.getRemoteAddr();
-        return () -> {
-            try {
-                Map<String, Object> loginData = authService.login(dto, "web", clientIp);
-                String refreshToken = loginData.get("refreshToken").toString();
+        try {
+            Map<String, Object> loginData = authService.login(dto, "web", clientIp);
+            String refreshToken = loginData.get("refreshToken").toString();
 
-                ResponseCookie cookie = ResponseCookie.from("refresh_token", refreshToken)
-                        .httpOnly(true)
-                        .secure(cookieSecure)
-                        .path("/")
-                        .maxAge(30L * 24 * 3600)
-                        .sameSite("Lax")
-                        .build();
+            // 登录成功日志（登录是白名单请求，无认证态；userId 取自登录结果）
+            Object loginUserId = loginData.get("userId");
+            Map<?, ?> user = (Map<?, ?>) loginData.get("user");
+            String userName = user != null && user.get("realName") != null
+                    ? user.get("realName").toString()
+                    : (dto.getUsername() != null ? dto.getUsername() : null);
+            operationLogService.recordBy(
+                    loginUserId != null ? loginUserId.toString() : null,
+                    userName, "auth", "login", null, "登录成功", clientIp);
 
-                Map<String, Object> body = new HashMap<>();
-                body.put("accessToken", loginData.get("accessToken"));
-                body.put("user", loginData.get("user"));
+            ResponseCookie cookie = ResponseCookie.from("refresh_token", refreshToken)
+                    .httpOnly(true)
+                    .secure(cookieSecure)
+                    .path("/")
+                    .maxAge(30L * 24 * 3600)
+                    .sameSite("Lax")
+                    .build();
 
-                return ResponseEntity.ok()
-                        .header(HttpHeaders.SET_COOKIE, cookie.toString())
-                        .body(Result.success(body));
-            } catch (Exception e) {
-                return ResponseEntity.ok().body(Result.error(e.getMessage()));
-            }
-        };
+            Map<String, Object> body = new HashMap<>();
+            body.put("accessToken", loginData.get("accessToken"));
+            body.put("user", loginData.get("user"));
+
+            return ResponseEntity.ok()
+                    .header(HttpHeaders.SET_COOKIE, cookie.toString())
+                    .body(Result.success(body));
+        } catch (Exception e) {
+            return ResponseEntity.ok().body(Result.error(e.getMessage()));
+        }
     }
 
     // ================= 刷新 Token =================
@@ -92,14 +102,12 @@ public class AuthController {
 
     // ================= 动态菜单 =================
     @GetMapping("/menus")
-    public Callable<Result<?>> getMenus(HttpServletRequest request) {
-        return () -> {
-            String userId = (String) request.getAttribute("userId");
-            if (userId == null || userId.isBlank()) {
-                return Result.error("未登录");
-            }
-            return Result.success(authService.getMenus(userId));
-        };
+    public Result<?> getMenus(HttpServletRequest request) {
+        String userId = (String) request.getAttribute("userId");
+        if (userId == null || userId.isBlank()) {
+            return Result.error("未登录");
+        }
+        return Result.success(authService.getMenus(userId));
     }
 
     // ================= 登出 =================
@@ -109,6 +117,8 @@ public class AuthController {
         if (cookie != null) {
             refreshTokenService.revokeByPlain(cookie.getValue());
         }
+        // 登出日志（读当前认证态 userId/IP）
+        operationLogService.record("auth", "logout", "退出登录", true);
         ResponseCookie expired = ResponseCookie.from("refresh_token", "")
                 .httpOnly(true).secure(cookieSecure).path("/").maxAge(0).sameSite("Lax").build();
         response.addHeader(HttpHeaders.SET_COOKIE, expired.toString());

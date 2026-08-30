@@ -19,5 +19,4 @@ public class SysUser {
     private String lastLoginAt;
     private String createdAt;
     private String updatedAt;
-    private Integer userCode;
 }

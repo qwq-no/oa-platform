@@ -168,7 +168,6 @@ public class RefreshTokenServiceImpl implements RefreshTokenService {
         result.put("accessToken", token);
         result.put("refreshToken", newPlain);
         if (exist != null) {
-            user.put("userCode", String.format("%06d", exist.getUserCode()));
             user.put("username", exist.getUsername());
             user.put("realName", emp != null ? emp.getRealName() : (exist != null ? exist.getUsername() : ""));
         }

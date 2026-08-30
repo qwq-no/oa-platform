@@ -17,8 +17,6 @@ public class AttendanceRecord {
     private String checkInTime;
     private String checkInType;
     private String checkInIp;
-    private String checkInLocation;
-    private String remark;
     private String createdAt;
 
     /** 时间段标签（非数据库字段，列表展示用） */

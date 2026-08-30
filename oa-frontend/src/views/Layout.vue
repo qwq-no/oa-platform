@@ -39,8 +39,8 @@ function updateUnreadBadge(total, notice, announcement) {
 }
 provide('updateUnreadBadge', updateUnreadBadge)
 
-// —— 水印 ——
-const watermarkText = `${userStore.userCode || ''}  ${userStore.realName || userStore.username || ''}`
+// —— 水印（工号 + 姓名） ——
+const watermarkText = `${userStore.username || ''}  ${userStore.realName || userStore.username || ''}`
 const { create: createWatermark } = useWatermark(watermarkText)
 createWatermark()
 

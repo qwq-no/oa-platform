@@ -155,9 +155,10 @@ public class AuthServiceImpl implements AuthService {
         Map<String, Object> result = new HashMap<>();
         result.put("accessToken", token);
         result.put("refreshToken", tokenPlain);
+        // 供操作日志等内部使用（不放 user 对象，避免前端无感的冗余字段）
+        result.put("userId", exist.getId());
 
         Map<String, Object> user = new HashMap<>();
-        user.put("userCode", String.format("%06d", exist.getUserCode()));
         user.put("username", exist.getUsername());
         user.put("realName", emp != null ? emp.getRealName() : exist.getUsername());
         user.put("roles", roles);

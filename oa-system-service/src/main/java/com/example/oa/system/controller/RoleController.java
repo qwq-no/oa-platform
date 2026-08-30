@@ -1,5 +1,6 @@
 package com.example.oa.system.controller;
 
+import com.example.oa.common.annotation.OperationLog;
 import com.example.oa.common.result.Result;
 import com.example.oa.system.pojo.dto.RoleMenuDTO;
 import com.example.oa.system.pojo.dto.RoleSaveDTO;
@@ -9,7 +10,6 @@ import com.example.oa.system.service.RoleService;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
-import java.util.concurrent.Callable;
 
 @RestController
 @RequestMapping("/roles")
@@ -22,68 +22,66 @@ public class RoleController {
     }
 
     @GetMapping
-    public Callable<Result<List<SysRole>>> list() {
-        return () -> Result.success(roleService.list());
+    public Result<List<SysRole>> list() {
+        return Result.success(roleService.list());
     }
 
     @GetMapping("/{id}")
-    public Callable<Result<SysRole>> getById(@PathVariable String id) {
-        return () -> Result.success(roleService.getById(id));
+    public Result<SysRole> getById(@PathVariable String id) {
+        return Result.success(roleService.getById(id));
     }
 
     @PostMapping
-    public Callable<Result<Void>> create(@RequestBody RoleSaveDTO dto) {
-        return () -> {
-            roleService.create(dto);
-            return Result.success();
-        };
+    @OperationLog(module = "role", action = "create", needIp = true, detail = "新增角色 #{#p0.name}")
+    public Result<Void> create(@RequestBody RoleSaveDTO dto) {
+        roleService.create(dto);
+        return Result.success();
     }
 
     @PutMapping("/{id}")
-    public Callable<Result<Void>> update(@PathVariable String id, @RequestBody RoleSaveDTO dto) {
-        return () -> {
-            roleService.update(id, dto);
-            return Result.success();
-        };
+    @OperationLog(module = "role", action = "update", detail = "编辑角色", businessId = "#p0")
+    public Result<Void> update(@PathVariable String id, @RequestBody RoleSaveDTO dto) {
+        roleService.update(id, dto);
+        return Result.success();
     }
 
     @PutMapping("/{id}/disable")
-    public Callable<Result<Void>> disable(@PathVariable String id) {
-        return () -> {
-            roleService.disable(id);
-            return Result.success();
-        };
+    @OperationLog(module = "role", action = "disable", needIp = true,
+            detail = "停用角色", businessId = "#p0")
+    public Result<Void> disable(@PathVariable String id) {
+        roleService.disable(id);
+        return Result.success();
     }
 
     @PutMapping("/{id}/restore")
-    public Callable<Result<Void>> restore(@PathVariable String id) {
-        return () -> {
-            roleService.restore(id);
-            return Result.success();
-        };
+    @OperationLog(module = "role", action = "restore", needIp = true,
+            detail = "恢复角色", businessId = "#p0")
+    public Result<Void> restore(@PathVariable String id) {
+        roleService.restore(id);
+        return Result.success();
     }
 
     @DeleteMapping("/{id}")
-    public Callable<Result<Void>> delete(@PathVariable String id) {
-        return () -> {
-            roleService.delete(id);
-            return Result.success();
-        };
+    @OperationLog(module = "role", action = "delete", needIp = true,
+            detail = "删除角色", businessId = "#p0")
+    public Result<Void> delete(@PathVariable String id) {
+        roleService.delete(id);
+        return Result.success();
     }
 
     @PutMapping("/{id}/menus")
-    public Callable<Result<Void>> assignMenus(@PathVariable String id, @RequestBody RoleMenuDTO dto) {
-        return () -> {
-            roleService.assignMenus(id, dto.getMenuIds());
-            return Result.success();
-        };
+    @OperationLog(module = "role", action = "assign-menus", needIp = true,
+            detail = "分配菜单", businessId = "#p0")
+    public Result<Void> assignMenus(@PathVariable String id, @RequestBody RoleMenuDTO dto) {
+        roleService.assignMenus(id, dto.getMenuIds());
+        return Result.success();
     }
 
     @PutMapping("/{id}/users")
-    public Callable<Result<Void>> assignUsers(@PathVariable String id, @RequestBody RoleUserDTO dto) {
-        return () -> {
-            roleService.assignUsers(id, dto.getUserIds());
-            return Result.success();
-        };
+    @OperationLog(module = "role", action = "assign-users", needIp = true,
+            detail = "分配用户", businessId = "#p0")
+    public Result<Void> assignUsers(@PathVariable String id, @RequestBody RoleUserDTO dto) {
+        roleService.assignUsers(id, dto.getUserIds());
+        return Result.success();
     }
 }

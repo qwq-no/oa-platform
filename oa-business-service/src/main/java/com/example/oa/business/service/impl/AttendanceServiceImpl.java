@@ -255,8 +255,6 @@ public class AttendanceServiceImpl implements AttendanceService {
             m.put("checkInTime", rec.getCheckInTime());
             m.put("checkInType", rec.getCheckInType());
             m.put("checkInIp", rec.getCheckInIp());
-            m.put("checkInLocation", rec.getCheckInLocation());
-            m.put("remark", rec.getRemark());
             m.put("createdAt", rec.getCreatedAt());
             return m;
         }).collect(Collectors.toList());

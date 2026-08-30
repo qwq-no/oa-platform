@@ -142,7 +142,6 @@ public class EmployeeServiceImpl implements EmployeeService {
         user.setPasswordHash(passwordEncoder.encode(defaultPassword));
         user.setIsActive(true);
         user.setFailedLoginCount(0);
-        user.setUserCode(generateUserCode());
         user.setCreatedAt(now);
         user.setUpdatedAt(now);
         userMapper.insert(user);
@@ -381,14 +380,5 @@ public class EmployeeServiceImpl implements EmployeeService {
             } catch (NumberFormatException ignored) {}
         }
         return "EMP" + TokenUtil.newUuid().substring(0, 4).toUpperCase();
-    }
-
-    private int generateUserCode() {
-        SysUser latest = userMapper.selectOne(
-                new QueryWrapper<SysUser>().orderByDesc("user_code").last("LIMIT 1"));
-        if (latest == null || latest.getUserCode() == null) {
-            return 100001;
-        }
-        return latest.getUserCode() + 1;
     }
 }

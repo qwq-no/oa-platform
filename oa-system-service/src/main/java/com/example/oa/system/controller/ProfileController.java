@@ -1,5 +1,6 @@
 package com.example.oa.system.controller;
 
+import com.example.oa.common.annotation.OperationLog;
 import com.example.oa.common.exception.BusinessException;
 import com.example.oa.common.result.Result;
 import com.example.oa.system.mapper.EmployeeMapper;
@@ -16,9 +17,6 @@ import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.concurrent.Callable;
 
 /**
  * 个人中心 — 员工自助查看/修改个人信息、修改密码。
@@ -42,57 +40,51 @@ public class ProfileController {
     }
 
     @GetMapping
-    public Callable<Result<EmployeeVO>> profile(HttpServletRequest request) {
-        return () -> {
-            String employeeId = getEmployeeId(request);
-            return Result.success(employeeService.getById(employeeId));
-        };
+    public Result<EmployeeVO> profile(HttpServletRequest request) {
+        String employeeId = getEmployeeId(request);
+        return Result.success(employeeService.getById(employeeId));
     }
 
     @PutMapping
-    public Callable<Result<Void>> update(HttpServletRequest request, @RequestBody ProfileUpdateDTO dto) {
-        return () -> {
-            String employeeId = getEmployeeId(request);
-            SysEmployee emp = employeeMapper.selectById(employeeId);
-            if (emp == null) throw new BusinessException("员工档案不存在");
+    @OperationLog(module = "profile", action = "update", needIp = true, detail = "修改个人信息")
+    public Result<Void> update(HttpServletRequest request, @RequestBody ProfileUpdateDTO dto) {
+        String employeeId = getEmployeeId(request);
+        SysEmployee emp = employeeMapper.selectById(employeeId);
+        if (emp == null) throw new BusinessException("员工档案不存在");
 
-            String now = LocalDateTime.now().format(DB_DT);
+        String now = LocalDateTime.now().format(DB_DT);
 
-            // 仅允许修改自助字段
-            if (dto.getPhone() != null) emp.setPhone(dto.getPhone());
-            if (dto.getEmail() != null) emp.setEmail(dto.getEmail());
-            emp.setUpdatedAt(now);
-            employeeMapper.updateById(emp);
-
-            return Result.success();
-        };
+        // 仅允许修改自助字段
+        if (dto.getPhone() != null) emp.setPhone(dto.getPhone());
+        if (dto.getEmail() != null) emp.setEmail(dto.getEmail());
+        emp.setUpdatedAt(now);
+        employeeMapper.updateById(emp);
+        return Result.success();
     }
 
     @PutMapping("/password")
-    public Callable<Result<Void>> changePassword(HttpServletRequest request, @RequestBody PasswordChangeDTO dto) {
-        return () -> {
-            String userId = (String) request.getAttribute("userId");
-            if (userId == null || userId.isBlank()) throw new BusinessException("未登录");
+    @OperationLog(module = "profile", action = "change-password", needIp = true, detail = "修改登录密码")
+    public Result<Void> changePassword(HttpServletRequest request, @RequestBody PasswordChangeDTO dto) {
+        String userId = (String) request.getAttribute("userId");
+        if (userId == null || userId.isBlank()) throw new BusinessException("未登录");
 
-            SysUser user = userMapper.selectById(userId);
-            if (user == null) throw new BusinessException("用户不存在");
+        SysUser user = userMapper.selectById(userId);
+        if (user == null) throw new BusinessException("用户不存在");
 
-            if (dto.getOldPassword() == null || dto.getNewPassword() == null) {
-                throw new BusinessException("密码不能为空");
-            }
+        if (dto.getOldPassword() == null || dto.getNewPassword() == null) {
+            throw new BusinessException("密码不能为空");
+        }
 
-            if (!passwordEncoder.matches(dto.getOldPassword(), user.getPasswordHash())) {
-                throw new BusinessException("原密码错误");
-            }
+        if (!passwordEncoder.matches(dto.getOldPassword(), user.getPasswordHash())) {
+            throw new BusinessException("原密码错误");
+        }
 
-            String now = LocalDateTime.now().format(DB_DT);
-            user.setPasswordHash(passwordEncoder.encode(dto.getNewPassword()));
-            user.setPasswordChangedAt(now);
-            user.setUpdatedAt(now);
-            userMapper.updateById(user);
-
-            return Result.success();
-        };
+        String now = LocalDateTime.now().format(DB_DT);
+        user.setPasswordHash(passwordEncoder.encode(dto.getNewPassword()));
+        user.setPasswordChangedAt(now);
+        user.setUpdatedAt(now);
+        userMapper.updateById(user);
+        return Result.success();
     }
 
     /**
