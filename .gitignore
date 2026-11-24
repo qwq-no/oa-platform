@@ -74,3 +74,9 @@ test/fixtures/*.png
 *.keystore
 *.jks
 
+### 与仓库代码无关的本地文件 ###
+AGENTS.md
+database-design-review.md
+*.code-workspace
+
+
