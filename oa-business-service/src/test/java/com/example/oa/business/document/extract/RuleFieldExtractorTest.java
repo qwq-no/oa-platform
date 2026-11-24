@@ -67,15 +67,14 @@ class RuleFieldExtractorTest {
     }
 
     @Test
-    void 同义词标签也能命中() {
-        // "合同" 是 "合同编号" 的子串，走包含匹配；真实同义词应写全称别名
+    void 部分匹配不再命中_宁可空着也不填错() {
+        // "合同" 只是 "合同编号" 的子串，不是等价标签。
+        // 精度优先原则：这种情况返回未识别，交给模型层判断语义等价。
         List<FieldSpec> specs = List.of(spec("contractNo", "合同"));
 
         Map<String, FieldHit> hits = byKey(extractor.extract(tables, specs));
 
-        assertThat(hits).containsKey("contractNo");
-        assertThat(hits.get("contractNo").getQuote()).isEqualTo("HT-2024-0912");
-        assertThat(hits.get("contractNo").getMatchType()).isEqualTo(FieldHit.MatchType.LABEL_CONTAINS);
+        assertThat(hits).doesNotContainKey("contractNo");
     }
 
     @Test

@@ -112,10 +112,15 @@ public class DirectionResolver {
         if (text == null) {
             return "";
         }
-        return text.replace("\u00A0", " ")
-                // 英文标签常带中文注解：Shipper (发货人)、POD（卸货港）——注解不参与长度判断
-                .replaceAll("[（(][^（）()]{1,20}[)）]\\s*$", "")
-                .replaceAll("^[*\\s]+", "")
+        String s = text.replace("\u00A0", " ");
+        // 英文标签常带中文注解，且可能叠两层：Port of Discharge (POD) (卸货港)
+        // 注解不参与长度判断，也不参与匹配——循环剥到没有为止
+        String stripped;
+        do {
+            stripped = s;
+            s = s.replaceAll("[（(][^（）()]{1,20}[)）]\\s*$", "");
+        } while (!s.equals(stripped));
+        return s.replaceAll("^[*\\s]+", "")
                 .replaceAll("[\\s:：]+$", "")
                 .trim()
                 // 单证里大小写混用极常见（SHIPPER / Shipper / shipper），统一小写后再比对

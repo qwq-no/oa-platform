@@ -17,8 +17,10 @@ import java.util.regex.Matcher;
  * 规则抽取（下位方案）。
  * <p>
  * 不调用任何模型：靠标签别名定位字段，按表方向取相邻单元格的值，取不到再用可选正则兜底。
- * 它的输出与模型版完全同构（都是 {@link FieldHit}），因此既能作为无模型时的兜底，
- * 也能作为 M4 对比实验的 baseline。
+ * <p>
+ * <b>精度优先</b>：只认精确标签，不做"包含匹配"。理由是同义词永远补不全，
+ * 而模糊匹配会把 "Port of Loading" 错配给字段 port —— 错值比空值危险得多。
+ * 语义等价的判断（如 To the Order of ≈ Consignee）交给模型层，规则层宁可返回 UNRECOGNIZED。
  */
 @Component
 public class RuleFieldExtractor {
@@ -42,28 +44,17 @@ public class RuleFieldExtractor {
     }
 
     private FieldHit extractOne(List<GridTable> tables, FieldSpec spec, Set<String> knownLabels) {
-        // 1) 标签匹配优先，先精确后包含
-        for (boolean exactOnly : new boolean[]{true, false}) {
-            for (GridTable table : tables) {
-                for (GridCell cell : table.getCells()) {
-                    if (!cell.hasText()) {
-                        continue;
-                    }
-                    boolean exact = matchesExactly(cell, spec);
-                    if (exactOnly && !exact) {
-                        continue;
-                    }
-                    if (!exactOnly && !matchesLoosely(cell, spec)) {
-                        continue;
-                    }
-                    GridCell value = resolveValue(table, cell, spec, knownLabels);
-                    if (value != null) {
-                        FieldHit hit = FieldHit.of(spec.getKey(), value,
-                                exact ? 0.95 : 0.80,
-                                exact ? FieldHit.MatchType.LABEL_EXACT : FieldHit.MatchType.LABEL_CONTAINS);
-                        hit.setTableIndex(table.getIndex());
-                        return hit;
-                    }
+        // 1) 精确标签匹配
+        for (GridTable table : tables) {
+            for (GridCell cell : table.getCells()) {
+                if (!cell.hasText() || !matchesExactly(cell, spec)) {
+                    continue;
+                }
+                GridCell value = resolveValue(table, cell, spec, knownLabels);
+                if (value != null) {
+                    FieldHit hit = FieldHit.of(spec.getKey(), value, 0.95, FieldHit.MatchType.LABEL_EXACT);
+                    hit.setTableIndex(table.getIndex());
+                    return hit;
                 }
             }
         }
@@ -135,12 +126,5 @@ public class RuleFieldExtractor {
         return spec.getLabels().stream()
                 .map(DirectionResolver::normalizeLabel)
                 .anyMatch(text::equals);
-    }
-
-    private boolean matchesLoosely(GridCell cell, FieldSpec spec) {
-        String text = DirectionResolver.normalizeLabel(cell.getText());
-        return spec.getLabels().stream()
-                .map(DirectionResolver::normalizeLabel)
-                .anyMatch(label -> !label.isEmpty() && text.contains(label));
     }
 }
