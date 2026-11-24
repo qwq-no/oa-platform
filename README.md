@@ -130,7 +130,7 @@ npm run dev    # http://localhost:5173，自动代理 /api → Gateway
 | `DB_HOST` | `localhost` | MySQL 地址 |
 | `DB_PORT` | `3306` | MySQL 端口 |
 | `DB_USER` | `root` | MySQL 用户 |
-| `DB_PASSWORD` | `123456wang566` | MySQL 密码 |
+| `DB_PASSWORD` | `change-me` | MySQL 密码 |
 
 Docker 部署时由 `docker-compose.yml` 自动注入，无需手动设置。
 

@@ -57,3 +57,20 @@ reports/
 .env
 .env.local
 .env.*.local
+
+### 文档模块：运行期产物 ###
+data/
+oa-business-service/data/
+oa-ai-service/data/
+.tmp/
+
+### 文档模块：测试生成的中间文件（样例 docx 与脚本入库，产物不入库）###
+test/fixtures/*.pdf
+test/fixtures/*.png
+
+### 签名与证书（本地调试用，不入库）###
+*.p12
+*.pfx
+*.keystore
+*.jks
+

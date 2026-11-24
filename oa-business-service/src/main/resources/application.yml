@@ -8,7 +8,7 @@ spring:
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/oa_platform?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai
     username: ${DB_USER:root}
-    password: ${DB_PASSWORD:123456wang566}
+    password: ${DB_PASSWORD:change-me}
   cloud:
     nacos:
       discovery:
@@ -20,6 +20,14 @@ spring:
 
 mybatis-plus:
   mapper-locations: classpath*:/mappers/*.xml
+
+# 文档模块：文件存储根目录与转换服务地址
+document:
+  storage:
+    root: ${DOC_STORAGE_ROOT:./data/document}
+  gotenberg:
+    url: ${GOTENBERG_URL:http://localhost:3000}
+    timeout-seconds: 60
 
 jwt:
   secret: "oa-platform-secret-key-min-32-chars!!"

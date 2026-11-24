@@ -1,0 +1,23 @@
+server:
+  port: 8083
+
+spring:
+  application:
+    name: oa-ai-service
+  cloud:
+    nacos:
+      discovery:
+        server-addr: ${NACOS_ADDR:localhost:8848}
+      config:
+        import-check:
+          enabled: false
+        server-addr: ${NACOS_ADDR:localhost:8848}
+
+# 模型调用参数（M2 接入 DeepSeek 时启用）
+ai:
+  provider: deepseek
+  base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+  api-key: ${DEEPSEEK_API_KEY:}
+  model: ${DEEPSEEK_MODEL:deepseek-chat}
+  timeout-seconds: 60
+  max-retries: 1

@@ -22,6 +22,7 @@
         <module>oa-gateway</module>
         <module>oa-system-service</module>
         <module>oa-business-service</module>
+        <module>oa-ai-service</module>
     </modules>
 
     <properties>

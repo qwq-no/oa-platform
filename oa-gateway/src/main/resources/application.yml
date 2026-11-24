@@ -23,13 +23,21 @@ spring:
             - Path=/api/auth/**, /api/employees/**, /api/departments/**, /api/roles/**, /api/menus/**, /api/users/**, /api/profile/**
           filters:
             - StripPrefix=1
-        # 业务服务：考勤 + 请假 + 通知 + 看板
+        # 业务服务：考勤 + 请假 + 通知 + 看板 + 文档（解析/模板/印章/签章）
         - id: oa-business-service
           uri: lb://oa-business-service
           predicates:
-            - Path=/api/attendance/**, /api/leaves/**, /api/notifications/**, /api/dashboard/**
+            - Path=/api/attendance/**, /api/leaves/**, /api/notifications/**, /api/dashboard/**, /api/document/**
           filters:
             - StripPrefix=1
+        # 模型能力服务：字段配对 + （后置）知识问答
+        # StripPrefix=2：/api/ai/health -> /health，ai 服务不感知 /api/ai 前缀
+        - id: oa-ai-service
+          uri: lb://oa-ai-service
+          predicates:
+            - Path=/api/ai/**
+          filters:
+            - StripPrefix=2
 
 jwt:
   secret: "oa-platform-secret-key-min-32-chars!!"
@@ -41,6 +49,8 @@ app:
     whitelist:
       - /api/auth/login
       - /api/auth/refresh
+      - /api/document/health
+      - /api/ai/health
 
     # === 路径→权限映射：第一层粗粒度校验 ===
     # Gateway 根据请求路径+方法匹配，检查用户是否有对应权限

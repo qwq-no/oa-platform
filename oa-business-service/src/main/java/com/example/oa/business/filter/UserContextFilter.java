@@ -35,7 +35,7 @@ public class UserContextFilter extends OncePerRequestFilter {
     private final JwtUtil jwtUtil;
     private final AntPathMatcher pathMatcher = new AntPathMatcher();
 
-    private static final List<String> WHITE_LIST = List.of("/error");
+    private static final List<String> WHITE_LIST = List.of("/error", "/document/health");
 
     public UserContextFilter(JwtUtil jwtUtil) {
         this.jwtUtil = jwtUtil;
