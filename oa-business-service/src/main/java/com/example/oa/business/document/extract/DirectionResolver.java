@@ -109,9 +109,16 @@ public class DirectionResolver {
     }
 
     static String normalizeLabel(String text) {
-        return text == null ? "" : text.replace("\u00A0", " ")
+        if (text == null) {
+            return "";
+        }
+        return text.replace("\u00A0", " ")
+                // 英文标签常带中文注解：Shipper (发货人)、POD（卸货港）——注解不参与长度判断
+                .replaceAll("[（(][^（）()]{1,20}[)）]\\s*$", "")
                 .replaceAll("^[*\\s]+", "")
                 .replaceAll("[\\s:：]+$", "")
-                .trim();
+                .trim()
+                // 单证里大小写混用极常见（SHIPPER / Shipper / shipper），统一小写后再比对
+                .toLowerCase(java.util.Locale.ROOT);
     }
 }
