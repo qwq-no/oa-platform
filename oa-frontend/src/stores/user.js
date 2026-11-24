@@ -26,6 +26,7 @@ const componentMap = {
   'system/RoleList': () => import('@/views/role/RoleList.vue'),
   'dashboard/Dashboard': () => import('@/views/Dashboard.vue'),
   'document/DocumentWorkbench': () => import('@/views/document/DocumentWorkbench.vue'),
+  'document/DocumentSettings': () => import('@/views/document/DocumentSettings.vue'),
 }
 
 export const useUserStore = defineStore('user', () => {
@@ -134,3 +135,4 @@ export const useUserStore = defineStore('user', () => {
     fetchMenus, buildRoutesFromMenus,
   }
 })
+

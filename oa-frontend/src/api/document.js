@@ -48,6 +48,31 @@ export function downloadUrl(fileId) {
   return `/api/document/files/${fileId}/download`
 }
 
+/**
+ * 带 token 下载：<a href> 与 window.open 都是浏览器原生请求，不会带 Authorization，
+ * 直连会 401——必须用 axios 取 blob 再触发保存。
+ */
+export function fetchFileBlob(fileId) {
+  return request.get(`/document/files/${fileId}/download`, { responseType: 'blob' })
+}
+
+/** 文件页预览 PNG（docx 会先转 PDF 再渲染） */
+export function fetchPreviewBlob(fileId, page = 1) {
+  return request.get(`/document/files/${fileId}/preview`, { params: { page }, responseType: 'blob' })
+}
+
+/** 触发浏览器保存 */
+export function saveBlob(blob, fileName) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = fileName || 'download'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 // ---------- 印章与签章 ----------
 
 export function createSeal(file, name) {

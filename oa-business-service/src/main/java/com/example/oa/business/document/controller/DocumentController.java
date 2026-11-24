@@ -6,6 +6,7 @@ import com.example.oa.business.document.entity.DocTemplate;
 import com.example.oa.business.document.service.ExtractService;
 import com.example.oa.business.document.service.DocumentAccessGuard;
 import com.example.oa.business.document.service.FileStorageService;
+import com.example.oa.business.document.service.PreviewService;
 import com.example.oa.business.document.service.RenderService;
 import com.example.oa.business.document.service.TemplateService;
 import com.example.oa.business.document.vo.ExtractResultVO;
@@ -50,6 +51,7 @@ public class DocumentController {
     private final ExtractService extractService;
     private final RenderService renderService;
     private final DocumentAccessGuard accessGuard;
+    private final PreviewService previewService;
 
     // ---------- 文件 ----------
 
@@ -64,6 +66,20 @@ public class DocumentController {
         }
         DocFile stored = fileStorageService.store(file, "uploads", UserContext.getUserId());
         return Result.success(toVO(stored));
+    }
+
+    /** 文件页预览（PNG），供前端点击定位与模板缩略图 */
+    @RequirePermission("document:use")
+    @GetMapping("/files/{id}/preview")
+    public void preview(@PathVariable Long id,
+                        @RequestParam(defaultValue = "1") int page,
+                        jakarta.servlet.http.HttpServletResponse response) throws IOException {
+        DocFile file = fileStorageService.require(id);
+        accessGuard.check(file);
+        byte[] png = previewService.png(file, page);
+        response.setContentType("image/png");
+        response.setContentLength(png.length);
+        response.getOutputStream().write(png);
     }
 
     @GetMapping("/files/{id}/download")
@@ -149,4 +165,5 @@ public class DocumentController {
         return vo;
     }
 }
+
 

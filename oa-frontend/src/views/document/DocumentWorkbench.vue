@@ -138,19 +138,29 @@
         </el-col>
 
         <el-col :span="12">
-          <div class="step-title">位置（百分比，与纸张无关）</div>
-          <el-form label-width="86px" size="small">
-            <el-form-item label="页码">
-              <el-input-number v-model="pos.page" :min="1" :max="20" />
-            </el-form-item>
-            <el-form-item label="X / Y %">
-              <el-input-number v-model="pos.xPct" :min="0" :max="100" :step="1" />
-              <el-input-number v-model="pos.yPct" :min="0" :max="100" :step="1" />
-            </el-form-item>
-            <el-form-item label="直径 %">
-              <el-input-number v-model="pos.diameterPct" :min="4" :max="40" :step="1" />
-            </el-form-item>
-          </el-form>
+          <div class="step-title">盖章位置（点一下即可，可拖动微调）</div>
+          <div
+            v-if="previewUrl"
+            ref="canvasRef"
+            class="seal-canvas"
+            @click="placeSeal"
+          >
+            <img :src="previewUrl" alt="页面预览" class="page-img" draggable="false" />
+            <img
+              v-if="selectedSeal && selectedSeal.preview"
+              :src="selectedSeal.preview"
+              class="seal-on-page"
+              draggable="false"
+              :style="sealStyle"
+              @mousedown.stop.prevent="startMove"
+            />
+          </div>
+          <div v-else class="preview-placeholder">转 PDF 后在此点击定位</div>
+          <div class="pos-hint">
+            页码
+            <el-input-number v-model="pos.page" :min="1" :max="20" size="small" @change="loadPreview" />
+            ｜ X {{ pos.xPct }}% · Y {{ pos.yPct }}% · 直径 {{ pos.diameterPct }}%
+          </div>
         </el-col>
       </el-row>
 
@@ -253,7 +263,9 @@ import {
   createSeal,
   createSealApply,
   createTemplate,
-  downloadUrl,
+  fetchFileBlob,
+  fetchPreviewBlob,
+  saveBlob,
   extract,
   listMyApplies,
   listPendingApplies,
@@ -294,7 +306,15 @@ const converting = ref(false)
 const stamping = ref(false)
 const signing = ref(false)
 const verifying = ref(false)
-const pos = ref({ page: 1, xPct: 62, yPct: 58, diameterPct: 14 })
+const pos = ref({ page: 1, xPct: 44, yPct: 60, diameterPct: 14 })
+const previewUrl = ref('')
+const canvasRef = ref(null)
+
+const sealStyle = computed(() => ({
+  left: pos.value.xPct + '%',
+  top: pos.value.yPct + '%',
+  width: pos.value.diameterPct + '%',
+}))
 
 // 用印申请与审批
 const userStore = useUserStore()
@@ -397,8 +417,13 @@ async function doRender() {
   }
 }
 
-function doDownload() {
-  window.open(downloadUrl(generated.value.id), '_blank')
+async function doDownload() {
+  try {
+    const blob = await fetchFileBlob(generated.value.id)
+    saveBlob(blob.data, generated.value.fileName)
+  } catch (e) {
+    ElMessage.error('下载失败')
+  }
 }
 
 // ---------- 签章 ----------
@@ -452,6 +477,7 @@ async function doToPdf() {
   try {
     const res = await render(result.value.taskId, 'pdf')
     pdfFile.value = res.data
+    await loadPreview()
     stampedFile.value = null
     signedId.value = null
     verifyResult.value = null
@@ -609,6 +635,56 @@ async function doSign() {
   }
 }
 
+
+// ---------- 预览与定位 ----------
+
+async function loadPreview() {
+  if (!pdfFile.value) return
+  try {
+    const blob = await fetchPreviewBlob(pdfFile.value.id, pos.value.page)
+    if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
+    previewUrl.value = URL.createObjectURL(blob.data)
+  } catch {
+    previewUrl.value = ''
+  }
+}
+
+function placeSeal(event) {
+  if (!canvasRef.value) return
+  const rect = canvasRef.value.getBoundingClientRect()
+  const x = ((event.clientX - rect.left) / rect.width) * 100
+  const y = ((event.clientY - rect.top) / rect.height) * 100
+  const half = pos.value.diameterPct / 2
+  pos.value.xPct = clamp(x - half)
+  pos.value.yPct = clamp(y - half)
+}
+
+function startMove(event) {
+  if (!canvasRef.value) return
+  const rect = canvasRef.value.getBoundingClientRect()
+  const startX = event.clientX
+  const startY = event.clientY
+  const originX = pos.value.xPct
+  const originY = pos.value.yPct
+
+  const onMove = (e) => {
+    const dx = ((e.clientX - startX) / rect.width) * 100
+    const dy = ((e.clientY - startY) / rect.height) * 100
+    pos.value.xPct = clamp(originX + dx)
+    pos.value.yPct = clamp(originY + dy)
+  }
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', onUp)
+  }
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', onUp)
+}
+
+function clamp(v) {
+  return Math.max(0, Math.min(100, Math.round(v)))
+}
+
 async function doVerify() {
   verifying.value = true
   try {
@@ -672,6 +748,43 @@ async function doVerify() {
   gap: 8px;
   margin-top: 10px;
 }
+.seal-canvas {
+  position: relative;
+  width: 100%;
+  max-width: 320px;
+  border: 1px solid #ebeef5;
+  background: #fff;
+  cursor: crosshair;
+  user-select: none;
+}
+.page-img {
+  width: 100%;
+  display: block;
+  pointer-events: none;
+}
+.seal-on-page {
+  position: absolute;
+  cursor: move;
+  opacity: 0.9;
+}
+.preview-placeholder {
+  border: 1px dashed #dcdfe6;
+  border-radius: 4px;
+  height: 180px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #c0c4cc;
+  font-size: 12px;
+}
+.pos-hint {
+  margin-top: 6px;
+  color: #909399;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .seal-preview img {
   width: 72px;
   height: 72px;
@@ -680,4 +793,8 @@ async function doVerify() {
   border-radius: 4px;
 }
 </style>
+
+
+
+
 
