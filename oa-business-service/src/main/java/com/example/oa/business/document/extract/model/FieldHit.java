@@ -28,7 +28,9 @@ public class FieldHit {
         /** 标签包含匹配 */
         LABEL_CONTAINS,
         /** 正则兜底 */
-        REGEX
+        REGEX,
+        /** 模型语义匹配（候选编号由服务端回填原文） */
+        SEMANTIC
     }
 
     public static FieldHit of(String fieldKey, GridCell cell, double confidence, MatchType type) {

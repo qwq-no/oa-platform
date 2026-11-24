@@ -20,6 +20,9 @@ import com.example.oa.business.document.mapper.DocExtractTaskMapper;
 import com.example.oa.business.document.mapper.DocFieldDictMapper;
 import com.example.oa.business.document.vo.ExtractItemVO;
 import com.example.oa.business.document.vo.ExtractResultVO;
+import com.example.oa.business.feign.DocumentAiClient;
+import com.example.oa.common.dto.MatchRequest;
+import com.example.oa.common.dto.MatchResponse;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -53,6 +56,7 @@ public class ExtractService {
 
     public static final String EXTRACTOR_VERSION = "docx-grid-v1.0";
     public static final String MODE_RULE_BASED = "RULE_BASED";
+    public static final String MODE_LLM_ASSISTED = "LLM_ASSISTED";
 
     private final DocExtractTaskMapper taskMapper;
     private final DocExtractResultMapper resultMapper;
@@ -63,7 +67,16 @@ public class ExtractService {
     private final DirectionResolver directionResolver;
     private final RuleFieldExtractor ruleFieldExtractor;
     private final ParagraphFieldExtractor paragraphFieldExtractor;
+    private final DocumentAiClient documentAiClient;
     private final ObjectMapper objectMapper;
+
+    /** 是否启用语义配对；默认关闭，避免误触发生 API 费用 */
+    @org.springframework.beans.factory.annotation.Value("${document.llm.enabled:false}")
+    private boolean llmEnabled;
+
+    /** 单次请求最多送多少候选 */
+    @org.springframework.beans.factory.annotation.Value("${document.llm.max-candidates:60}")
+    private int llmMaxCandidates;
 
     @Transactional
     public ExtractResultVO extract(Long fileId, Long templateId, String operatorId) throws IOException {
@@ -116,6 +129,19 @@ public class ExtractService {
             if (!missing.isEmpty() && !model.getParagraphs().isEmpty()) {
                 hits.addAll(paragraphFieldExtractor.extract(model.getParagraphs(), missing));
             }
+
+            // 规则与段落都抽不到时，才把剩下的字段交给模型做语义配对（整篇一次调用）
+            Set<String> stillMissing = missing.stream()
+                    .map(FieldSpec::getKey)
+                    .filter(k -> hits.stream().noneMatch(h -> h.getFieldKey().equals(k)))
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+            Set<String> semanticFields = new LinkedHashSet<>();
+            if (llmEnabled && !stillMissing.isEmpty()) {
+                List<FieldHit> semantic = semanticMatch(tables, specs, dict, stillMissing);
+                hits.addAll(semantic);
+                semantic.forEach(h -> semanticFields.add(h.getFieldKey()));
+            }
+
             Map<String, FieldHit> hitMap = hits.stream()
                     .collect(Collectors.toMap(FieldHit::getFieldKey, h -> h, (a, b) -> a));
 
@@ -133,7 +159,7 @@ public class ExtractService {
                 row.setSpan(1);
                 row.setRowSpan(1);
                 row.setExtractorVersion(EXTRACTOR_VERSION);
-                row.setExtractionMode(MODE_RULE_BASED);
+                row.setExtractionMode(semanticFields.contains(spec.getKey()) ? MODE_LLM_ASSISTED : MODE_RULE_BASED);
                 row.setTextHash(textHash);
                 row.setCreatedAt(LocalDateTime.now());
 
@@ -268,6 +294,86 @@ public class ExtractService {
         return anyMatched ? null : "文档已解析，但没有匹配到模板所需字段，请检查模板占位符与字段字典";
     }
 
+    /**
+     * 语义配对：把规则层没匹配上的字段连同候选单元格交给 ai-service。
+     * <p>
+     * 成本控制：整篇文档只发一次请求；候选与字段都有上限；失败只记日志并回退为未识别，
+     * 绝不让模型失败影响整条抽取链路。
+     */
+    private List<FieldHit> semanticMatch(List<GridTable> tables, List<FieldSpec> specs,
+                                         Map<String, DocFieldDict> dict, Set<String> missingKeys) {
+        List<FieldHit> hits = new ArrayList<>();
+        try {
+            List<MatchRequest.Candidate> candidates = new ArrayList<>();
+            Map<Integer, int[]> locations = new LinkedHashMap<>();
+            int id = 1;
+            outer:
+            for (GridTable table : tables) {
+                for (GridCell cell : table.getCells()) {
+                    if (!cell.hasText() || cell.getText().length() > 200) {
+                        continue;
+                    }
+                    if (id > llmMaxCandidates) {
+                        break outer;
+                    }
+                    MatchRequest.Candidate candidate = new MatchRequest.Candidate();
+                    candidate.setId(id);
+                    candidate.setText(cell.getText());
+                    candidates.add(candidate);
+                    locations.put(id, new int[]{table.getIndex(), cell.getRow(), cell.getCol(),
+                            cell.getSpan(), cell.getRowSpan()});
+                    id++;
+                }
+            }
+            if (candidates.isEmpty()) {
+                return hits;
+            }
+
+            MatchRequest request = new MatchRequest();
+            for (FieldSpec spec : specs) {
+                if (!missingKeys.contains(spec.getKey())) {
+                    continue;
+                }
+                MatchRequest.FieldDef def = new MatchRequest.FieldDef();
+                def.setKey(spec.getKey());
+                DocFieldDict d = dict.get(spec.getKey());
+                def.setLabel(d != null ? d.getLabel() : spec.getKey());
+                def.setSynonyms(new ArrayList<>(spec.getLabels()));
+                def.setValueType(d != null ? d.getValueType() : null);
+                def.setSample(d != null ? d.getSample() : null);
+                request.getFields().add(def);
+            }
+
+            request.setCandidates(candidates);
+            var result = documentAiClient.match(request);
+            if (result == null || result.getData() == null || !result.getData().isOk()) {
+                log.warn("语义配对未返回有效结果，按未识别处理");
+                return hits;
+            }
+            for (MatchResponse.Match match : result.getData().getMatches()) {
+                int[] loc = locations.get(match.getCandidate());
+                if (loc == null) {
+                    continue;
+                }
+                FieldHit hit = new FieldHit();
+                hit.setFieldKey(match.getField());
+                hit.setQuote(match.getQuote());
+                hit.setTableIndex(loc[0]);
+                hit.setRow(loc[1]);
+                hit.setCol(loc[2]);
+                hit.setSpan(loc[3]);
+                hit.setRowSpan(loc[4]);
+                hit.setConfidence(match.getConfidence());
+                hit.setMatchType(FieldHit.MatchType.SEMANTIC);
+                // 复用 hitMap 的写入路径
+                hits.add(hit);
+            }
+        } catch (Exception e) {
+            log.warn("语义配对调用失败，回退为未识别: {}", e.getMessage());
+        }
+        return hits;
+    }
+
     private Map<String, DocFieldDict> loadDict(String docType) {
         List<DocFieldDict> list = fieldDictMapper.selectList(new LambdaQueryWrapper<DocFieldDict>()
                 .eq(DocFieldDict::getDocType, docType));
@@ -313,3 +419,4 @@ public class ExtractService {
         return s.length() <= max ? s : s.substring(0, max);
     }
 }
+

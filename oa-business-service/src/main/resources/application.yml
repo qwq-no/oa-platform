@@ -28,6 +28,10 @@ document:
   gotenberg:
     url: ${GOTENBERG_URL:http://localhost:3000}
     timeout-seconds: 60
+  # 语义配对开关：默认关闭，避免误触发生 API 费用
+  llm:
+    enabled: ${DOC_LLM_ENABLED:false}
+    max-candidates: ${DOC_LLM_MAX_CANDIDATES:60}
 
 jwt:
   secret: "oa-platform-secret-key-min-32-chars!!"
