@@ -84,3 +84,5 @@ database-design-review.md
 test/fixtures/generated.docx
 
 test/fixtures/external/
+
+test/fixtures/external-zh/
