@@ -420,7 +420,7 @@ async function doRender() {
 async function doDownload() {
   try {
     const blob = await fetchFileBlob(generated.value.id)
-    saveBlob(blob.data, generated.value.fileName)
+    saveBlob(blob, generated.value.fileName)
   } catch (e) {
     ElMessage.error('下载失败')
   }
@@ -436,7 +436,7 @@ async function loadSeals() {
     list.map(async (s) => {
       try {
         const blob = await sealImage(s.id)
-        return { ...s, preview: URL.createObjectURL(blob.data) }
+        return { ...s, preview: URL.createObjectURL(blob) }
       } catch {
         return { ...s, preview: '' }
       }
@@ -643,7 +643,7 @@ async function loadPreview() {
   try {
     const blob = await fetchPreviewBlob(pdfFile.value.id, pos.value.page)
     if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
-    previewUrl.value = URL.createObjectURL(blob.data)
+    previewUrl.value = URL.createObjectURL(blob)
   } catch {
     previewUrl.value = ''
   }
@@ -793,6 +793,7 @@ async function doVerify() {
   border-radius: 4px;
 }
 </style>
+
 
 
 

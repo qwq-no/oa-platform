@@ -48,17 +48,24 @@ export function downloadUrl(fileId) {
   return `/api/document/files/${fileId}/download`
 }
 
+/** 拦截器已把 response.data 返回；blob 响应时它就是 Blob 本身 */
+function toBlob(res) {
+  return res instanceof Blob ? res : res?.data
+}
+
 /**
  * 带 token 下载：<a href> 与 window.open 都是浏览器原生请求，不会带 Authorization，
  * 直连会 401——必须用 axios 取 blob 再触发保存。
  */
-export function fetchFileBlob(fileId) {
-  return request.get(`/document/files/${fileId}/download`, { responseType: 'blob' })
+export async function fetchFileBlob(fileId) {
+  const res = await request.get(`/document/files/${fileId}/download`, { responseType: 'blob' })
+  return toBlob(res)
 }
 
 /** 文件页预览 PNG（docx 会先转 PDF 再渲染） */
-export function fetchPreviewBlob(fileId, page = 1) {
-  return request.get(`/document/files/${fileId}/preview`, { params: { page }, responseType: 'blob' })
+export async function fetchPreviewBlob(fileId, page = 1) {
+  const res = await request.get(`/document/files/${fileId}/preview`, { params: { page }, responseType: 'blob' })
+  return toBlob(res)
 }
 
 /** 触发浏览器保存 */
@@ -89,8 +96,9 @@ export function listSeals() {
 }
 
 /** 印章图需要带 token 取，不能直接放到 img src（浏览器原生请求不会带 Authorization） */
-export function sealImage(id) {
-  return request.get(`/document/seals/${id}/image`, { responseType: 'blob' })
+export async function sealImage(id) {
+  const res = await request.get(`/document/seals/${id}/image`, { responseType: 'blob' })
+  return toBlob(res)
 }
 
 /** 按百分比坐标盖章；无免审权限时必须带 applyId */
@@ -129,3 +137,4 @@ export function approveApply(id) {
 export function rejectApply(id, reason) {
   return request.post(`/document/seal-applies/${id}/reject`, null, { params: { reason } })
 }
+

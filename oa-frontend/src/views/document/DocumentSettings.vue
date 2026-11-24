@@ -92,7 +92,7 @@ async function loadTemplates() {
     list.map(async (t) => {
       try {
         const blob = await fetchPreviewBlob(t.docxFileId, 1)
-        return { ...t, preview: URL.createObjectURL(blob.data) }
+        return { ...t, preview: URL.createObjectURL(blob) }
       } catch {
         return { ...t, preview: '' }
       }
@@ -115,7 +115,7 @@ async function loadSeals() {
     list.map(async (s) => {
       try {
         const blob = await sealImage(s.id)
-        return { ...s, preview: URL.createObjectURL(blob.data) }
+        return { ...s, preview: URL.createObjectURL(blob) }
       } catch {
         return { ...s, preview: '' }
       }
@@ -222,3 +222,4 @@ async function uploadSeal(file) {
   font-size: 12px;
 }
 </style>
+
