@@ -1,0 +1,266 @@
+<template>
+  <div class="doc-workbench">
+    <el-card shadow="never">
+      <template #header>
+        <div class="card-header">
+          <span>文档智能填单</span>
+          <el-tag type="info" size="small">规则抽取 · 无模型</el-tag>
+        </div>
+      </template>
+
+      <!-- 第一步：两个文件 -->
+      <el-row :gutter="16">
+        <el-col :span="12">
+          <div class="step-title">1. 上传待填单证（.docx）</div>
+          <el-upload
+            drag
+            :auto-upload="false"
+            :show-file-list="false"
+            accept=".docx"
+            :on-change="onDocChange"
+          >
+            <div class="upload-hint">
+              <div v-if="docFile">{{ docFile.name }}</div>
+              <div v-else>拖入或点击选择 docx</div>
+            </div>
+          </el-upload>
+        </el-col>
+        <el-col :span="12">
+          <div class="step-title">2. 选择模板</div>
+          <el-select
+            v-model="templateId"
+            placeholder="请选择模板"
+            style="width: 100%"
+            @change="onTemplateChange"
+          >
+            <el-option
+              v-for="t in templates"
+              :key="t.id"
+              :label="`${t.name}（${t.code}）`"
+              :value="t.id"
+            />
+          </el-select>
+          <div class="template-upload">
+            <el-input v-model="newTemplateName" placeholder="新模板名称" size="small" style="width: 45%" />
+            <el-upload
+              :auto-upload="false"
+              :show-file-list="false"
+              accept=".docx"
+              :on-change="onTemplateFileChange"
+            >
+              <el-button size="small" :loading="creating">上传模板</el-button>
+            </el-upload>
+            <span class="hint">模板中用 ${字段键} 占位</span>
+          </div>
+        </el-col>
+      </el-row>
+
+      <div class="actions">
+        <el-button type="primary" :loading="extracting" :disabled="!canExtract" @click="doExtract">
+          开始识别
+        </el-button>
+        <span v-if="textHash" class="hint">文本指纹 {{ textHash.slice(0, 12) }}…</span>
+      </div>
+
+      <!-- 第三步：校对 -->
+      <template v-if="result">
+        <el-divider content-position="left">
+          3. 校对（共 {{ result.items.length }} 个字段，未识别 {{ result.unrecognized.length }} 个）
+        </el-divider>
+
+        <el-table :data="result.items" border size="small" empty-text="暂无字段">
+          <el-table-column prop="label" label="字段" width="140" />
+          <el-table-column label="值" min-width="220">
+            <template #default="{ row }">
+              <el-input
+                v-model="row.quote"
+                size="small"
+                placeholder="未识别，可手工补录"
+                @change="onValueChange(row)"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column label="原文位置" width="160">
+            <template #default="{ row }">
+              <span v-if="row.t !== null && row.t !== undefined">
+                表{{ row.t }} 行{{ row.r }} 列{{ row.c }}
+              </span>
+              <span v-else class="muted">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="120">
+            <template #default="{ row }">
+              <el-tag :type="row.status === 'MATCHED' ? 'success' : 'warning'" size="small">
+                {{ row.status === 'MATCHED' ? '已识别' : '未识别' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="置信度" width="90">
+            <template #default="{ row }">
+              {{ row.confidence == null ? '—' : row.confidence.toFixed(2) }}
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <div class="actions">
+          <el-button type="success" :loading="rendering" @click="doRender">生成文件</el-button>
+          <el-button v-if="generated" type="primary" plain @click="doDownload">下载</el-button>
+          <span v-if="generated" class="hint">{{ generated.fileName }}（{{ generated.sizeBytes }} 字节）</span>
+        </div>
+      </template>
+    </el-card>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import {
+  createTemplate,
+  downloadUrl,
+  extract,
+  listTemplates,
+  render,
+  updateItem,
+  uploadDoc,
+} from '@/api/document'
+
+const templates = ref([])
+const templateId = ref(null)
+const docFile = ref(null)
+const newTemplateName = ref('')
+const templateFile = ref(null)
+const creating = ref(false)
+const extracting = ref(false)
+const rendering = ref(false)
+const result = ref(null)
+const generated = ref(null)
+const textHash = ref('')
+
+const canExtract = computed(() => !!docFile.value && !!templateId.value)
+
+onMounted(loadTemplates)
+
+async function loadTemplates() {
+  const res = await listTemplates('CONTRACT')
+  templates.value = res.data || []
+}
+
+function onDocChange(file) {
+  docFile.value = file.raw
+}
+
+function onTemplateFileChange(file) {
+  templateFile.value = file.raw
+  submitTemplate()
+}
+
+function onTemplateChange() {
+  result.value = null
+  generated.value = null
+}
+
+async function submitTemplate() {
+  if (!templateFile.value) return
+  if (!newTemplateName.value) {
+    ElMessage.warning('先填模板名称')
+    return
+  }
+  creating.value = true
+  try {
+    const res = await createTemplate(templateFile.value, {
+      code: `TPL-${Date.now()}`,
+      name: newTemplateName.value,
+      docType: 'CONTRACT',
+    })
+    ElMessage.success(`模板已创建，占位符 ${Object.keys(res.data.fieldMap || {}).length} 个`)
+    templateFile.value = null
+    await loadTemplates()
+    templateId.value = res.data.id
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '模板创建失败')
+  } finally {
+    creating.value = false
+  }
+}
+
+async function doExtract() {
+  extracting.value = true
+  generated.value = null
+  try {
+    const up = await uploadDoc(docFile.value)
+    const res = await extract(up.data.id, templateId.value)
+    result.value = res.data
+    textHash.value = res.data.textHash || ''
+    ElMessage.success(`识别完成：${res.data.items.length - res.data.unrecognized.length} 命中`)
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '识别失败')
+  } finally {
+    extracting.value = false
+  }
+}
+
+async function onValueChange(row) {
+  try {
+    const res = await updateItem(result.value.taskId, row.fieldKey, row.quote)
+    result.value = res.data
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '保存失败')
+  }
+}
+
+async function doRender() {
+  rendering.value = true
+  try {
+    const res = await render(result.value.taskId, 'docx')
+    generated.value = res.data
+    ElMessage.success('已生成')
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '生成失败')
+  } finally {
+    rendering.value = false
+  }
+}
+
+function doDownload() {
+  window.open(downloadUrl(generated.value.id), '_blank')
+}
+</script>
+
+<style scoped>
+.doc-workbench {
+  padding: 4px;
+}
+.card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.step-title {
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.upload-hint {
+  padding: 24px 12px;
+  color: #606266;
+}
+.template-upload {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0;
+}
+.hint {
+  color: #909399;
+  font-size: 12px;
+}
+.muted {
+  color: #c0c4cc;
+}
+</style>

@@ -1,0 +1,49 @@
+import request from '@/api/request'
+
+/** 上传单证 docx */
+export function uploadDoc(file) {
+  const form = new FormData()
+  form.append('file', file)
+  return request.post('/document/files', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+}
+
+/** 上传模板 docx，占位符形如 ${contractNo} */
+export function createTemplate(file, { code, name, docType = 'CONTRACT' }) {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('code', code)
+  form.append('name', name)
+  form.append('docType', docType)
+  return request.post('/document/templates', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+}
+
+export function listTemplates(docType) {
+  return request.get('/document/templates', { params: { docType } })
+}
+
+/** 发起抽取（幂等：同文件同模板返回同一任务） */
+export function extract(fileId, templateId) {
+  return request.post('/document/extract', null, { params: { fileId, templateId } })
+}
+
+export function getExtract(taskId) {
+  return request.get(`/document/extract/${taskId}`)
+}
+
+/** 校对：改某个字段的值，传空串表示清空 */
+export function updateItem(taskId, fieldKey, quote) {
+  return request.put(`/document/extract/${taskId}/items`, { fieldKey, quote })
+}
+
+/** 渲染生成 docx，返回文件记录 */
+export function render(taskId, format = 'docx') {
+  return request.post('/document/render', null, { params: { taskId, format } })
+}
+
+export function downloadUrl(fileId) {
+  return `/api/document/files/${fileId}/download`
+}

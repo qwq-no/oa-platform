@@ -25,6 +25,7 @@ const componentMap = {
   'attendance/AttendanceSettings': () => import('@/views/attendance/AttendanceSettings.vue'),
   'system/RoleList': () => import('@/views/role/RoleList.vue'),
   'dashboard/Dashboard': () => import('@/views/Dashboard.vue'),
+  'document/DocumentWorkbench': () => import('@/views/document/DocumentWorkbench.vue'),
 }
 
 export const useUserStore = defineStore('user', () => {
