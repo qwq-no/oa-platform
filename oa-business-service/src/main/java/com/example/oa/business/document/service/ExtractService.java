@@ -271,6 +271,7 @@ public class ExtractService {
             item.setSpan(row.getSpan());
             item.setRowSpan(row.getRowSpan());
             item.setConfidence(row.getConfidence() == null ? null : row.getConfidence().doubleValue());
+            item.setExtractionMode(row.getExtractionMode());
             item.setRejectReason(row.getRejectReason());
             vo.getItems().add(item);
             if (DocExtractResult.UNRECOGNIZED.equals(row.getStatus())) {

@@ -20,6 +20,8 @@ public class ExtractItemVO {
 
     private Double confidence;
     private String matchType;
+    /** RULE_BASED / LLM_ASSISTED，逐字段标识来源 */
+    private String extractionMode;
     private String rejectReason;
     /** 人工改过值 */
     private Boolean edited;
