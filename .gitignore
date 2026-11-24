@@ -86,3 +86,7 @@ test/fixtures/generated.docx
 test/fixtures/external/
 
 test/fixtures/external-zh/
+
+### 模型密钥（本地填写，绝不入库）###
+oa-ai-service/config/secret.yml
+**/config/secret.yml
