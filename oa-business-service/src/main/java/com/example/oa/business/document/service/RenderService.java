@@ -35,11 +35,12 @@ public class RenderService {
     private final TemplateService templateService;
     private final ExtractService extractService;
     private final FileStorageService fileStorageService;
+    private final PdfConvertService pdfConvertService;
 
     public DocFile render(Long taskId, String format) throws Exception {
         String fmt = format == null || format.isBlank() ? "docx" : format.toLowerCase();
-        if (!"docx".equals(fmt)) {
-            throw new BusinessException("当前仅支持 format=docx，pdf/html 在 M3 提供");
+        if (!"docx".equals(fmt) && !"pdf".equals(fmt)) {
+            throw new BusinessException("暂不支持 format=" + fmt + "，可选 docx / pdf");
         }
 
         DocExtractTask task = taskMapper.selectById(taskId);
@@ -59,8 +60,13 @@ public class RenderService {
             docx = renderToBytes(in, values, templateService.fieldKeysOf(template));
         }
 
-        String name = (template.getName() == null ? "generated" : template.getName()) + "-" + taskId + ".docx";
-        return fileStorageService.store(docx, name,
+        String baseName = (template.getName() == null ? "generated" : template.getName()) + "-" + taskId;
+        if ("pdf".equals(fmt)) {
+            byte[] pdf = pdfConvertService.docxToPdf(docx, baseName + ".docx");
+            return fileStorageService.store(pdf, baseName + ".pdf", "application/pdf", "generated");
+        }
+
+        return fileStorageService.store(docx, baseName + ".docx",
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "generated");
     }
 

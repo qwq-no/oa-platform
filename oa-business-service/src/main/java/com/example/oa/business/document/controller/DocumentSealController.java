@@ -1,0 +1,190 @@
+package com.example.oa.business.document.controller;
+
+import com.example.oa.business.context.UserContext;
+import com.example.oa.business.document.entity.DocFile;
+import com.example.oa.business.document.entity.DocSeal;
+import com.example.oa.business.document.entity.DocSealPos;
+import com.example.oa.business.document.entity.DocSigned;
+import com.example.oa.business.document.mapper.DocSignedMapper;
+import com.example.oa.business.document.service.FileStorageService;
+import com.example.oa.business.document.service.SealService;
+import com.example.oa.business.document.service.SignService;
+import com.example.oa.business.document.service.StampService;
+import com.example.oa.business.document.vo.FileVO;
+import com.example.oa.common.exception.BusinessException;
+import com.example.oa.common.result.Result;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 印章、盖章、签名与验签接口。
+ * <p>
+ * 纪律：先生成 → 再盖章 → 最后签名。签名接口之后任何对 PDF 的写操作都会让验签失败。
+ */
+@Slf4j
+@RestController
+@RequestMapping("/document")
+@RequiredArgsConstructor
+public class DocumentSealController {
+
+    private final SealService sealService;
+    private final StampService stampService;
+    private final SignService signService;
+    private final FileStorageService fileStorageService;
+    private final DocSignedMapper docSignedMapper;
+
+    // ---------- 印章 ----------
+
+    @PostMapping("/seals")
+    public Result<Map<String, Object>> createSeal(@RequestParam("file") MultipartFile image,
+                                                  @RequestParam String name,
+                                                  @RequestParam(required = false) Long deptId) throws IOException {
+        DocSeal seal = sealService.create(image, name, UserContext.getUserId(), deptId);
+        return Result.success(sealView(seal));
+    }
+
+    @GetMapping("/seals")
+    public Result<List<Map<String, Object>>> listSeals() {
+        return Result.success(sealService.list().stream().map(this::sealView).toList());
+    }
+
+    @GetMapping("/seals/{id}/image")
+    public void sealImage(@PathVariable Long id, jakarta.servlet.http.HttpServletResponse response) throws IOException {
+        DocSeal seal = sealService.require(id);
+        byte[] png = sealService.imageOf(seal);
+        response.setContentType("image/png");
+        response.setContentLength(png.length);
+        response.getOutputStream().write(png);
+    }
+
+    @PostMapping("/seals/position")
+    public Result<DocSealPos> savePosition(@RequestParam Long templateId,
+                                           @RequestParam Long sealId,
+                                           @RequestParam(defaultValue = "1") int page,
+                                           @RequestParam BigDecimal xPct,
+                                           @RequestParam BigDecimal yPct,
+                                           @RequestParam BigDecimal diameterPct,
+                                           @RequestParam(required = false) BigDecimal opacity) {
+        return Result.success(sealService.savePosition(templateId, sealId, page, xPct, yPct, diameterPct, opacity));
+    }
+
+    @GetMapping("/seals/position")
+    public Result<DocSealPos> getPosition(@RequestParam Long templateId) {
+        return Result.success(sealService.positionOf(templateId));
+    }
+
+    // ---------- 盖章 ----------
+
+    @PostMapping("/stamp")
+    public Result<FileVO> stamp(@RequestParam Long fileId,
+                                @RequestParam Long sealId,
+                                @RequestParam(defaultValue = "1") int page,
+                                @RequestParam BigDecimal xPct,
+                                @RequestParam BigDecimal yPct,
+                                @RequestParam BigDecimal diameterPct,
+                                @RequestParam(required = false) BigDecimal opacity) throws IOException {
+        DocFile source = fileStorageService.require(fileId);
+        byte[] pdf = Files.readAllBytes(fileStorageService.pathOf(source));
+        DocSeal seal = sealService.require(sealId);
+        byte[] stamped = stampService.stamp(pdf, sealService.imageOf(seal), page, xPct, yPct, diameterPct, opacity);
+        DocFile saved = fileStorageService.store(stamped, baseName(source) + "-stamped.pdf", "application/pdf", "stamped");
+        return Result.success(fileView(saved));
+    }
+
+    // ---------- 签名与验签 ----------
+
+    @PostMapping("/sign")
+    public Result<Map<String, Object>> sign(@RequestParam Long fileId,
+                                            @RequestParam(required = false) String reason) throws IOException {
+        DocFile source = fileStorageService.require(fileId);
+        if (!"application/pdf".equalsIgnoreCase(source.getMime())) {
+            throw new BusinessException("只能对 PDF 签名，请先转 PDF 或盖章");
+        }
+        byte[] pdf = Files.readAllBytes(fileStorageService.pathOf(source));
+        SignService.SignResult signed = signService.sign(pdf, UserContext.getUserId(), reason);
+
+        DocFile saved = fileStorageService.store(signed.pdf(), baseName(source) + "-signed.pdf",
+                "application/pdf", "signed");
+
+        DocSigned record = new DocSigned();
+        record.setSourceFileId(fileId);
+        record.setFilePath(saved.getFilePath());
+        record.setFileHash(saved.getSha256());
+        record.setCertFingerprint(signed.certFingerprint());
+        record.setSignerId(UserContext.getUserId());
+        record.setSignedAt(LocalDateTime.now());
+        record.setVerifyStatus(DocSigned.VALID);
+        record.setCreatedAt(LocalDateTime.now());
+        docSignedMapper.insert(record);
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("file", fileView(saved));
+        body.put("signedId", record.getId());
+        body.put("signer", signed.signer());
+        body.put("signedAt", signed.signedAt());
+        body.put("certFingerprint", signed.certFingerprint());
+        return Result.success(body);
+    }
+
+    @GetMapping("/verify/{signedId}")
+    public Result<Map<String, Object>> verify(@PathVariable Long signedId) throws IOException {
+        DocSigned record = docSignedMapper.selectById(signedId);
+        if (record == null) {
+            throw new BusinessException("签名记录不存在: " + signedId);
+        }
+        byte[] pdf = Files.readAllBytes(fileStorageService.root().resolve(record.getFilePath()).normalize());
+        SignService.VerifyResult result = signService.verify(pdf);
+
+        record.setVerifyStatus(result.valid() ? DocSigned.VALID : DocSigned.INVALID);
+        docSignedMapper.updateById(record);
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("valid", result.valid());
+        body.put("signer", result.signer());
+        body.put("signedAt", result.signedAt());
+        body.put("certFingerprint", result.certFingerprint());
+        body.put("message", result.message());
+        return Result.success(body);
+    }
+
+    private String baseName(DocFile file) {
+        String name = file.getFileName();
+        int dot = name.lastIndexOf('.');
+        return dot > 0 ? name.substring(0, dot) : name;
+    }
+
+    private Map<String, Object> sealView(DocSeal seal) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("id", seal.getId());
+        body.put("name", seal.getName());
+        body.put("deptId", seal.getDeptId());
+        body.put("imageUrl", "/api/document/seals/" + seal.getId() + "/image");
+        return body;
+    }
+
+    private FileVO fileView(DocFile file) {
+        FileVO vo = new FileVO();
+        vo.setId(file.getId());
+        vo.setFileName(file.getFileName());
+        vo.setSha256(file.getSha256());
+        vo.setSizeBytes(file.getSizeBytes());
+        vo.setMime(file.getMime());
+        vo.setDownloadUrl("/api/document/files/" + file.getId() + "/download");
+        return vo;
+    }
+}

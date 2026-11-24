@@ -1,0 +1,100 @@
+package com.example.oa.business.document.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.example.oa.business.document.entity.DocFile;
+import com.example.oa.business.document.entity.DocSeal;
+import com.example.oa.business.document.entity.DocSealPos;
+import com.example.oa.business.document.mapper.DocSealMapper;
+import com.example.oa.business.document.mapper.DocSealPosMapper;
+import com.example.oa.common.exception.BusinessException;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+
+/** 印章素材与盖章坐标。 */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class SealService {
+
+    private final DocSealMapper sealMapper;
+    private final DocSealPosMapper sealPosMapper;
+    private final FileStorageService fileStorageService;
+
+    @Transactional
+    public DocSeal create(MultipartFile image, String name, String ownerId, Long deptId) throws IOException {
+        String fileName = image.getOriginalFilename() == null ? "" : image.getOriginalFilename().toLowerCase();
+        if (!fileName.endsWith(".png")) {
+            throw new BusinessException("印章图需为透明底 PNG");
+        }
+        DocFile stored = fileStorageService.store(image, "seals", ownerId);
+        DocSeal seal = new DocSeal();
+        seal.setName(name);
+        seal.setImagePath(stored.getFilePath());
+        seal.setOwnerId(ownerId);
+        seal.setDeptId(deptId);
+        seal.setActive(1);
+        seal.setCreatedAt(LocalDateTime.now());
+        sealMapper.insert(seal);
+        return seal;
+    }
+
+    public List<DocSeal> list() {
+        return sealMapper.selectList(new LambdaQueryWrapper<DocSeal>()
+                .eq(DocSeal::getActive, 1).orderByDesc(DocSeal::getId));
+    }
+
+    public DocSeal require(Long id) {
+        DocSeal seal = sealMapper.selectById(id);
+        if (seal == null || !Integer.valueOf(1).equals(seal.getActive())) {
+            throw new BusinessException("印章不存在或已停用: " + id);
+        }
+        return seal;
+    }
+
+    public byte[] imageOf(DocSeal seal) {
+        try {
+            return java.nio.file.Files.readAllBytes(
+                    fileStorageService.root().resolve(seal.getImagePath()).normalize());
+        } catch (IOException e) {
+            throw new BusinessException("读取印章图失败: " + seal.getName());
+        }
+    }
+
+    /** 按模板保存盖章坐标（每个模板一条，重复保存即覆盖） */
+    @Transactional
+    public DocSealPos savePosition(Long templateId, Long sealId, int page,
+                                   BigDecimal xPct, BigDecimal yPct, BigDecimal diameterPct, BigDecimal opacity) {
+        DocSealPos pos = sealPosMapper.selectOne(new LambdaQueryWrapper<DocSealPos>()
+                .eq(DocSealPos::getTemplateId, templateId));
+        if (pos == null) {
+            pos = new DocSealPos();
+            pos.setTemplateId(templateId);
+            pos.setCreatedAt(LocalDateTime.now());
+        }
+        pos.setSealId(sealId);
+        pos.setPage(page);
+        pos.setXPct(xPct);
+        pos.setYPct(yPct);
+        pos.setDiameterPct(diameterPct);
+        pos.setOpacity(opacity == null ? BigDecimal.ONE : opacity);
+        if (pos.getId() == null) {
+            sealPosMapper.insert(pos);
+        } else {
+            sealPosMapper.updateById(pos);
+        }
+        return pos;
+    }
+
+    public DocSealPos positionOf(Long templateId) {
+        return sealPosMapper.selectOne(new LambdaQueryWrapper<DocSealPos>()
+                .eq(DocSealPos::getTemplateId, templateId));
+    }
+}
