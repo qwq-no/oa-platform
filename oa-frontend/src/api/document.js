@@ -47,3 +47,38 @@ export function render(taskId, format = 'docx') {
 export function downloadUrl(fileId) {
   return `/api/document/files/${fileId}/download`
 }
+
+// ---------- 印章与签章 ----------
+
+export function createSeal(file, name) {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('name', name)
+  return request.post('/document/seals', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+}
+
+export function listSeals() {
+  return request.get('/document/seals')
+}
+
+/** 印章图需要带 token 取，不能直接放到 img src（浏览器原生请求不会带 Authorization） */
+export function sealImage(id) {
+  return request.get(`/document/seals/${id}/image`, { responseType: 'blob' })
+}
+
+/** 按百分比坐标盖章 */
+export function stamp({ fileId, sealId, page = 1, xPct, yPct, diameterPct, opacity = 0.9 }) {
+  return request.post('/document/stamp', null, {
+    params: { fileId, sealId, page, xPct, yPct, diameterPct, opacity },
+  })
+}
+
+export function signDoc(fileId, reason) {
+  return request.post('/document/sign', null, { params: { fileId, reason } })
+}
+
+export function verifySign(signedId) {
+  return request.get(`/document/verify/${signedId}`)
+}

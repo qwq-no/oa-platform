@@ -110,6 +110,71 @@
         </div>
       </template>
     </el-card>
+
+    <el-card shadow="never" class="seal-card">
+      <template #header>
+        <div class="card-header">
+          <span>电子签章</span>
+          <el-tag type="info" size="small">转 PDF → 盖章 → 签名 → 验签</el-tag>
+        </div>
+      </template>
+
+      <el-row :gutter="16">
+        <el-col :span="12">
+          <div class="step-title">印章</div>
+          <div class="seal-row">
+            <el-select v-model="sealId" placeholder="选择印章" style="flex: 1" @change="onSealChange">
+              <el-option v-for="s in seals" :key="s.id" :label="s.name" :value="s.id" />
+            </el-select>
+            <el-input v-model="newSealName" placeholder="新印章名称" size="small" style="width: 130px" />
+            <el-upload :auto-upload="false" :show-file-list="false" accept=".png" :on-change="onSealFileChange">
+              <el-button size="small" :loading="sealUploading">上传 PNG</el-button>
+            </el-upload>
+          </div>
+          <div v-if="selectedSeal && selectedSeal.preview" class="seal-preview">
+            <img :src="selectedSeal.preview" alt="印章预览" />
+            <span class="hint">印章图按直径等比缩放</span>
+          </div>
+        </el-col>
+
+        <el-col :span="12">
+          <div class="step-title">位置（百分比，与纸张无关）</div>
+          <el-form label-width="86px" size="small">
+            <el-form-item label="页码">
+              <el-input-number v-model="pos.page" :min="1" :max="20" />
+            </el-form-item>
+            <el-form-item label="X / Y %">
+              <el-input-number v-model="pos.xPct" :min="0" :max="100" :step="1" />
+              <el-input-number v-model="pos.yPct" :min="0" :max="100" :step="1" />
+            </el-form-item>
+            <el-form-item label="直径 %">
+              <el-input-number v-model="pos.diameterPct" :min="4" :max="40" :step="1" />
+            </el-form-item>
+          </el-form>
+        </el-col>
+      </el-row>
+
+      <div class="actions">
+        <el-button @click="doToPdf" :loading="converting" :disabled="!result">1. 转 PDF</el-button>
+        <el-button @click="doStamp" :loading="stamping" :disabled="!pdfFile || !sealId">2. 盖章</el-button>
+        <el-button @click="doSign" :loading="signing" :disabled="!stampedFile">3. 签名</el-button>
+        <el-button @click="doVerify" :loading="verifying" :disabled="!signedId">4. 验签</el-button>
+      </div>
+
+      <el-alert
+        v-if="verifyResult"
+        :type="verifyResult.valid ? 'success' : 'error'"
+        :title="verifyResult.message"
+        :description="`签名者 ${verifyResult.signer || '-'}｜证书 ${(verifyResult.certFingerprint || '').slice(0, 16)}…`"
+        :closable="false"
+        show-icon
+      />
+      <div v-else class="hint">
+        <span v-if="pdfFile">PDF 文件 ID {{ pdfFile.id }}（{{ pdfFile.sizeBytes }} 字节）</span>
+        <span v-if="stampedFile"> → 盖章后 {{ stampedFile.id }}</span>
+        <span v-if="signedId"> → 已签名 #{{ signedId }}</span>
+      </div>
+    </el-card>
   </div>
 </template>
 
@@ -117,13 +182,19 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
+  createSeal,
   createTemplate,
   downloadUrl,
   extract,
+  listSeals,
   listTemplates,
   render,
+  sealImage,
+  signDoc,
+  stamp,
   updateItem,
   uploadDoc,
+  verifySign,
 } from '@/api/document'
 
 const templates = ref([])
@@ -138,9 +209,27 @@ const result = ref(null)
 const generated = ref(null)
 const textHash = ref('')
 
+// 签章链路状态
+const seals = ref([])
+const sealId = ref(null)
+const newSealName = ref('')
+const sealUploading = ref(false)
+const pdfFile = ref(null)
+const stampedFile = ref(null)
+const signedId = ref(null)
+const verifyResult = ref(null)
+const converting = ref(false)
+const stamping = ref(false)
+const signing = ref(false)
+const verifying = ref(false)
+const pos = ref({ page: 1, xPct: 62, yPct: 58, diameterPct: 14 })
+
 const canExtract = computed(() => !!docFile.value && !!templateId.value)
 
-onMounted(loadTemplates)
+onMounted(async () => {
+  await loadTemplates()
+  await loadSeals()
+})
 
 async function loadTemplates() {
   const res = await listTemplates('CONTRACT')
@@ -226,6 +315,116 @@ async function doRender() {
 function doDownload() {
   window.open(downloadUrl(generated.value.id), '_blank')
 }
+
+// ---------- 签章 ----------
+
+async function loadSeals() {
+  const res = await listSeals()
+  const list = res.data || []
+  // 印章图带 token 取回后再转成对象 URL，供 <img> 直接使用
+  seals.value = await Promise.all(
+    list.map(async (s) => {
+      try {
+        const blob = await sealImage(s.id)
+        return { ...s, preview: URL.createObjectURL(blob.data) }
+      } catch {
+        return { ...s, preview: '' }
+      }
+    }),
+  )
+}
+
+const selectedSeal = computed(() => seals.value.find((s) => s.id === sealId.value))
+
+function onSealChange() {
+  // 换印章后，之前的签名结果作废
+  stampedFile.value = null
+  signedId.value = null
+  verifyResult.value = null
+}
+
+async function onSealFileChange(file) {
+  if (!newSealName.value) {
+    ElMessage.warning('先填印章名称')
+    return
+  }
+  sealUploading.value = true
+  try {
+    const res = await createSeal(file.raw, newSealName.value)
+    ElMessage.success('印章已上传')
+    newSealName.value = ''
+    await loadSeals()
+    sealId.value = res.data.id
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '印章上传失败')
+  } finally {
+    sealUploading.value = false
+  }
+}
+
+async function doToPdf() {
+  converting.value = true
+  try {
+    const res = await render(result.value.taskId, 'pdf')
+    pdfFile.value = res.data
+    stampedFile.value = null
+    signedId.value = null
+    verifyResult.value = null
+    ElMessage.success('已转 PDF')
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '转 PDF 失败，检查 Gotenberg 是否启动')
+  } finally {
+    converting.value = false
+  }
+}
+
+async function doStamp() {
+  stamping.value = true
+  try {
+    const res = await stamp({
+      fileId: pdfFile.value.id,
+      sealId: sealId.value,
+      page: pos.value.page,
+      xPct: pos.value.xPct,
+      yPct: pos.value.yPct,
+      diameterPct: pos.value.diameterPct,
+      opacity: 0.9,
+    })
+    stampedFile.value = res.data
+    signedId.value = null
+    verifyResult.value = null
+    ElMessage.success('盖章完成')
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '盖章失败')
+  } finally {
+    stamping.value = false
+  }
+}
+
+async function doSign() {
+  signing.value = true
+  try {
+    const res = await signDoc(stampedFile.value.id, '公文电子签章')
+    signedId.value = res.data.signedId
+    ElMessage.success('签名完成')
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '签名失败')
+  } finally {
+    signing.value = false
+  }
+}
+
+async function doVerify() {
+  verifying.value = true
+  try {
+    const res = await verifySign(signedId.value)
+    verifyResult.value = res.data
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '验签失败')
+  } finally {
+    verifying.value = false
+  }
+}
 </script>
 
 <style scoped>
@@ -263,5 +462,26 @@ function doDownload() {
 }
 .muted {
   color: #c0c4cc;
+}
+.seal-card {
+  margin-top: 16px;
+}
+.seal-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.seal-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.seal-preview img {
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+  border: 1px dashed #dcdfe6;
+  border-radius: 4px;
 }
 </style>
