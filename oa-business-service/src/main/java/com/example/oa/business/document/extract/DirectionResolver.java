@@ -22,8 +22,10 @@ public class DirectionResolver {
 
     /** 首列标签占比达到该值判为横向 */
     private static final double LABEL_RATIO_THRESHOLD = 0.6;
-    /** 标签文本长度上限（超过多半是值不是标签） */
-    private static final int LABEL_MAX_LENGTH = 12;
+    /** 中文标签文本长度上限（超过多半是值不是标签） */
+    private static final int LABEL_MAX_LENGTH_CJK = 12;
+    /** 拉丁文标签长度上限：英文标签常是 2~4 个单词，比中文长 */
+    private static final int LABEL_MAX_LENGTH_LATIN = 24;
 
     public void resolveAll(List<GridTable> tables, Set<String> knownLabels) {
         for (GridTable table : tables) {
@@ -81,7 +83,7 @@ public class DirectionResolver {
         if (knownLabels != null && knownLabels.contains(label)) {
             return true;
         }
-        if (label.isEmpty() || label.length() > LABEL_MAX_LENGTH) {
+        if (label.isEmpty() || label.length() > maxLabelLength(label)) {
             return false;
         }
         // 含数字、明显是值或句子的，不算标签
@@ -91,8 +93,14 @@ public class DirectionResolver {
         return !label.matches(".*[。；;，,].*");
     }
 
-    private double labelRatioInFirstColumn(GridTable table, Set<String> knownLabels) {
-        List<GridCell> firstCol = table.cellsInCol(0);
+    /** 含汉字的标签按字数放宽，纯拉丁文本按字符数放宽——同一份中英混排文档也能用同一套判据 */
+    private int maxLabelLength(String label) {
+        boolean hasHan = label.codePoints()
+                .anyMatch(cp -> Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN);
+        return hasHan ? LABEL_MAX_LENGTH_CJK : LABEL_MAX_LENGTH_LATIN;
+    }
+
+    private double labelRatioInFirstColumn(GridTable table, Set<String> knownLabels) {        List<GridCell> firstCol = table.cellsInCol(0);
         if (firstCol.isEmpty()) {
             return 0;
         }
