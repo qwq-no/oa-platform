@@ -4,11 +4,13 @@ import com.example.oa.business.context.UserContext;
 import com.example.oa.business.document.entity.DocFile;
 import com.example.oa.business.document.entity.DocTemplate;
 import com.example.oa.business.document.service.ExtractService;
+import com.example.oa.business.document.service.DocumentAccessGuard;
 import com.example.oa.business.document.service.FileStorageService;
 import com.example.oa.business.document.service.RenderService;
 import com.example.oa.business.document.service.TemplateService;
 import com.example.oa.business.document.vo.ExtractResultVO;
 import com.example.oa.business.document.vo.FileVO;
+import com.example.oa.common.annotation.RequirePermission;
 import com.example.oa.common.result.Result;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
@@ -47,6 +49,7 @@ public class DocumentController {
     private final TemplateService templateService;
     private final ExtractService extractService;
     private final RenderService renderService;
+    private final DocumentAccessGuard accessGuard;
 
     // ---------- 文件 ----------
 
@@ -66,6 +69,7 @@ public class DocumentController {
     @GetMapping("/files/{id}/download")
     public void download(@PathVariable Long id, HttpServletResponse response) throws IOException {
         DocFile file = fileStorageService.require(id);
+        accessGuard.check(file);
         Path path = fileStorageService.pathOf(file);
         Resource resource = new UrlResource(path.toUri());
         String encoded = URLEncoder.encode(file.getFileName(), StandardCharsets.UTF_8).replace("+", "%20");
@@ -102,6 +106,7 @@ public class DocumentController {
 
     // ---------- 抽取与校对 ----------
 
+    @RequirePermission("document:extract")
     @PostMapping("/extract")
     public Result<ExtractResultVO> extract(@RequestParam Long fileId,
                                            @RequestParam Long templateId) throws IOException {
@@ -125,6 +130,7 @@ public class DocumentController {
 
     // ---------- 渲染 ----------
 
+    @RequirePermission("document:extract")
     @PostMapping("/render")
     public Result<FileVO> render(@RequestParam Long taskId,
                                  @RequestParam(defaultValue = "docx") String format) throws Exception {
@@ -143,3 +149,4 @@ public class DocumentController {
         return vo;
     }
 }
+

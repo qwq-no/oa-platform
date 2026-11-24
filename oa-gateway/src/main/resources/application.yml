@@ -134,4 +134,20 @@ app:
       - method: GET
         pattern: /api/dashboard/**
         permission: dashboard:view
+      # -- 文档处理：先具体后通配（首次匹配即返回）--
+      - method: POST
+        pattern: /api/document/sign
+        permission: sign:use
+      - method: POST
+        pattern: /api/document/stamp
+        permission: seal:use
+      - method: POST
+        pattern: /api/document/seals/position
+        permission: seal:manage
+      - method: POST
+        pattern: /api/document/seals
+        permission: seal:manage
+      - method: "*"
+        pattern: /api/document/**
+        permission: document:use
       # 个人中心 /api/profile、/api/auth/menus — 不在此配置，任何登录用户可访问

@@ -6,11 +6,14 @@ import com.example.oa.business.document.entity.DocSeal;
 import com.example.oa.business.document.entity.DocSealPos;
 import com.example.oa.business.document.entity.DocSigned;
 import com.example.oa.business.document.mapper.DocSignedMapper;
+import com.example.oa.business.document.service.DocumentAccessGuard;
 import com.example.oa.business.document.service.FileStorageService;
 import com.example.oa.business.document.service.SealService;
 import com.example.oa.business.document.service.SignService;
 import com.example.oa.business.document.service.StampService;
 import com.example.oa.business.document.vo.FileVO;
+import com.example.oa.common.annotation.OperationLog;
+import com.example.oa.common.annotation.RequirePermission;
 import com.example.oa.common.exception.BusinessException;
 import com.example.oa.common.result.Result;
 import lombok.RequiredArgsConstructor;
@@ -46,10 +49,12 @@ public class DocumentSealController {
     private final StampService stampService;
     private final SignService signService;
     private final FileStorageService fileStorageService;
+    private final DocumentAccessGuard accessGuard;
     private final DocSignedMapper docSignedMapper;
 
     // ---------- 印章 ----------
 
+    @RequirePermission("seal:manage")
     @PostMapping("/seals")
     public Result<Map<String, Object>> createSeal(@RequestParam("file") MultipartFile image,
                                                   @RequestParam String name,
@@ -72,6 +77,7 @@ public class DocumentSealController {
         response.getOutputStream().write(png);
     }
 
+    @RequirePermission("seal:manage")
     @PostMapping("/seals/position")
     public Result<DocSealPos> savePosition(@RequestParam Long templateId,
                                            @RequestParam Long sealId,
@@ -90,6 +96,8 @@ public class DocumentSealController {
 
     // ---------- 盖章 ----------
 
+    @RequirePermission("seal:use")
+    @OperationLog(module = "document", action = "stamp", needIp = true, detail = "盖章 fileId=#p0")
     @PostMapping("/stamp")
     public Result<FileVO> stamp(@RequestParam Long fileId,
                                 @RequestParam Long sealId,
@@ -99,6 +107,7 @@ public class DocumentSealController {
                                 @RequestParam BigDecimal diameterPct,
                                 @RequestParam(required = false) BigDecimal opacity) throws IOException {
         DocFile source = fileStorageService.require(fileId);
+        accessGuard.check(source);
         byte[] pdf = Files.readAllBytes(fileStorageService.pathOf(source));
         DocSeal seal = sealService.require(sealId);
         byte[] stamped = stampService.stamp(pdf, sealService.imageOf(seal), page, xPct, yPct, diameterPct, opacity);
@@ -108,10 +117,13 @@ public class DocumentSealController {
 
     // ---------- 签名与验签 ----------
 
+    @RequirePermission("sign:use")
+    @OperationLog(module = "document", action = "sign", needIp = true, detail = "签名 fileId=#p0")
     @PostMapping("/sign")
     public Result<Map<String, Object>> sign(@RequestParam Long fileId,
                                             @RequestParam(required = false) String reason) throws IOException {
         DocFile source = fileStorageService.require(fileId);
+        accessGuard.check(source);
         if (!"application/pdf".equalsIgnoreCase(source.getMime())) {
             throw new BusinessException("只能对 PDF 签名，请先转 PDF 或盖章");
         }
@@ -188,3 +200,4 @@ public class DocumentSealController {
         return vo;
     }
 }
+

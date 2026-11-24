@@ -154,29 +154,34 @@ public class UserContextFilter extends OncePerRequestFilter {
                 "menu:list",
                 "attendance:checkin", "attendance:list", "attendance:config",
                 "leave:apply", "leave:list", "leave:approve", "leave:status",
-                "notification:list", "notification:publish", "dashboard:view"));
+                "notification:list", "notification:publish", "dashboard:view",
+                "document:use", "document:extract", "seal:apply", "seal:manage", "seal:use", "sign:use"));
         map.put("general_manager", List.of("employee:list",
                 "department:list",
                 "role:list",
                 "menu:list",
                 "attendance:checkin", "attendance:list", "attendance:config",
                 "leave:apply", "leave:list", "leave:approve", "leave:status",
-                "notification:list", "notification:publish", "dashboard:view"));
+                "notification:list", "notification:publish", "dashboard:view",
+                "document:use", "document:extract", "seal:apply", "seal:manage", "seal:use", "sign:use"));
         map.put("hr", List.of("employee:list",
                 "department:list",
                 "attendance:checkin", "attendance:list", "attendance:config",
                 "leave:apply", "leave:list", "leave:status",
                 "notification:list", "notification:publish", "dashboard:view",
-                "role:list"));  // 员工表单的角色下拉需要，但不给角色管理页面
+                "role:list",
+                "document:use", "document:extract", "seal:apply", "seal:manage", "seal:use"));
         map.put("manager", List.of(
                 "attendance:checkin", "attendance:list",
                 "leave:apply", "leave:list", "leave:approve", "leave:status",
                 "notification:list", "notification:publish", "dashboard:view",
-                "department:list"));  // 考勤记录 scope=2 筛选需要部门树
+                "department:list",
+                "document:use", "document:extract", "seal:apply"));
         map.put("employee", List.of(
                 "attendance:checkin", "attendance:list",
                 "leave:apply", "leave:list",
-                "notification:list"));
+                "notification:list",
+                "document:use", "document:extract", "seal:apply"));
         return map;
     }
 
