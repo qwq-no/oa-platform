@@ -21,4 +21,6 @@ public class ExtractResultVO {
     private List<ExtractItemVO> items = new ArrayList<>();
     /** 未识别字段的键，与 items 中的 UNRECOGNIZED 对应 */
     private List<String> unrecognized = new ArrayList<>();
+    /** 全未识别时的提示，避免被误读成"文件里没有内容" */
+    private String notice;
 }

@@ -8,6 +8,8 @@ import com.example.oa.business.document.entity.DocFile;
 import com.example.oa.business.document.entity.DocTemplate;
 import com.example.oa.business.document.extract.DirectionResolver;
 import com.example.oa.business.document.extract.DocGridParser;
+import com.example.oa.business.document.extract.DocModel;
+import com.example.oa.business.document.extract.ParagraphFieldExtractor;
 import com.example.oa.business.document.extract.RuleFieldExtractor;
 import com.example.oa.business.document.extract.model.FieldHit;
 import com.example.oa.business.document.extract.model.FieldSpec;
@@ -60,6 +62,7 @@ public class ExtractService {
     private final DocGridParser gridParser;
     private final DirectionResolver directionResolver;
     private final RuleFieldExtractor ruleFieldExtractor;
+    private final ParagraphFieldExtractor paragraphFieldExtractor;
     private final ObjectMapper objectMapper;
 
     @Transactional
@@ -90,10 +93,11 @@ public class ExtractService {
         taskMapper.insert(task);
 
         try {
-            List<GridTable> tables;
+            DocModel model;
             try (InputStream in = Files.newInputStream(fileStorageService.pathOf(file))) {
-                tables = gridParser.parse(in);
+                model = gridParser.parseAll(in);
             }
+            List<GridTable> tables = model.getTables();
 
             Map<String, DocFieldDict> dict = loadDict(docType);
             List<String> fieldKeys = templateService.fieldKeysOf(template);
@@ -103,16 +107,23 @@ public class ExtractService {
             specs.forEach(s -> knownLabels.addAll(s.getLabels()));
             directionResolver.resolveAll(tables, knownLabels);
 
-            List<FieldHit> hits = ruleFieldExtractor.extract(tables, specs);
+            // 先按表格抽；表格抽不到的，再用段落式表单补（托书、切结书一类没有表格）
+            List<FieldHit> hits = new ArrayList<>(ruleFieldExtractor.extract(tables, specs));
+            Set<String> matched = hits.stream().map(FieldHit::getFieldKey).collect(Collectors.toSet());
+            List<FieldSpec> missing = specs.stream()
+                    .filter(s -> !matched.contains(s.getKey()))
+                    .toList();
+            if (!missing.isEmpty() && !model.getParagraphs().isEmpty()) {
+                hits.addAll(paragraphFieldExtractor.extract(model.getParagraphs(), missing));
+            }
             Map<String, FieldHit> hitMap = hits.stream()
                     .collect(Collectors.toMap(FieldHit::getFieldKey, h -> h, (a, b) -> a));
 
             // 每条结果都带同样的文本指纹，保证换机器重跑可比对
-            String textHash = FileStorageService.sha256OfText(
-                    tables.stream()
-                            .flatMap(t -> t.getCells().stream())
-                            .map(GridCell::getText)
-                            .collect(Collectors.joining("\u0001")));
+            StringBuilder textForHash = new StringBuilder();
+            tables.forEach(t -> t.getCells().forEach(c -> textForHash.append(c.getText()).append('\u0001')));
+            model.getParagraphs().forEach(p -> textForHash.append(p.getText()).append('\u0001'));
+            String textHash = FileStorageService.sha256OfText(textForHash.toString());
 
             for (FieldSpec spec : specs) {
                 DocExtractResult row = new DocExtractResult();
@@ -244,7 +255,17 @@ public class ExtractService {
             vo.setTextHash(rows.get(0).getTextHash());
         }
         vo.setTemplateId(template.getId());
+        vo.setNotice(noticeOf(rows));
         return vo;
+    }
+
+    /** 全未识别时给出提示，避免"识别完成 0 个字段"被误读成文件里没有内容 */
+    private String noticeOf(List<DocExtractResult> rows) {
+        if (rows.isEmpty()) {
+            return "文档中没有可抽取的内容";
+        }
+        boolean anyMatched = rows.stream().anyMatch(r -> DocExtractResult.MATCHED.equals(r.getStatus()));
+        return anyMatched ? null : "文档已解析，但没有匹配到模板所需字段，请检查模板占位符与字段字典";
     }
 
     private Map<String, DocFieldDict> loadDict(String docType) {

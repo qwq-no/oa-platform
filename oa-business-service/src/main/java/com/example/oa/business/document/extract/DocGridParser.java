@@ -38,8 +38,34 @@ public class DocGridParser {
     }
 
     public List<GridTable> parse(InputStream in) throws IOException {
+        return parseAll(in).getTables();
+    }
+
+    /**
+     * 解析出表格网格与正文段落。
+     * <p>
+     * 段落也要收：托书、切结书一类表单没有表格，只有"标签：值"的段落，
+     * 只解析表格会让这类文件零命中且不报错。
+     */
+    public DocModel parseAll(InputStream in) throws IOException {
         try (XWPFDocument doc = new XWPFDocument(in)) {
-            return parse(doc);
+            DocModel model = new DocModel();
+            int paragraphIndex = 0;
+            for (org.apache.poi.xwpf.usermodel.IBodyElement element : doc.getBodyElements()) {
+                if (element instanceof org.apache.poi.xwpf.usermodel.XWPFParagraph p) {
+                    String text = cleanParagraph(p.getText());
+                    if (!text.isEmpty()) {
+                        model.getParagraphs().add(new com.example.oa.business.document.extract.model.ParagraphLine(
+                                paragraphIndex, text));
+                    }
+                    paragraphIndex++;
+                } else if (element instanceof org.apache.poi.xwpf.usermodel.XWPFTable table) {
+                    GridTable grid = toGrid(table);
+                    grid.setIndex(model.getTables().size());
+                    model.getTables().add(grid);
+                }
+            }
+            return model;
         }
     }
 
@@ -122,9 +148,23 @@ public class DocGridParser {
         return String.valueOf(val).toLowerCase().contains("continue");
     }
 
-    /** 去零宽字符、不换行空格，折叠空白；段落之间保留换行 */
-    private String normalize(String text) {
+    /**
+     * 段落清洗：只去不可见字符并 trim，<b>保留连续空格</b>。
+     * <p>
+     * 段落式表单靠连续空格分隔多个"标签：值"，折叠空格会把分隔信息抹掉。
+     */
+    private String cleanParagraph(String text) {
         if (text == null) {
+            return "";
+        }
+        return text.replace('\u00A0', ' ')
+                .replace("\u200B", "")
+                .replace("\r", "")
+                .trim();
+    }
+
+    /** 去零宽字符、不换行空格，折叠空白；段落之间保留换行 */
+    private String normalize(String text) {        if (text == null) {
             return "";
         }
         String s = text.replace('\u00A0', ' ')

@@ -82,7 +82,8 @@
           </el-table-column>
           <el-table-column label="原文位置" width="160">
             <template #default="{ row }">
-              <span v-if="row.t !== null && row.t !== undefined">
+              <span v-if="row.t === -1">段落 {{ row.r + 1 }}</span>
+              <span v-else-if="row.t !== null && row.t !== undefined">
                 表{{ row.t }} 行{{ row.r }} 列{{ row.c }}
               </span>
               <span v-else class="muted">—</span>
