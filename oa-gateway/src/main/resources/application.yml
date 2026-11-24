@@ -135,12 +135,11 @@ app:
         pattern: /api/dashboard/**
         permission: dashboard:view
       # -- 文档处理：先具体后通配（首次匹配即返回）--
+      # 注意：盖章不在这里按 seal:use 拦截——免审/审批的判定在业务层（申请单校验），
+      # 否则没有免审权限的销售根本进不到"凭批准单盖章"的分支。
       - method: POST
         pattern: /api/document/sign
         permission: sign:use
-      - method: POST
-        pattern: /api/document/stamp
-        permission: seal:use
       - method: POST
         pattern: /api/document/seals/position
         permission: seal:manage

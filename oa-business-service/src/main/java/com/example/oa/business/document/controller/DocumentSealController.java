@@ -4,10 +4,12 @@ import com.example.oa.business.context.UserContext;
 import com.example.oa.business.document.entity.DocFile;
 import com.example.oa.business.document.entity.DocSeal;
 import com.example.oa.business.document.entity.DocSealPos;
+import com.example.oa.business.document.entity.DocSealApply;
 import com.example.oa.business.document.entity.DocSigned;
 import com.example.oa.business.document.mapper.DocSignedMapper;
 import com.example.oa.business.document.service.DocumentAccessGuard;
 import com.example.oa.business.document.service.FileStorageService;
+import com.example.oa.business.document.service.SealApplyService;
 import com.example.oa.business.document.service.SealService;
 import com.example.oa.business.document.service.SignService;
 import com.example.oa.business.document.service.StampService;
@@ -50,6 +52,7 @@ public class DocumentSealController {
     private final SignService signService;
     private final FileStorageService fileStorageService;
     private final DocumentAccessGuard accessGuard;
+    private final SealApplyService sealApplyService;
     private final DocSignedMapper docSignedMapper;
 
     // ---------- 印章 ----------
@@ -96,23 +99,50 @@ public class DocumentSealController {
 
     // ---------- 盖章 ----------
 
-    @RequirePermission("seal:use")
+    /**
+     * 盖章。
+     * <p>
+     * 有 `seal:use`（免审）的角色可直接盖；没有该权限的（如销售）必须带 `applyId`，
+     * 且申请单必须是 APPROVED、文件与印章一致、未被使用过——这三条在服务端校验，前端无从绕过。
+     */
+    @RequirePermission("document:use")
     @OperationLog(module = "document", action = "stamp", needIp = true, detail = "盖章 fileId=#p0")
     @PostMapping("/stamp")
-    public Result<FileVO> stamp(@RequestParam Long fileId,
-                                @RequestParam Long sealId,
-                                @RequestParam(defaultValue = "1") int page,
-                                @RequestParam BigDecimal xPct,
-                                @RequestParam BigDecimal yPct,
-                                @RequestParam BigDecimal diameterPct,
-                                @RequestParam(required = false) BigDecimal opacity) throws IOException {
+    public Result<Map<String, Object>> stamp(@RequestParam Long fileId,
+                                             @RequestParam Long sealId,
+                                             @RequestParam(required = false) Long applyId,
+                                             @RequestParam(defaultValue = "1") int page,
+                                             @RequestParam BigDecimal xPct,
+                                             @RequestParam BigDecimal yPct,
+                                             @RequestParam BigDecimal diameterPct,
+                                             @RequestParam(required = false) BigDecimal opacity) throws IOException {
+        List<String> permissions = UserContext.getPermissions();
+        boolean direct = permissions != null && permissions.contains("seal:use");
+
+        DocSealApply apply = null;
+        if (applyId != null) {
+            apply = sealApplyService.validateForStamp(applyId, fileId, sealId);
+        } else if (!direct) {
+            throw new BusinessException("当前账号无免审用印权限，请先发起用印申请并等待审批");
+        }
+
         DocFile source = fileStorageService.require(fileId);
         accessGuard.check(source);
         byte[] pdf = Files.readAllBytes(fileStorageService.pathOf(source));
         DocSeal seal = sealService.require(sealId);
         byte[] stamped = stampService.stamp(pdf, sealService.imageOf(seal), page, xPct, yPct, diameterPct, opacity);
         DocFile saved = fileStorageService.store(stamped, baseName(source) + "-stamped.pdf", "application/pdf", "stamped");
-        return Result.success(fileView(saved));
+
+        String bizNo = null;
+        if (apply != null) {
+            sealApplyService.markUsed(apply.getId(), saved.getId());
+            bizNo = apply.getBizNo();
+        }
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("file", fileView(saved));
+        body.put("applyBizNo", bizNo);
+        return Result.success(body);
     }
 
     // ---------- 签名与验签 ----------
@@ -200,4 +230,5 @@ public class DocumentSealController {
         return vo;
     }
 }
+
 
