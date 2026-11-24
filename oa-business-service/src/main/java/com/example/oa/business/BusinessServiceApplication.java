@@ -9,7 +9,7 @@ import org.springframework.cloud.openfeign.EnableFeignClients;
 @SpringBootApplication(scanBasePackages = {"com.example.oa.business", "com.example.oa.common"})
 @EnableDiscoveryClient
 @EnableFeignClients(basePackages = "com.example.oa.business.feign")
-@MapperScan("com.example.oa.business.mapper")
+@MapperScan({"com.example.oa.business.mapper", "com.example.oa.business.document.mapper"})
 public class BusinessServiceApplication {
     public static void main(String[] args) {
         SpringApplication.run(BusinessServiceApplication.class, args);

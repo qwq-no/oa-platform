@@ -80,3 +80,5 @@ database-design-review.md
 *.code-workspace
 
 
+
+test/fixtures/generated.docx
