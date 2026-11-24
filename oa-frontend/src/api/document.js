@@ -68,10 +68,10 @@ export function sealImage(id) {
   return request.get(`/document/seals/${id}/image`, { responseType: 'blob' })
 }
 
-/** 按百分比坐标盖章 */
-export function stamp({ fileId, sealId, page = 1, xPct, yPct, diameterPct, opacity = 0.9 }) {
+/** 按百分比坐标盖章；无免审权限时必须带 applyId */
+export function stamp({ fileId, sealId, page = 1, xPct, yPct, diameterPct, opacity = 0.9, applyId }) {
   return request.post('/document/stamp', null, {
-    params: { fileId, sealId, page, xPct, yPct, diameterPct, opacity },
+    params: { fileId, sealId, page, xPct, yPct, diameterPct, opacity, applyId },
   })
 }
 
@@ -81,4 +81,26 @@ export function signDoc(fileId, reason) {
 
 export function verifySign(signedId) {
   return request.get(`/document/verify/${signedId}`)
+}
+
+// ---------- 用印申请与审批 ----------
+
+export function createSealApply({ fileId, sealId, reason, copies = 1 }) {
+  return request.post('/document/seal-applies', null, { params: { fileId, sealId, reason, copies } })
+}
+
+export function listMyApplies() {
+  return request.get('/document/seal-applies/my')
+}
+
+export function listPendingApplies() {
+  return request.get('/document/seal-applies/pending')
+}
+
+export function approveApply(id) {
+  return request.post(`/document/seal-applies/${id}/approve`)
+}
+
+export function rejectApply(id, reason) {
+  return request.post(`/document/seal-applies/${id}/reject`, null, { params: { reason } })
 }

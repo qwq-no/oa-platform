@@ -156,10 +156,76 @@
 
       <div class="actions">
         <el-button @click="doToPdf" :loading="converting" :disabled="!result">1. 转 PDF</el-button>
-        <el-button @click="doStamp" :loading="stamping" :disabled="!pdfFile || !sealId">2. 盖章</el-button>
+        <el-button v-if="canDirectSeal" @click="doStamp" :loading="stamping" :disabled="!pdfFile || !sealId">
+          2. 直接盖章
+        </el-button>
+        <el-button v-else @click="openApplyDialog" :disabled="!pdfFile || !sealId">2. 发起用印申请</el-button>
         <el-button @click="doSign" :loading="signing" :disabled="!stampedFile">3. 签名</el-button>
         <el-button @click="doVerify" :loading="verifying" :disabled="!signedId">4. 验签</el-button>
       </div>
+
+      <!-- 我的用印申请 -->
+      <el-divider content-position="left">我的用印申请</el-divider>
+      <el-table :data="myApplies" border size="small" empty-text="暂无申请">
+        <el-table-column prop="bizNo" label="单号" width="170" />
+        <el-table-column prop="reason" label="事由" min-width="140" />
+        <el-table-column prop="copies" label="份数" width="70" />
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag :type="statusType(row.status)" size="small">{{ statusText(row.status) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="150">
+          <template #default="{ row }">
+            <el-button
+              v-if="row.status === 'APPROVED'"
+              size="small"
+              type="primary"
+              link
+              @click="stampWithApply(row)"
+            >用此申请盖章</el-button>
+            <span v-else class="muted">—</span>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <!-- 待审批（仅审批权限可见） -->
+      <template v-if="canApprove">
+        <el-divider content-position="left">待我审批</el-divider>
+        <el-table :data="pendingApplies" border size="small" empty-text="没有待审批的申请">
+          <el-table-column prop="bizNo" label="单号" width="170" />
+          <el-table-column prop="applicantId" label="申请人" width="100" />
+          <el-table-column prop="reason" label="事由" min-width="140" />
+          <el-table-column label="操作" width="170">
+            <template #default="{ row }">
+              <el-button size="small" type="success" link @click="doApprove(row)">通过</el-button>
+              <el-button size="small" type="danger" link @click="doReject(row)">驳回</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </template>
+
+      <!-- 发起申请 -->
+      <el-dialog v-model="applyDialog" title="发起用印申请" width="420px">
+        <el-form label-width="80px" size="small">
+          <el-form-item label="文件">
+            <span>{{ pdfFile ? pdfFile.fileName : '请先转 PDF' }}</span>
+          </el-form-item>
+          <el-form-item label="印章">
+            <span>{{ selectedSeal ? selectedSeal.name : '请选择印章' }}</span>
+          </el-form-item>
+          <el-form-item label="事由">
+            <el-input v-model="applyReason" placeholder="如：与 XX 公司签订合同" />
+          </el-form-item>
+          <el-form-item label="份数">
+            <el-input-number v-model="applyCopies" :min="1" :max="20" />
+          </el-form-item>
+        </el-form>
+        <template #footer>
+          <el-button @click="applyDialog = false">取消</el-button>
+          <el-button type="primary" :loading="applying" @click="doApply">提交</el-button>
+        </template>
+      </el-dialog>
 
       <el-alert
         v-if="verifyResult"
@@ -180,14 +246,20 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { useUserStore } from '@/stores/user'
 import {
+  approveApply,
   createSeal,
+  createSealApply,
   createTemplate,
   downloadUrl,
   extract,
+  listMyApplies,
+  listPendingApplies,
   listSeals,
   listTemplates,
+  rejectApply,
   render,
   sealImage,
   signDoc,
@@ -224,11 +296,24 @@ const signing = ref(false)
 const verifying = ref(false)
 const pos = ref({ page: 1, xPct: 62, yPct: 58, diameterPct: 14 })
 
+// 用印申请与审批
+const userStore = useUserStore()
+const myApplies = ref([])
+const pendingApplies = ref([])
+const applyDialog = ref(false)
+const applyReason = ref('')
+const applyCopies = ref(1)
+const applying = ref(false)
+
+const canDirectSeal = computed(() => (userStore.permissions || []).includes('seal:use'))
+const canApprove = computed(() => (userStore.permissions || []).includes('seal:approve'))
+
 const canExtract = computed(() => !!docFile.value && !!templateId.value)
 
 onMounted(async () => {
   await loadTemplates()
   await loadSeals()
+  await loadApplies()
 })
 
 async function loadTemplates() {
@@ -390,15 +475,125 @@ async function doStamp() {
       diameterPct: pos.value.diameterPct,
       opacity: 0.9,
     })
-    stampedFile.value = res.data
+    stampedFile.value = res.data.file
     signedId.value = null
     verifyResult.value = null
-    ElMessage.success('盖章完成')
+    ElMessage.success(res.data.applyBizNo ? `盖章完成（${res.data.applyBizNo}）` : '盖章完成')
   } catch (e) {
     ElMessage.error(e?.response?.data?.msg || '盖章失败')
   } finally {
     stamping.value = false
   }
+}
+
+// ---------- 用印申请 ----------
+
+async function loadApplies() {
+  try {
+    const mine = await listMyApplies()
+    myApplies.value = mine.data || []
+    if (canApprove.value) {
+      const pending = await listPendingApplies()
+      pendingApplies.value = pending.data || []
+    }
+  } catch {
+    // 无权限时静默
+  }
+}
+
+function openApplyDialog() {
+  applyReason.value = ''
+  applyCopies.value = 1
+  applyDialog.value = true
+}
+
+async function doApply() {
+  if (!applyReason.value.trim()) {
+    ElMessage.warning('请填写用印事由')
+    return
+  }
+  applying.value = true
+  try {
+    const res = await createSealApply({
+      fileId: pdfFile.value.id,
+      sealId: sealId.value,
+      reason: applyReason.value.trim(),
+      copies: applyCopies.value,
+    })
+    ElMessage.success(`已提交，单号 ${res.data.bizNo}`)
+    applyDialog.value = false
+    await loadApplies()
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '提交失败')
+  } finally {
+    applying.value = false
+  }
+}
+
+async function stampWithApply(row) {
+  stamping.value = true
+  try {
+    const res = await stamp({
+      fileId: row.fileId,
+      sealId: row.sealId,
+      page: pos.value.page,
+      xPct: pos.value.xPct,
+      yPct: pos.value.yPct,
+      diameterPct: pos.value.diameterPct,
+      opacity: 0.9,
+      applyId: row.id,
+    })
+    stampedFile.value = res.data.file
+    signedId.value = null
+    verifyResult.value = null
+    ElMessage.success(`盖章完成（${res.data.applyBizNo}）`)
+    await loadApplies()
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '盖章失败')
+  } finally {
+    stamping.value = false
+  }
+}
+
+async function doApprove(row) {
+  try {
+    await approveApply(row.id)
+    ElMessage.success('已通过')
+    await loadApplies()
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '审批失败')
+  }
+}
+
+async function doReject(row) {
+  try {
+    const { value } = await ElMessageBox.prompt('请填写驳回原因', '驳回用印申请', { inputValue: '材料不齐' })
+    await rejectApply(row.id, value)
+    ElMessage.success('已驳回')
+    await loadApplies()
+  } catch {
+    // 取消
+  }
+}
+
+function statusText(status) {
+  return {
+    SUBMITTED: '待审批',
+    APPROVED: '已通过',
+    REJECTED: '已驳回',
+    USED: '已用印',
+    CANCELED: '已作废',
+    DRAFT: '草稿',
+  }[status] || status
+}
+
+function statusType(status) {
+  return {
+    SUBMITTED: 'warning',
+    APPROVED: 'success',
+    USED: 'info',
+    REJECTED: 'danger',
+  }[status] || 'info'
 }
 
 async function doSign() {
@@ -485,3 +680,4 @@ async function doVerify() {
   border-radius: 4px;
 }
 </style>
+
