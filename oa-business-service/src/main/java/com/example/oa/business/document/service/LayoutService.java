@@ -15,6 +15,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -40,6 +41,7 @@ public class LayoutService {
     private final DocxCellWriter cellWriter;
     private final PdfLayoutRenderer pdfLayoutRenderer;
     private final PdfConvertService pdfConvertService;
+    private final RenderService renderService;
 
     public List<DocLayoutField> list(Long templateId) {
         return layoutFieldMapper.selectList(new LambdaQueryWrapper<DocLayoutField>()
@@ -148,6 +150,13 @@ public class LayoutService {
         }
         if (!cells.isEmpty()) {
             docx = cellWriter.write(docx, cells);
+        }
+
+        // 1.5) 底稿里若还留着 ${占位符}，一并渲染：允许"标了的用框、没标的用占位符"混用，
+        //      未取到值的仍保留 ${key}，不会渲染成空白。
+        List<String> placeholderKeys = templateService.fieldKeysOf(template);
+        if (!placeholderKeys.isEmpty()) {
+            docx = RenderService.renderToBytes(new ByteArrayInputStream(docx), values, placeholderKeys);
         }
 
         String baseName = (template.getName() == null ? "layout" : template.getName()) + "-" + taskId;

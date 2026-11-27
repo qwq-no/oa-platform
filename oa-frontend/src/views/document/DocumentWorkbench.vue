@@ -107,6 +107,7 @@
           <el-button type="success" :loading="rendering" @click="doRender">生成文件</el-button>
           <el-button v-if="generated" type="primary" plain @click="doDownload">下载</el-button>
           <span v-if="generated" class="hint">{{ generated.fileName }}（{{ generated.sizeBytes }} 字节）</span>
+          <span class="hint">生成优先用「文档设置」里标注的字段位置；没标注则按 ${占位符} 渲染</span>
         </div>
       </template>
     </el-card>
@@ -273,6 +274,7 @@ import {
   listTemplates,
   rejectApply,
   render,
+  renderLayout,
   sealImage,
   signDoc,
   stamp,
@@ -404,12 +406,30 @@ async function onValueChange(row) {
   }
 }
 
+/**
+ * 生成文件：优先走「模板字段绑定」（设置页标注的单元格 / 坐标框）；
+ * 模板一个字段都没绑时退回旧的占位符渲染，保证只用 ${占位符} 的老模板照常可用。
+ * @returns {{file: object, viaLayout: boolean}}
+ */
+async function renderOutput(taskId, format) {
+  try {
+    const res = await renderLayout(taskId, format)
+    return { file: res.data, viaLayout: true }
+  } catch (e) {
+    const msg = e?.response?.data?.msg || ''
+    // 后端只在"模板还没有字段绑定"时抛这个；其他错误（转换失败等）照常上抛
+    if (!msg.includes('字段绑定')) throw e
+    const res = await render(taskId, format)
+    return { file: res.data, viaLayout: false }
+  }
+}
+
 async function doRender() {
   rendering.value = true
   try {
-    const res = await render(result.value.taskId, 'docx')
-    generated.value = res.data
-    ElMessage.success('已生成')
+    const { file, viaLayout } = await renderOutput(result.value.taskId, 'docx')
+    generated.value = file
+    ElMessage.success(viaLayout ? '已按模板字段位置生成' : '模板未标注字段，已按占位符生成')
   } catch (e) {
     ElMessage.error(e?.response?.data?.msg || '生成失败')
   } finally {
@@ -475,13 +495,13 @@ async function onSealFileChange(file) {
 async function doToPdf() {
   converting.value = true
   try {
-    const res = await render(result.value.taskId, 'pdf')
-    pdfFile.value = res.data
+    const { file, viaLayout } = await renderOutput(result.value.taskId, 'pdf')
+    pdfFile.value = file
     await loadPreview()
     stampedFile.value = null
     signedId.value = null
     verifyResult.value = null
-    ElMessage.success('已转 PDF')
+    ElMessage.success(viaLayout ? '已按模板字段位置转 PDF' : '已转 PDF（按占位符）')
   } catch (e) {
     ElMessage.error(e?.response?.data?.msg || '转 PDF 失败，检查 Gotenberg 是否启动')
   } finally {
