@@ -1,0 +1,278 @@
+package com.example.oa.business.document.detect;
+
+import com.example.oa.business.document.extract.DirectionResolver;
+import org.apache.poi.xwpf.usermodel.IBodyElement;
+import org.apache.poi.xwpf.usermodel.UnderlinePatterns;
+import org.apache.poi.xwpf.usermodel.XWPFDocument;
+import org.apache.poi.xwpf.usermodel.XWPFParagraph;
+import org.apache.poi.xwpf.usermodel.XWPFRun;
+import org.apache.poi.xwpf.usermodel.XWPFTable;
+import org.apache.poi.xwpf.usermodel.XWPFTableCell;
+import org.apache.poi.xwpf.usermodel.XWPFTableRow;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 空白锚点扫描：找模板里"该填值的地方"，不依赖 {@code ${占位符}}。
+ * <p>
+ * 真实公文模板大量是"标签 + 下划线/空白"，没人会主动写占位符。这里按规则扫出候选位置，
+ * 每条候选记录"在原文的哪里"（段落号 / 表格单元格 + 字符区间）以及左邻的标签文本。
+ * 坐标（纸面百分比）由后续的 PDF 反查补上，本类只负责"哪里要填"。
+ * <p>
+ * 规则偏保守：宁可不报，也不把正文里的空白当成字段（精度优先）。
+ */
+public class BlankAnchorScanner {
+
+    /** 横线型：连续下划线（半角/全角） */
+    private static final Pattern UNDERSCORE = Pattern.compile("[_＿]{3,}");
+    /** 点线型：连续英文句点或全角句号 */
+    private static final Pattern DOTS = Pattern.compile("[.．]{4,}");
+    /** 省略号型：中文模板常见（"……"） */
+    private static final Pattern ELLIPSIS = Pattern.compile("[…]{2,}");
+    /** 空白型：连续空格（半角/全角），必须紧跟标签才有意义 */
+    private static final Pattern BLANKS = Pattern.compile("[\\u0020\\u00a0\\u3000]{3,}");
+    /** 假标签：Word 的自动编号、样式名，不是字段名 */
+    private static final Pattern FAKE_LABEL = Pattern.compile("^(格式|样式|表|图)\\s*\\d+$");
+    /** 一行超过这个长度还带大段空白，多半是两端对齐的正文，不是表单行 */
+    private static final int FORM_LINE_MAX_LEN = 40;
+
+    private static final int LABEL_MAX_LEN = 24;
+    /** 下划线型至少要有这么长，太短的大概率是下脚标或装饰 */
+    private static final int MIN_UNDERLINE_LEN = 3;
+
+    private static final String WHERE_PARAGRAPH = "PARA";
+    private static final String WHERE_CELL = "CELL";
+
+    private static final String RULE_UNDERLINE_TEXT = "下划线字符";
+    private static final String RULE_UNDERLINE_FORMAT = "下划线格式";
+    private static final String RULE_DOTS = "点线";
+    private static final String RULE_BLANKS = "连续空白";
+
+    /**
+     * 一条候选填空位。
+     *
+     * @param where          PARA / CELL
+     * @param tableIndex     表格序号（PARA 为 -1）
+     * @param row            物理行号（PARA 为 -1）
+     * @param col            物理列号（PARA 为 -1）
+     * @param paragraphIndex 段落序号（与 DocGridParser 的编号一致；单元格内为该单元格内段落号）
+     * @param charStart      在所属文本中的起始字符偏移
+     * @param charLen        长度（字符数）
+     * @param label          左侧标签文本（已去掉尾部冒号），可能为空
+     * @param rule           命中的规则名
+     */
+    public record Candidate(String where, int tableIndex, int row, int col, int paragraphIndex,
+                            int charStart, int charLen, String label, String rule) {
+
+        public boolean hasLabel() {
+            return label != null && !label.isBlank();
+        }
+
+        public String normalizedLabel() {
+            return hasLabel() ? DirectionResolver.normalizeLabel(label) : "";
+        }
+
+        @Override
+        public String toString() {
+            String at = WHERE_CELL.equals(where)
+                    ? "表" + tableIndex + " 行" + row + " 列" + col
+                    : "段落" + paragraphIndex;
+            return at + " [" + charStart + "+" + charLen + "] 规则=" + rule
+                    + " 标签=" + (hasLabel() ? label : "<无>");
+        }
+    }
+
+    public List<Candidate> scan(InputStream in) throws IOException {
+        try (XWPFDocument doc = new XWPFDocument(in)) {
+            return scan(doc);
+        }
+    }
+
+    public List<Candidate> scan(XWPFDocument doc) {
+        List<Candidate> out = new ArrayList<>();
+        int paragraphIndex = 0;
+        int tableIndex = 0;
+        for (IBodyElement element : doc.getBodyElements()) {
+            if (element instanceof XWPFParagraph p) {
+                out.addAll(scanParagraph(p, paragraphIndex, -1, -1, -1, null));
+                // 与 DocGridParser 对齐：每个正文段落都占一个序号
+                paragraphIndex++;
+            } else if (element instanceof XWPFTable table) {
+                scanTable(table, tableIndex, out);
+                tableIndex++;
+            }
+        }
+        return out;
+    }
+
+    private void scanTable(XWPFTable table, int tableIndex, List<Candidate> out) {
+        int rowIndex = 0;
+        for (XWPFTableRow row : table.getRows()) {
+            List<XWPFTableCell> cells = row.getTableCells();
+            int colIndex = 0;
+            for (XWPFTableCell cell : cells) {
+                // 空值格的标签在左邻单元格里（"合同编号 | ______" 这种标准写法）
+                String leftLabel = colIndex > 0 ? cleanLabel(cells.get(colIndex - 1).getText()) : null;
+                int pIndex = 0;
+                for (XWPFParagraph p : cell.getParagraphs()) {
+                    out.addAll(scanParagraph(p, pIndex, tableIndex, rowIndex, colIndex, leftLabel));
+                    pIndex++;
+                }
+                colIndex++;
+            }
+            rowIndex++;
+        }
+    }
+
+    private List<Candidate> scanParagraph(XWPFParagraph p, int paragraphIndex,
+                                          int tableIndex, int row, int col, String fallbackLabel) {
+        String where = tableIndex >= 0 ? WHERE_CELL : WHERE_PARAGRAPH;
+        List<Candidate> out = new ArrayList<>();
+        String text = p.getText();
+        if (text == null || text.isBlank()) {
+            return out;
+        }
+
+        // 1) 下划线格式的空 run —— Word 里最标准的"填空位"写法
+        int offset = 0;
+        for (XWPFRun run : p.getRuns()) {
+            String runText = runText(run);
+            if (isBlankPlaceholderRun(run, runText)) {
+                out.add(build(where, tableIndex, row, col, paragraphIndex, offset,
+                        Math.max(runText.length(), MIN_UNDERLINE_LEN), text, RULE_UNDERLINE_FORMAT, fallbackLabel));
+            }
+            offset += runText.length();
+        }
+
+        // 2) 字符层面的规则
+        addMatches(out, UNDERSCORE.matcher(text), RULE_UNDERLINE_TEXT, where, tableIndex, row, col,
+                paragraphIndex, text, MIN_UNDERLINE_LEN, fallbackLabel);
+        addMatches(out, DOTS.matcher(text), RULE_DOTS, where, tableIndex, row, col,
+                paragraphIndex, text, MIN_UNDERLINE_LEN, fallbackLabel);
+        addMatches(out, ELLIPSIS.matcher(text), RULE_DOTS, where, tableIndex, row, col,
+                paragraphIndex, text, MIN_UNDERLINE_LEN, fallbackLabel);
+        addMatches(out, BLANKS.matcher(text), RULE_BLANKS, where, tableIndex, row, col,
+                paragraphIndex, text, MIN_UNDERLINE_LEN, fallbackLabel);
+
+        return dedupe(out);
+    }
+
+    private void addMatches(List<Candidate> out, Matcher m, String rule, String where,
+                            int tableIndex, int row, int col, int paragraphIndex,
+                            String text, int minLen, String fallbackLabel) {
+        while (m.find()) {
+            int start = m.start();
+            int len = m.end() - m.start();
+            if (len < minLen) {
+                continue;
+            }
+            // 空白型：前面没字就是缩进，不是填空位；长行里的空白多半是排版
+            String label = labelBefore(text, start);
+            if (RULE_BLANKS.equals(rule)) {
+                if (text.length() > FORM_LINE_MAX_LEN) {
+                    continue;
+                }
+                if (label.isBlank() && cleanLabel(fallbackLabel).isBlank()) {
+                    continue;
+                }
+            }
+            out.add(build(where, tableIndex, row, col, paragraphIndex, start, len, text, rule, fallbackLabel));
+        }
+    }
+
+    private Candidate build(String where, int tableIndex, int row, int col, int paragraphIndex,
+                            int charStart, int charLen, String text, String rule, String fallbackLabel) {
+        String label = labelBefore(text, charStart);
+        if (label.isBlank()) {
+            label = cleanLabel(fallbackLabel);
+        }
+        if (isFakeLabel(label)) {
+            label = "";
+        }
+        return new Candidate(where, tableIndex, row, col, paragraphIndex, charStart, charLen, label, rule);
+    }
+
+    /** "格式1""样式4"这类是 Word 的自动编号/样式名，不是字段名 */
+    private boolean isFakeLabel(String label) {
+        return label != null && FAKE_LABEL.matcher(label).matches();
+    }
+
+    /** 单元格文本当标签用：只取一段，过长的说明是正文段落而不是字段名 */
+    static String cleanLabel(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String s = raw.replace('\n', ' ').trim();
+        if (s.length() > LABEL_MAX_LEN) {
+            return "";
+        }
+        return labelBefore(s + '：', s.length());
+    }
+
+    /** 取候选位置左边的标签：截到上一个分隔符为止，去掉冒号与空白 */
+    static String labelBefore(String text, int charStart) {
+        if (charStart <= 0) {
+            return "";
+        }
+        String prefix = text.substring(0, charStart);
+        int cut = -1;
+        for (int i = prefix.length() - 1; i >= 0; i--) {
+            char c = prefix.charAt(i);
+            if (c == ':' || c == '：' || c == '|' || c == '\t' || c == '；' || c == ';'
+                    || c == '，' || c == ',' || c == '。') {
+                cut = i;
+                break;
+            }
+        }
+        String label = cut >= 0 ? prefix.substring(cut + 1) : prefix;
+        label = label.trim();
+        // 只有数字/符号的"标签"不是字段名
+        if (label.isEmpty() || label.length() > LABEL_MAX_LEN) {
+            return "";
+        }
+        boolean hasCjk = label.codePoints().anyMatch(cp -> Character.UnicodeScript.of(cp)
+                == Character.UnicodeScript.HAN);
+        boolean hasLetter = label.codePoints().anyMatch(Character::isLetter);
+        if (!hasCjk && !hasLetter) {
+            return "";
+        }
+        return label;
+    }
+
+    private boolean isBlankPlaceholderRun(XWPFRun run, String runText) {
+        if (run.getUnderline() == null || run.getUnderline() == UnderlinePatterns.NONE) {
+            return false;
+        }
+        if (runText.isEmpty()) {
+            // 纯格式的空 run：Word 会画出下划线，字符长度未知，按规则下限估
+            return true;
+        }
+        // 下划线 run 里放的是空格/下划线字符，本质还是填空位
+        return runText.trim().isEmpty() || runText.matches("[_＿.．\\s]+");
+    }
+
+    private String runText(XWPFRun run) {
+        String t = run.text();
+        return t == null ? "" : t;
+    }
+
+    /** 同一位置可能被多条规则命中（比如下划线格式 + 下划线字符），保留字符规则那条 */
+    private List<Candidate> dedupe(List<Candidate> candidates) {
+        List<Candidate> out = new ArrayList<>();
+        for (Candidate c : candidates) {
+            boolean dup = out.stream().anyMatch(o -> o.paragraphIndex() == c.paragraphIndex()
+                    && o.tableIndex() == c.tableIndex()
+                    && Math.abs(o.charStart() - c.charStart()) < 2
+                    && Math.abs(o.charLen() - c.charLen()) < 2);
+            if (!dup) {
+                out.add(c);
+            }
+        }
+        return out;
+    }
+}
