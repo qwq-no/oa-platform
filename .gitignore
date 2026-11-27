@@ -94,3 +94,6 @@ oa-ai-service/config/secret.yml
 ### Python 缓存 ###
 __pycache__/
 *.pyc
+
+### 打包产物 ###
+*.zip
