@@ -1,110 +1,244 @@
 <template>
   <div class="doc-settings">
-    <el-tabs v-model="tab">
-      <!-- 模板 -->
-      <el-tab-pane label="文档模板" name="templates">
-        <div class="toolbar">
-          <el-input v-model="tpl.name" placeholder="模板名称" size="small" style="width: 160px" />
-          <el-input v-model="tpl.code" placeholder="编码（可留空自动生成）" size="small" style="width: 200px" />
-          <el-select v-model="tpl.docType" size="small" style="width: 140px">
-            <el-option label="合同" value="CONTRACT" />
-            <el-option label="提单" value="BL" />
-            <el-option label="发票" value="INVOICE" />
-          </el-select>
-          <el-upload :auto-upload="false" :show-file-list="false" accept=".docx" :on-change="uploadTemplate">
-            <el-button type="primary" size="small" :loading="tpl.uploading">上传模板</el-button>
-          </el-upload>
-          <span class="hint">模板中用 ${字段键} 占位</span>
-        </div>
-
-        <el-empty v-if="templates.length === 0" description="还没有模板" />
-        <div v-else class="grid">
-          <el-card v-for="t in templates" :key="t.id" shadow="hover" class="tile">
-            <div class="thumb">
-              <img v-if="t.preview" :src="t.preview" alt="模板预览" />
-              <div v-else class="thumb-empty">无预览</div>
+    <el-row :gutter="16">
+      <el-col :span="6">
+        <el-card shadow="never">
+          <template #header>
+            <div class="head">
+              <span>文档模板</span>
+              <el-upload :auto-upload="false" :show-file-list="false" accept=".docx" :on-change="uploadTemplate">
+                <el-button size="small" type="primary" :loading="uploading">上传</el-button>
+              </el-upload>
             </div>
-            <div class="meta">
+          </template>
+          <el-empty v-if="templates.length === 0" description="还没有模板" :image-size="60" />
+          <div v-else class="tpl-items">
+            <div
+              v-for="t in templates"
+              :key="t.id"
+              class="tpl-item"
+              :class="{ active: current && current.id === t.id }"
+              @click="selectTemplate(t)"
+            >
               <div class="name">{{ t.name }}</div>
               <div class="sub">{{ t.code }} · {{ t.docType }}</div>
-              <el-tag size="small" type="info">{{ placeholderCount(t) }} 个字段</el-tag>
             </div>
-          </el-card>
-        </div>
-      </el-tab-pane>
+          </div>
+        </el-card>
+      </el-col>
 
-      <!-- 印章 -->
-      <el-tab-pane label="电子印章" name="seals">
-        <div class="toolbar">
-          <el-input v-model="sealName" placeholder="印章名称" size="small" style="width: 180px" />
-          <el-upload :auto-upload="false" :show-file-list="false" accept=".png" :on-change="uploadSeal">
-            <el-button type="primary" size="small" :loading="sealUploading">上传印章（透明底 PNG）</el-button>
-          </el-upload>
-        </div>
+      <el-col :span="18">
+        <el-card v-if="!current" shadow="never">
+          <el-empty description="选择左侧模板开始标注" />
+        </el-card>
 
-        <el-empty v-if="seals.length === 0" description="还没有印章" />
-        <div v-else class="grid">
-          <el-card v-for="s in seals" :key="s.id" shadow="hover" class="tile">
-            <div class="thumb seal-thumb">
-              <img v-if="s.preview" :src="s.preview" alt="印章" />
-              <div v-else class="thumb-empty">无图</div>
+        <el-card v-else shadow="never">
+          <template #header>
+            <div class="head">
+              <span>{{ current.name }}（{{ current.code }}）</span>
+              <el-button size="small" :loading="loading" @click="loadAll">刷新</el-button>
             </div>
-            <div class="meta">
-              <div class="name">{{ s.name }}</div>
-              <div class="sub">ID {{ s.id }}</div>
-            </div>
-          </el-card>
-        </div>
-      </el-tab-pane>
-    </el-tabs>
+          </template>
+
+          <el-tabs v-model="tab">
+            <el-tab-pane label="字段标注" name="fields">
+              <el-row :gutter="16">
+                <el-col :span="7">
+                  <div class="preview-box">
+                    <img v-if="previewUrl" :src="previewUrl" alt="页面预览" />
+                    <div v-else class="ph">无预览</div>
+                  </div>
+                  <p class="hint">单元格位置：t/r/c = 表序号 / 行 / 列</p>
+                </el-col>
+
+                <el-col :span="17">
+                  <div class="toolbar">
+                    <el-button size="small" type="primary" @click="addRow">新增绑定</el-button>
+                    <el-button size="small" type="success" :loading="saving" @click="save">保存</el-button>
+                    <span class="hint">前缀/后缀可留空；值缺失时整段不输出</span>
+                  </div>
+
+                  <el-table :data="rows" border size="small" max-height="430">
+                    <el-table-column label="字段键" width="120">
+                      <template #default="{ row }">
+                        <el-input v-model="row.fieldKey" size="small" placeholder="amount" />
+                      </template>
+                    </el-table-column>
+
+                    <el-table-column label="绑定" width="86">
+                      <template #default="{ row }">
+                        <el-select v-model="row.bindType" size="small">
+                          <el-option label="单元格" value="CELL" />
+                          <el-option label="坐标框" value="BOX" />
+                        </el-select>
+                      </template>
+                    </el-table-column>
+
+                    <el-table-column label="位置" width="220">
+                      <template #default="{ row }">
+                        <template v-if="row.bindType === 'CELL'">
+                          <el-select
+                            size="small"
+                            filterable
+                            placeholder="选单元格"
+                            :model-value="cellKeyOf(row)"
+                            @update:model-value="(v) => applyCell(row, v)"
+                          >
+                            <el-option
+                              v-for="cell in grid"
+                              :key="cellKey(cell)"
+                              :label="cellOptionLabel(cell)"
+                              :value="cellKey(cell)"
+                            />
+                          </el-select>
+                          <div class="pos-mini">t{{ row.t }} r{{ row.r }} c{{ row.c }}</div>
+                        </template>
+                        <template v-else>
+                          <div class="box-inputs">
+                            <el-input-number v-model="row.xPct" :min="0" :max="100" size="small" controls-position="right" />
+                            <el-input-number v-model="row.yPct" :min="0" :max="100" size="small" controls-position="right" />
+                            <el-input-number v-model="row.wPct" :min="1" :max="100" size="small" controls-position="right" />
+                            <el-input-number v-model="row.hPct" :min="1" :max="100" size="small" controls-position="right" />
+                          </div>
+                          <div class="pos-mini">x / y / 宽 / 高（%）</div>
+                        </template>
+                      </template>
+                    </el-table-column>
+
+                    <el-table-column label="前缀" width="72">
+                      <template #default="{ row }">
+                        <el-input v-model="row.prefixText" size="small" placeholder="¥" />
+                      </template>
+                    </el-table-column>
+                    <el-table-column label="后缀" width="72">
+                      <template #default="{ row }">
+                        <el-input v-model="row.suffixText" size="small" placeholder="元" />
+                      </template>
+                    </el-table-column>
+                    <el-table-column label="字号" width="80">
+                      <template #default="{ row }">
+                        <el-input-number v-model="row.fontSize" :min="6" :max="36" size="small" controls-position="right" />
+                      </template>
+                    </el-table-column>
+                    <el-table-column label="B" width="46">
+                      <template #default="{ row }">
+                        <el-checkbox v-model="row.bold" />
+                      </template>
+                    </el-table-column>
+                    <el-table-column label="对齐" width="84">
+                      <template #default="{ row }">
+                        <el-select v-model="row.align" size="small">
+                          <el-option label="左" value="LEFT" />
+                          <el-option label="中" value="CENTER" />
+                          <el-option label="右" value="RIGHT" />
+                        </el-select>
+                      </template>
+                    </el-table-column>
+                    <el-table-column label="色" width="62">
+                      <template #default="{ row }">
+                        <el-color-picker v-model="row.color" size="small" />
+                      </template>
+                    </el-table-column>
+                    <el-table-column label="" width="52">
+                      <template #default="{ $index }">
+                        <el-button link type="danger" size="small" @click="rows.splice($index, 1)">删</el-button>
+                      </template>
+                    </el-table-column>
+                  </el-table>
+                </el-col>
+              </el-row>
+            </el-tab-pane>
+
+            <el-tab-pane label="印章位置" name="seal">
+              <el-row :gutter="16">
+                <el-col :span="10">
+                  <div v-if="previewUrl" ref="canvasRef" class="seal-canvas" @click="placeSeal">
+                    <img :src="previewUrl" class="page-img" draggable="false" alt="页面预览" />
+                    <img
+                      v-if="selectedSeal && selectedSeal.preview"
+                      :src="selectedSeal.preview"
+                      class="seal-on-page"
+                      draggable="false"
+                      :style="sealStyle"
+                      @mousedown.stop.prevent="startMove"
+                    />
+                  </div>
+                  <div v-else class="ph big">无预览</div>
+                  <p class="hint">点一下定位，按住印章拖动微调。</p>
+                </el-col>
+
+                <el-col :span="14">
+                  <el-form label-width="90px" size="small">
+                    <el-form-item label="印章">
+                      <el-select v-model="sealId" placeholder="选择印章" style="width: 220px">
+                        <el-option v-for="s in seals" :key="s.id" :label="s.name" :value="s.id" />
+                      </el-select>
+                    </el-form-item>
+                    <el-form-item label="直径 %">
+                      <el-input-number v-model="sealPos.diameterPct" :min="4" :max="40" />
+                    </el-form-item>
+                    <el-form-item label="位置">
+                      <span class="hint">X {{ sealPos.xPct }}% · Y {{ sealPos.yPct }}%</span>
+                    </el-form-item>
+                  </el-form>
+                  <el-button type="primary" size="small" :loading="savingSeal" @click="saveSeal">保存印章位置</el-button>
+                </el-col>
+              </el-row>
+            </el-tab-pane>
+          </el-tabs>
+        </el-card>
+      </el-col>
+    </el-row>
   </div>
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  createSeal,
   createTemplate,
   fetchPreviewBlob,
+  getLayoutFields,
+  getSealPosition,
+  getTemplateGrid,
   listSeals,
   listTemplates,
+  saveLayoutFields,
+  saveSealPosition,
   sealImage,
 } from '@/api/document'
 
-const tab = ref('templates')
 const templates = ref([])
+const current = ref(null)
+const grid = ref([])
+const rows = ref([])
+const tab = ref('fields')
+const previewUrl = ref('')
+const loading = ref(false)
+const saving = ref(false)
+const uploading = ref(false)
 const seals = ref([])
-const sealName = ref('')
-const sealUploading = ref(false)
-const tpl = reactive({ name: '', code: '', docType: 'CONTRACT', uploading: false })
+const sealId = ref(null)
+const sealPos = ref({ xPct: 44, yPct: 60, diameterPct: 14 })
+const savingSeal = ref(false)
+const canvasRef = ref(null)
 
-onMounted(refresh)
+const selectedSeal = computed(() => seals.value.find((s) => s.id === sealId.value))
+const sealStyle = computed(() => ({
+  left: sealPos.value.xPct + '%',
+  top: sealPos.value.yPct + '%',
+  width: sealPos.value.diameterPct + '%',
+}))
 
-async function refresh() {
+onMounted(async () => {
   await Promise.all([loadTemplates(), loadSeals()])
-}
+})
 
 async function loadTemplates() {
   const res = await listTemplates()
-  const list = res.data || []
-  templates.value = await Promise.all(
-    list.map(async (t) => {
-      try {
-        const blob = await fetchPreviewBlob(t.docxFileId, 1)
-        return { ...t, preview: URL.createObjectURL(blob) }
-      } catch {
-        return { ...t, preview: '' }
-      }
-    }),
-  )
-}
-
-function placeholderCount(t) {
-  try {
-    return Object.keys(JSON.parse(t.fieldMap || '{}')).length
-  } catch {
-    return 0
+  templates.value = res.data || []
+  if (templates.value.length && !current.value) {
+    await selectTemplate(templates.value[0])
   }
 }
 
@@ -123,44 +257,191 @@ async function loadSeals() {
   )
 }
 
-async function uploadTemplate(file) {
-  if (!tpl.name) {
-    ElMessage.warning('先填模板名称')
+async function selectTemplate(t) {
+  current.value = t
+  rows.value = []
+  grid.value = []
+  previewUrl.value = ''
+  await loadAll()
+}
+
+async function loadAll() {
+  if (!current.value) return
+  loading.value = true
+  try {
+    const [g, f] = await Promise.all([getTemplateGrid(current.value.id), getLayoutFields(current.value.id)])
+    grid.value = g.data || []
+    rows.value = (f.data || []).map((r) => ({ ...r, bold: r.bold === 1 }))
+    await loadPreview()
+    await loadSealPos()
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadPreview() {
+  try {
+    const blob = await fetchPreviewBlob(current.value.docxFileId, 1)
+    if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
+    previewUrl.value = URL.createObjectURL(blob)
+  } catch {
+    previewUrl.value = ''
+  }
+}
+
+async function loadSealPos() {
+  try {
+    const res = await getSealPosition(current.value.id)
+    if (res.data) {
+      sealId.value = res.data.sealId
+      sealPos.value = {
+        xPct: Number(res.data.xPct ?? 44),
+        yPct: Number(res.data.yPct ?? 60),
+        diameterPct: Number(res.data.diameterPct ?? 14),
+      }
+    }
+  } catch {
+    // 未配置时忽略
+  }
+}
+
+function cellKey(cell) {
+  return `t${cell.t}r${cell.r}c${cell.c}`
+}
+
+function cellOptionLabel(cell) {
+  const text = (cell.text || '').replace(/\s+/g, ' ').slice(0, 16)
+  return `${text || '（空）'} · ${cellKey(cell)}`
+}
+
+function cellKeyOf(row) {
+  if (row.t == null || row.r == null || row.c == null) return undefined
+  return `t${row.t}r${row.r}c${row.c}`
+}
+
+function applyCell(row, key) {
+  const m = /^t(\d+)r(\d+)c(\d+)$/.exec(key || '')
+  if (!m) return
+  row.t = Number(m[1])
+  row.r = Number(m[2])
+  row.c = Number(m[3])
+}
+
+function addRow() {
+  rows.value.push({
+    fieldKey: '',
+    bindType: 'CELL',
+    t: 0,
+    r: rows.value.length,
+    c: 1,
+    xPct: 40,
+    yPct: 60,
+    wPct: 20,
+    hPct: 4,
+    fontSize: 12,
+    align: 'LEFT',
+    color: '#000000',
+    bold: false,
+  })
+}
+
+async function save() {
+  if (rows.value.some((r) => !r.fieldKey || !r.fieldKey.trim())) {
+    ElMessage.warning('有绑定没填字段键')
     return
   }
-  tpl.uploading = true
+  saving.value = true
   try {
-    await createTemplate(file.raw, {
-      code: tpl.code || `TPL-${Date.now()}`,
-      name: tpl.name,
-      docType: tpl.docType,
-    })
+    const payload = rows.value.map((r) => ({
+      ...r,
+      bold: r.bold ? 1 : 0,
+      xPct: r.bindType === 'BOX' ? r.xPct : null,
+      yPct: r.bindType === 'BOX' ? r.yPct : null,
+      wPct: r.bindType === 'BOX' ? r.wPct : null,
+      hPct: r.bindType === 'BOX' ? r.hPct : null,
+      t: r.bindType === 'CELL' ? r.t : null,
+      r: r.bindType === 'CELL' ? r.r : null,
+      c: r.bindType === 'CELL' ? r.c : null,
+    }))
+    await saveLayoutFields(current.value.id, payload)
+    ElMessage.success('绑定已保存')
+    await loadAll()
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '保存失败')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function uploadTemplate(file) {
+  const name = file.name.replace(/\.docx$/i, '')
+  uploading.value = true
+  try {
+    await createTemplate(file.raw, { code: `TPL-${Date.now()}`, name, docType: 'CONTRACT' })
     ElMessage.success('模板已上传')
-    tpl.name = ''
-    tpl.code = ''
+    current.value = null
     await loadTemplates()
   } catch (e) {
     ElMessage.error(e?.response?.data?.msg || '上传失败')
   } finally {
-    tpl.uploading = false
+    uploading.value = false
   }
 }
 
-async function uploadSeal(file) {
-  if (!sealName.value) {
-    ElMessage.warning('先填印章名称')
+function placeSeal(event) {
+  if (!canvasRef.value) return
+  const rect = canvasRef.value.getBoundingClientRect()
+  const x = ((event.clientX - rect.left) / rect.width) * 100
+  const y = ((event.clientY - rect.top) / rect.height) * 100
+  const half = sealPos.value.diameterPct / 2
+  sealPos.value.xPct = clamp(x - half)
+  sealPos.value.yPct = clamp(y - half)
+}
+
+function startMove(event) {
+  if (!canvasRef.value) return
+  const rect = canvasRef.value.getBoundingClientRect()
+  const sx = event.clientX
+  const sy = event.clientY
+  const ox = sealPos.value.xPct
+  const oy = sealPos.value.yPct
+  const onMove = (e) => {
+    sealPos.value.xPct = clamp(ox + ((e.clientX - sx) / rect.width) * 100)
+    sealPos.value.yPct = clamp(oy + ((e.clientY - sy) / rect.height) * 100)
+  }
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', onUp)
+  }
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', onUp)
+}
+
+function clamp(v) {
+  return Math.max(0, Math.min(100, Math.round(v)))
+}
+
+async function saveSeal() {
+  if (!sealId.value) {
+    ElMessage.warning('先选择印章')
     return
   }
-  sealUploading.value = true
+  savingSeal.value = true
   try {
-    await createSeal(file.raw, sealName.value)
-    ElMessage.success('印章已上传')
-    sealName.value = ''
-    await loadSeals()
+    await saveSealPosition({
+      templateId: current.value.id,
+      sealId: sealId.value,
+      page: 1,
+      xPct: sealPos.value.xPct,
+      yPct: sealPos.value.yPct,
+      diameterPct: sealPos.value.diameterPct,
+      opacity: 0.9,
+    })
+    ElMessage.success('印章位置已保存')
   } catch (e) {
-    ElMessage.error(e?.response?.data?.msg || '上传失败')
+    ElMessage.error(e?.response?.data?.msg || '保存失败')
   } finally {
-    sealUploading.value = false
+    savingSeal.value = false
   }
 }
 </script>
@@ -169,57 +450,96 @@ async function uploadSeal(file) {
 .doc-settings {
   padding: 4px;
 }
-.toolbar {
+.head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  margin-bottom: 16px;
-  flex-wrap: wrap;
 }
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 16px;
+.tpl-items {
+  max-height: 520px;
+  overflow: auto;
 }
-.tile :deep(.el-card__body) {
-  padding: 10px;
+.tpl-item {
+  padding: 8px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  border: 1px solid transparent;
 }
-.thumb {
+.tpl-item:hover {
+  background: #f5f7fa;
+}
+.tpl-item.active {
+  background: #ecf5ff;
+  border-color: #a0cfff;
+}
+.tpl-item .name {
+  font-size: 14px;
+  font-weight: 600;
+}
+.tpl-item .sub {
+  font-size: 12px;
+  color: #909399;
+}
+.preview-box {
+  border: 1px solid #ebeef5;
+  background: #fafafa;
+  max-height: 460px;
+  overflow: auto;
+}
+.preview-box img {
+  width: 100%;
+  display: block;
+}
+.ph {
   height: 200px;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #fafafa;
-  border: 1px solid #f0f0f0;
-  overflow: hidden;
-}
-.thumb img {
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-}
-.seal-thumb {
-  height: 140px;
-}
-.thumb-empty {
   color: #c0c4cc;
   font-size: 12px;
 }
-.meta {
-  margin-top: 8px;
+.ph.big {
+  height: 380px;
 }
-.name {
-  font-weight: 600;
-  font-size: 14px;
-}
-.sub {
-  color: #909399;
-  font-size: 12px;
-  margin: 2px 0 6px;
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 .hint {
   color: #909399;
   font-size: 12px;
 }
+.pos-mini {
+  font-size: 11px;
+  color: #909399;
+  margin-top: 2px;
+}
+.box-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.box-inputs :deep(.el-input-number) {
+  width: 100%;
+}
+.seal-canvas {
+  position: relative;
+  border: 1px solid #ebeef5;
+  background: #fff;
+  cursor: crosshair;
+  user-select: none;
+}
+.page-img {
+  width: 100%;
+  display: block;
+  pointer-events: none;
+}
+.seal-on-page {
+  position: absolute;
+  cursor: move;
+  opacity: 0.9;
+}
 </style>
-

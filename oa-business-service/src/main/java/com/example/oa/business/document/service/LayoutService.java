@@ -150,8 +150,8 @@ public class LayoutService {
         // 3) 坐标框绑定
         List<PdfLayoutRenderer.FieldBox> boxes = new ArrayList<>();
         for (DocLayoutField f : fields) {
-            if (!DocLayoutField.BIND_BOX.equals(f.getBindType()) || f.getXPct() == null || f.getYPct() == null
-                    || f.getWPct() == null || f.getHPct() == null) {
+            if (!DocLayoutField.BIND_BOX.equals(f.getBindType()) || f.getPosX() == null || f.getPosY() == null
+                    || f.getPosW() == null || f.getPosH() == null) {
                 continue;
             }
             String text = compose(f, values.get(f.getFieldKey()));
@@ -160,8 +160,8 @@ public class LayoutService {
             }
             boxes.add(PdfLayoutRenderer.FieldBox.builder()
                     .page(f.getPage() == null ? 1 : f.getPage())
-                    .xPct(f.getXPct().floatValue()).yPct(f.getYPct().floatValue())
-                    .wPct(f.getWPct().floatValue()).hPct(f.getHPct().floatValue())
+                    .xPct(f.getPosX().floatValue()).yPct(f.getPosY().floatValue())
+                    .wPct(f.getPosW().floatValue()).hPct(f.getPosH().floatValue())
                     .text(text)
                     .fontSize(f.getFontSize() == null ? 10f : f.getFontSize().floatValue())
                     .align(f.getAlign())
@@ -186,4 +186,5 @@ public class LayoutService {
     }
 
 }
+
 

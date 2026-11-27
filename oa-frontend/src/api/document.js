@@ -25,6 +25,38 @@ export function listTemplates(docType) {
   return request.get('/document/templates', { params: { docType } })
 }
 
+// ---------- 模板字段绑定（定位框） ----------
+
+/** 底稿所有单元格的 t/r/c 与文本，供"字段标注"点选 */
+export function getTemplateGrid(templateId) {
+  return request.get(`/document/templates/${templateId}/grid`)
+}
+
+export function getLayoutFields(templateId) {
+  return request.get(`/document/templates/${templateId}/layout-fields`)
+}
+
+export function saveLayoutFields(templateId, fields) {
+  return request.put(`/document/templates/${templateId}/layout-fields`, fields)
+}
+
+/** 按绑定生成（docx 只写单元格；pdf 额外画坐标框） */
+export function renderLayout(taskId, format = 'pdf') {
+  return request.post('/document/layout/render', null, { params: { taskId, format } })
+}
+
+// ---------- 模板级印章位置 ----------
+
+export function getSealPosition(templateId) {
+  return request.get('/document/seals/position', { params: { templateId } })
+}
+
+export function saveSealPosition({ templateId, sealId, page = 1, xPct, yPct, diameterPct, opacity = 0.9 }) {
+  return request.post('/document/seals/position', null, {
+    params: { templateId, sealId, page, xPct, yPct, diameterPct, opacity },
+  })
+}
+
 /** 发起抽取（幂等：同文件同模板返回同一任务） */
 export function extract(fileId, templateId) {
   return request.post('/document/extract', null, { params: { fileId, templateId } })

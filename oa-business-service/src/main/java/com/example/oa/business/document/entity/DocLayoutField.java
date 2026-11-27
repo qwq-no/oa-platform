@@ -2,6 +2,7 @@ package com.example.oa.business.document.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
@@ -38,15 +39,20 @@ public class DocLayoutField {
 
     /** BOX：百分比坐标 */
     private Integer page;
-    // Lombok 的 getXPct/setXPct 会被 Jackson 识别成 "XPct"，这里显式绑定 JSON 名，避免前端传 xPct 时丢值
+    // Lombok 的 getXPct 会让 Jackson 推断出 xpct，与 xPct 形成重复键；
+    // 字段名改成 posX 系列，再用 @JsonProperty 固定对外 JSON 名与数据库列名。
     @JsonProperty("xPct")
-    private BigDecimal xPct;
+    @TableField("x_pct")
+    private BigDecimal posX;
     @JsonProperty("yPct")
-    private BigDecimal yPct;
+    @TableField("y_pct")
+    private BigDecimal posY;
     @JsonProperty("wPct")
-    private BigDecimal wPct;
+    @TableField("w_pct")
+    private BigDecimal posW;
     @JsonProperty("hPct")
-    private BigDecimal hPct;
+    @TableField("h_pct")
+    private BigDecimal posH;
 
     private String prefixText;
     private String suffixText;
@@ -61,4 +67,5 @@ public class DocLayoutField {
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }
+
 
