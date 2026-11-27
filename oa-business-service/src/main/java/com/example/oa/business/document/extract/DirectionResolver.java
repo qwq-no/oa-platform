@@ -108,7 +108,7 @@ public class DirectionResolver {
         return (double) labels / firstCol.size();
     }
 
-    static String normalizeLabel(String text) {
+    public static String normalizeLabel(String text) {
         if (text == null) {
             return "";
         }
@@ -127,3 +127,4 @@ public class DirectionResolver {
                 .toLowerCase(java.util.Locale.ROOT);
     }
 }
+

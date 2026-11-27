@@ -64,7 +64,8 @@
 
                 <el-col :span="15">
                   <div class="toolbar">
-                    <el-button size="small" type="primary" @click="addRow">新增字段</el-button>
+<el-button size="small" type="primary" @click="addRow">新增字段</el-button>
+                    <el-button size="small" :loading="detecting" @click="runDetect">自动识别</el-button>
                     <el-button size="small" type="success" :loading="saving" @click="save">保存</el-button>
                     <el-button size="small" @click="resetView">重置视图</el-button>
                     <span class="hint">字段键留空即为常量；值缺失时整段不输出</span>
@@ -207,6 +208,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   createTemplate,
+  detectLayoutFields,
   fetchPreviewBlob,
   getLayoutFields,
   getSealPosition,
@@ -226,6 +228,7 @@ const tab = ref('fields')
 const previewUrl = ref('')
 const loading = ref(false)
 const saving = ref(false)
+const detecting = ref(false)
 const uploading = ref(false)
 const seals = ref([])
 const sealId = ref(null)
@@ -284,8 +287,40 @@ async function loadAll() {
     rows.value = (f.data || []).map((r) => splitContent({ ...r, bold: r.bold === 1 }))
     await loadPreview()
     await loadSealPos()
+    // 新模板还没有绑定时，先用规则跑一遍，给出默认字段
+    if (rows.value.length === 0 && grid.value.length > 0) {
+      await runDetect(true)
+    }
   } finally {
     loading.value = false
+  }
+}
+
+/** 规则识别：不调模型，建模板时跑一次即可 */
+async function runDetect(silent = false) {
+  if (!current.value) return
+  detecting.value = true
+  try {
+    const res = await detectLayoutFields(current.value.id)
+    const detected = (res.data || []).map((r) =>
+      splitContent({
+        ...r,
+        bold: r.bold === 1,
+        leftText: '',
+        rightText: '',
+        literalText: '',
+      }),
+    )
+    if (detected.length === 0) {
+      if (!silent) ElMessage.warning('没识别到字段，请手工新增')
+      return
+    }
+    rows.value = detected
+    if (!silent) ElMessage.success('识别到 ' + detected.length + ' 个字段，确认后请点保存')
+  } catch (e) {
+    if (!silent) ElMessage.error(e?.response?.data?.msg || '识别失败')
+  } finally {
+    detecting.value = false
   }
 }
 
@@ -661,6 +696,7 @@ async function saveSeal() {
   opacity: 0.9;
 }
 </style>
+
 
 
 

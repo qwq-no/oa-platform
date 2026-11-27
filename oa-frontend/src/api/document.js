@@ -36,6 +36,11 @@ export function getLayoutFields(templateId) {
   return request.get(`/document/templates/${templateId}/layout-fields`)
 }
 
+/** 规则自动识别模板字段（不调用模型） */
+export function detectLayoutFields(templateId) {
+  return request.post(`/document/templates/${templateId}/layout-fields/detect`)
+}
+
 export function saveLayoutFields(templateId, fields) {
   return request.put(`/document/templates/${templateId}/layout-fields`, fields)
 }
@@ -169,4 +174,5 @@ export function approveApply(id) {
 export function rejectApply(id, reason) {
   return request.post(`/document/seal-applies/${id}/reject`, null, { params: { reason } })
 }
+
 

@@ -8,6 +8,7 @@ import com.example.oa.business.document.extract.model.GridTable;
 import com.example.oa.business.document.entity.DocTemplate;
 import com.example.oa.business.document.service.FileStorageService;
 import com.example.oa.business.document.service.LayoutService;
+import com.example.oa.business.document.service.TemplateDetectService;
 import com.example.oa.business.document.service.TemplateService;
 import com.example.oa.business.document.vo.FileVO;
 import com.example.oa.common.annotation.RequirePermission;
@@ -46,12 +47,20 @@ public class DocumentLayoutController {
     private final TemplateService templateService;
     private final FileStorageService fileStorageService;
     private final DocGridParser gridParser;
+    private final TemplateDetectService detectService;
 
     /** 当前模板的绑定列表 */
     @RequirePermission("document:use")
     @GetMapping("/templates/{templateId}/layout-fields")
     public Result<List<DocLayoutField>> list(@PathVariable Long templateId) {
         return Result.success(layoutService.list(templateId));
+    }
+
+    /** 规则自动识别：占位符 + "标签|空格" 成对结构，并带出附近样式 */
+    @RequirePermission("seal:manage")
+    @PostMapping("/templates/{templateId}/layout-fields/detect")
+    public Result<List<DocLayoutField>> detect(@PathVariable Long templateId) throws Exception {
+        return Result.success(detectService.detect(templateId));
     }
 
     /** 整表保存（前端一次提交所有框） */
@@ -111,3 +120,4 @@ public class DocumentLayoutController {
         return Result.success(vo);
     }
 }
+
