@@ -425,6 +425,18 @@ async function renderOutput(taskId, format) {
 }
 
 async function doRender() {
+  const miss = result.value?.unrecognized?.length || 0
+  if (miss > 0) {
+    try {
+      await ElMessageBox.confirm(
+        `还有 ${miss} 个字段未识别，生成后这些位置会留空（不留占位符）。要不要先回校对台补齐？`,
+        '确认生成',
+        { confirmButtonText: '直接生成', cancelButtonText: '回校对', type: 'warning' },
+      )
+    } catch {
+      return
+    }
+  }
   rendering.value = true
   try {
     const { file, viaLayout } = await renderOutput(result.value.taskId, 'docx')
@@ -502,6 +514,8 @@ async function doToPdf() {
     signedId.value = null
     verifyResult.value = null
     ElMessage.success(viaLayout ? '已按模板字段位置转 PDF' : '已转 PDF（按占位符）')
+    const miss = result.value?.unrecognized?.length || 0
+    if (miss > 0) ElMessage.warning(`有 ${miss} 个字段未识别，对应位置已留空`)
   } catch (e) {
     ElMessage.error(e?.response?.data?.msg || '转 PDF 失败，检查 Gotenberg 是否启动')
   } finally {

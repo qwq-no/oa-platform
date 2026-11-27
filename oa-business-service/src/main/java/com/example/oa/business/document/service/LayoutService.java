@@ -152,11 +152,11 @@ public class LayoutService {
             docx = cellWriter.write(docx, cells);
         }
 
-        // 1.5) 底稿里若还留着 ${占位符}，一并渲染：允许"标了的用框、没标的用占位符"混用，
-        //      未取到值的仍保留 ${key}，不会渲染成空白。
+        // 1.5) 底稿里若还留着 ${占位符}，一并渲染：允许"标了的用框、没标的用占位符"混用。
+        //      正式生成不保留占位符——未识别就是空白，成品里不能出现 ${xxx}。
         List<String> placeholderKeys = templateService.fieldKeysOf(template);
         if (!placeholderKeys.isEmpty()) {
-            docx = RenderService.renderToBytes(new ByteArrayInputStream(docx), values, placeholderKeys);
+            docx = RenderService.renderToBytes(new ByteArrayInputStream(docx), values);
         }
 
         String baseName = (template.getName() == null ? "layout" : template.getName()) + "-" + taskId;

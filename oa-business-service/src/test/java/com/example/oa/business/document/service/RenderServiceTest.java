@@ -38,14 +38,14 @@ class RenderServiceTest {
     }
 
     @Test
-    void 缺值字段保留占位符而不是渲染成空白() throws Exception {
+    void 缺值字段不会在成品里留下占位符() throws Exception {
         Map<String, String> values = Map.of("contractNo", "HT-1");
 
         String text = renderText(values);
 
         assertThat(text).contains("HT-1");
-        // 关键行为：漏填要看得见，不能被静默替换成空串
-        assertThat(text).contains("${shipper}", "${amount}");
+        // 正式生成：漏填就是空白，不允许把 ${xxx} 印到成品上
+        assertThat(text).doesNotContain("${shipper}", "${amount}");
     }
 
     @Test
@@ -65,7 +65,7 @@ class RenderServiceTest {
         byte[] docx;
         try (InputStream in = getClass().getResourceAsStream("/documents/sample-template.docx")) {
             assertThat(in).isNotNull();
-            docx = RenderService.renderToBytes(in, values, TEMPLATE_KEYS);
+            docx = RenderService.renderToBytes(in, values);
         }
         return extractText(docx);
     }

@@ -34,7 +34,7 @@ class LayoutRenderMixTest {
 
         // 第 2 步：底稿里的 ${a} 仍要渲染（模拟 LayoutService 的占位符补渲染）
         byte[] out = RenderService.renderToBytes(
-                new ByteArrayInputStream(afterCells), Map.of("a", "A值"), List.of("a"));
+                new ByteArrayInputStream(afterCells), Map.of("a", "A值"));
 
         String text = extractText(out);
         assertThat(text).contains("A值").contains("B值");
@@ -44,17 +44,18 @@ class LayoutRenderMixTest {
     }
 
     @Test
-    void 缺值时不覆盖单元格已写入的内容() throws Exception {
+    void 正式生成时未识别字段不留占位符且不覆盖已填内容() throws Exception {
         byte[] afterCells = cellWriter.write(baseTemplate(), List.of(
                 DocxCellWriter.CellText.builder().t(0).r(1).c(1).text("B值").build()
         ));
 
-        // values 里没有 a：占位符应原样保留，且不能把单元格写成空白
+        // values 里没有 a：成品里不能出现 ${a}，也不能把单元格写成空白
         byte[] out = RenderService.renderToBytes(
-                new ByteArrayInputStream(afterCells), Map.of(), List.of("a"));
+                new ByteArrayInputStream(afterCells), Map.of());
 
         String text = extractText(out);
-        assertThat(text).contains("B值").contains("${a}");
+        assertThat(text).contains("B值").contains("标签A");
+        assertThat(text).doesNotContain("${a}");
     }
 
     /** 3 行 2 列：第 0 行放一个占位符，第 1 行留给单元格绑定 */

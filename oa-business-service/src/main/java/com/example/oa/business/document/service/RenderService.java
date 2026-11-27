@@ -14,7 +14,6 @@ import org.springframework.stereotype.Service;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.file.Files;
-import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -57,7 +56,7 @@ public class RenderService {
 
         byte[] docx;
         try (InputStream in = Files.newInputStream(fileStorageService.pathOf(templateFile))) {
-            docx = renderToBytes(in, values, templateService.fieldKeysOf(template));
+            docx = renderToBytes(in, values);
         }
 
         String baseName = (template.getName() == null ? "generated" : template.getName()) + "-" + taskId;
@@ -74,10 +73,13 @@ public class RenderService {
      * 纯函数式渲染，便于单测：模板流 + 字段值 + 模板所需键 → docx 字节。
      * <p>
      * poi-tl 的默认文法不是 {@code ${}}，这里显式指定，与 PlaceholderParser 保持一致。
+     * <p>
+     * 未取到值的字段<b>不保留占位符</b>：成品里出现 {@code ${contractNo}} 是不可接受的，
+     * 漏填要让用户在生成前的校对台看见（前端会提示未识别数量），而不是印在文件上。
      */
-    static byte[] renderToBytes(InputStream templateIn, Map<String, String> values, Collection<String> requiredKeys)
-            throws Exception {
-        Map<String, Object> data = keepMissingAsPlaceholder(values, requiredKeys);
+    static byte[] renderToBytes(InputStream templateIn, Map<String, String> values) throws Exception {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.putAll(values);
         Configure configure = Configure.builder()
                 .buildGramer("${", "}")
                 .build();
@@ -91,17 +93,5 @@ public class RenderService {
             }
             return out.toByteArray();
         }
-    }
-
-    /** 未取到值的字段用 `${key}` 占位，避免生成"看起来正常但内容空白"的公文 */
-    static Map<String, Object> keepMissingAsPlaceholder(Map<String, String> values, Collection<String> requiredKeys) {
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.putAll(values);
-        for (String key : requiredKeys) {
-            if (!data.containsKey(key)) {
-                data.put(key, "${" + key + "}");
-            }
-        }
-        return data;
     }
 }
