@@ -44,25 +44,36 @@
             <el-tab-pane label="字段标注" name="fields">
               <el-row :gutter="16">
                 <el-col :span="9">
-                  <div class="preview-box">
-                    <img v-if="previewUrl" :src="previewUrl" alt="页面预览" />
+                  <div
+                    class="preview-box"
+                    ref="previewBox"
+                    @wheel.prevent="onWheel"
+                    @mousedown="onPanStart"
+                  >
+                    <img
+                      v-if="previewUrl"
+                      :src="previewUrl"
+                      alt="页面预览"
+                      draggable="false"
+                      :style="previewStyle"
+                    />
                     <div v-else class="ph">无预览</div>
                   </div>
-                  <p class="hint">单元格位置：t/r/c = 表序号 / 行 / 列</p>
+                                  <p class="hint">滚轮缩放，按住拖动平移；单元格位置 t/r/c = 表序号 / 行 / 列</p>
                 </el-col>
 
                 <el-col :span="15">
                   <div class="toolbar">
                     <el-button size="small" type="primary" @click="addRow">新增字段</el-button>
-                    <el-button size="small" @click="addConstant">新增常量</el-button>
                     <el-button size="small" type="success" :loading="saving" @click="save">保存</el-button>
-                    <span class="hint">前缀/后缀可留空；值缺失时整段不输出</span>
+                    <el-button size="small" @click="resetView">重置视图</el-button>
+                    <span class="hint">字段键留空即为常量；值缺失时整段不输出</span>
                   </div>
 
                   <el-table :data="rows" border size="small" max-height="430">
                     <el-table-column label="字段键" width="120">
                       <template #default="{ row }">
-                        <el-input v-model="row.fieldKey" size="small" placeholder="amount" />
+                        <el-input v-model="row.fieldKey" size="small" placeholder="留空=常量" />
                       </template>
                     </el-table-column>
 
@@ -75,7 +86,7 @@
                       </template>
                     </el-table-column>
 
-                    <el-table-column label="位置" width="220">
+                    <el-table-column label="位置" width="260">
                       <template #default="{ row }">
                         <template v-if="row.bindType === 'CELL'">
                           <el-select
@@ -92,8 +103,7 @@
                               :value="cellKey(cell)"
                             />
                           </el-select>
-                          <div class="pos-mini">t{{ row.t }} r{{ row.r }} c{{ row.c }}</div>
-                        </template>
+                                                  </template>
                         <template v-else>
                           <div class="box-inputs">
                             <el-input-number v-model="row.xPct" :min="0" :max="100" size="small" controls-position="right" />
@@ -106,19 +116,13 @@
                       </template>
                     </el-table-column>
 
-                    <el-table-column label="内容（前后可加字，占位符不可删）" width="300">
+                    <el-table-column label="内容（左右可加字，中间是值）" width="340">
                       <template #default="{ row }">
-                        <div v-if="row.fieldKey" class="content-cell">
+                        <div class="content-cell">
                           <el-input v-model="row.leftText" size="small" placeholder="前置" />
-                          <span class="token">{{ tokenOf(row) }}</span>
+                          <span class="token" :class="{ unbound: !row.fieldKey }">字段</span>
                           <el-input v-model="row.rightText" size="small" placeholder="后置" />
                         </div>
-                        <el-input
-                          v-else
-                          v-model="row.literalText"
-                          size="small"
-                          placeholder="常量内容，如：本单据一式三份"
-                        />
                       </template>
                     </el-table-column>
                     <el-table-column label="字号" width="80">
@@ -345,6 +349,47 @@ function joinContent(row) {
   return (row.leftText || '') + tokenOf(row) + (row.rightText || '')
 }
 
+// ---------- 预览缩放 / 平移 ----------
+
+const previewBox = ref(null)
+const zoom = ref(1)
+const panX = ref(0)
+const panY = ref(0)
+
+const previewStyle = computed(() => ({
+  transform: 'translate(' + panX.value + 'px,' + panY.value + 'px) scale(' + zoom.value + ')',
+  transformOrigin: 'top left',
+  cursor: 'grab',
+  userSelect: 'none',
+}))
+
+function onWheel(event) {
+  const step = event.deltaY < 0 ? 1.12 : 1 / 1.12
+  zoom.value = Math.min(5, Math.max(0.4, zoom.value * step))
+}
+
+function onPanStart(event) {
+  const sx = event.clientX
+  const sy = event.clientY
+  const ox = panX.value
+  const oy = panY.value
+  const onMove = (e) => {
+    panX.value = ox + (e.clientX - sx)
+    panY.value = oy + (e.clientY - sy)
+  }
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', onUp)
+  }
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', onUp)
+}
+
+function resetView() {
+  zoom.value = 1
+  panX.value = 0
+  panY.value = 0
+}
 function cellKey(cell) {
   return `t${cell.t}r${cell.r}c${cell.c}`
 }
@@ -389,28 +434,6 @@ function addRow() {
   })
 }
 
-/** 常量：不绑定字段，直接把内容写在格子里 */
-function addConstant() {
-  rows.value.push({
-    fieldKey: '',
-    bindType: 'CELL',
-    t: 0,
-    r: rows.value.length,
-    c: 1,
-    xPct: 40,
-    yPct: 60,
-    wPct: 30,
-    hPct: 4,
-    fontSize: 12,
-    align: 'LEFT',
-    color: '#000000',
-    bold: false,
-    leftText: '',
-    rightText: '',
-    literalText: '',
-    contentTemplate: '',
-  })
-}
 
 async function save() {
   if (rows.value.some((r) => !r.fieldKey || !r.fieldKey.trim())) {
@@ -590,15 +613,22 @@ async function saveSeal() {
 }
 .token {
   flex: none;
-  padding: 0 6px;
+  padding: 0 10px;
   line-height: 24px;
   background: #ecf5ff;
-  border: 1px dashed #a0cfff;
+  border: 1px dashed #409eff;
   border-radius: 4px;
-  color: #409eff;
-  font-size: 12px;
+  color: #1f2d3d;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 1px;
   white-space: nowrap;
   user-select: none;
+}
+.token.unbound {
+  background: #fafafa;
+  border-color: #dcdfe6;
+  color: #c0c4cc;
 }
 .pos-mini {
   font-size: 11px;
@@ -631,6 +661,11 @@ async function saveSeal() {
   opacity: 0.9;
 }
 </style>
+
+
+
+
+
 
 
 

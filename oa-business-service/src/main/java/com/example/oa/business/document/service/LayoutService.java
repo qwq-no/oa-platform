@@ -62,6 +62,16 @@ public class LayoutService {
             field.setBindType(DocLayoutField.BIND_CELL.equals(field.getBindType())
                     ? DocLayoutField.BIND_CELL : DocLayoutField.BIND_BOX);
             field.setSortNo(index++);
+            // 位置才是真正的唯一键：同一位置只保留一条绑定，后写的覆盖先写的
+            if (field.getBindType() != null && DocLayoutField.BIND_CELL.equals(field.getBindType())
+                    && field.getT() != null && field.getR() != null && field.getC() != null) {
+                layoutFieldMapper.delete(new LambdaQueryWrapper<DocLayoutField>()
+                        .eq(DocLayoutField::getTemplateId, templateId)
+                        .eq(DocLayoutField::getBindType, DocLayoutField.BIND_CELL)
+                        .eq(DocLayoutField::getT, field.getT())
+                        .eq(DocLayoutField::getR, field.getR())
+                        .eq(DocLayoutField::getC, field.getC()));
+            }
             // 字段键为空 ⇒ 常量绑定：内容模板整段原样输出
             if ((field.getContentTemplate() == null || field.getContentTemplate().isBlank())
                     && field.getFieldKey() != null && !field.getFieldKey().isBlank()) {
@@ -211,6 +221,7 @@ public class LayoutService {
     }
 
 }
+
 
 
 
