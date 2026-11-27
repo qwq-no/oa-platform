@@ -43,7 +43,7 @@
           <el-tabs v-model="tab">
             <el-tab-pane label="字段标注" name="fields">
               <el-row :gutter="16">
-                <el-col :span="7">
+                <el-col :span="9">
                   <div class="preview-box">
                     <img v-if="previewUrl" :src="previewUrl" alt="页面预览" />
                     <div v-else class="ph">无预览</div>
@@ -51,9 +51,10 @@
                   <p class="hint">单元格位置：t/r/c = 表序号 / 行 / 列</p>
                 </el-col>
 
-                <el-col :span="17">
+                <el-col :span="15">
                   <div class="toolbar">
-                    <el-button size="small" type="primary" @click="addRow">新增绑定</el-button>
+                    <el-button size="small" type="primary" @click="addRow">新增字段</el-button>
+                    <el-button size="small" @click="addConstant">新增常量</el-button>
                     <el-button size="small" type="success" :loading="saving" @click="save">保存</el-button>
                     <span class="hint">前缀/后缀可留空；值缺失时整段不输出</span>
                   </div>
@@ -105,14 +106,19 @@
                       </template>
                     </el-table-column>
 
-                    <el-table-column label="前缀" width="72">
+                    <el-table-column label="内容（前后可加字，占位符不可删）" width="300">
                       <template #default="{ row }">
-                        <el-input v-model="row.prefixText" size="small" placeholder="¥" />
-                      </template>
-                    </el-table-column>
-                    <el-table-column label="后缀" width="72">
-                      <template #default="{ row }">
-                        <el-input v-model="row.suffixText" size="small" placeholder="元" />
+                        <div v-if="row.fieldKey" class="content-cell">
+                          <el-input v-model="row.leftText" size="small" placeholder="前置" />
+                          <span class="token">{{ tokenOf(row) }}</span>
+                          <el-input v-model="row.rightText" size="small" placeholder="后置" />
+                        </div>
+                        <el-input
+                          v-else
+                          v-model="row.literalText"
+                          size="small"
+                          placeholder="常量内容，如：本单据一式三份"
+                        />
                       </template>
                     </el-table-column>
                     <el-table-column label="字号" width="80">
@@ -271,7 +277,7 @@ async function loadAll() {
   try {
     const [g, f] = await Promise.all([getTemplateGrid(current.value.id), getLayoutFields(current.value.id)])
     grid.value = g.data || []
-    rows.value = (f.data || []).map((r) => ({ ...r, bold: r.bold === 1 }))
+    rows.value = (f.data || []).map((r) => splitContent({ ...r, bold: r.bold === 1 }))
     await loadPreview()
     await loadSealPos()
   } finally {
@@ -303,6 +309,40 @@ async function loadSealPos() {
   } catch {
     // 未配置时忽略
   }
+}
+
+function tokenOf(row) {
+  return row.fieldKey ? '${' + row.fieldKey + '}' : ''
+}
+
+/** 内容模板 → 左文字 / 右文字（或常量） */
+function splitContent(row) {
+  const tpl = row.contentTemplate || ''
+  const token = tokenOf(row)
+  if (!row.fieldKey || !token) {
+    row.literalText = tpl
+    row.leftText = ''
+    row.rightText = ''
+    return row
+  }
+  if (tpl.includes(token)) {
+    const [left, ...rest] = tpl.split(token)
+    row.leftText = left
+    row.rightText = rest.join(token)
+  } else {
+    // 老数据或手误：整体当作后置文字，仍保证占位符存在
+    row.leftText = ''
+    row.rightText = tpl
+  }
+  return row
+}
+
+/** 左文字 / 右文字 → 内容模板 */
+function joinContent(row) {
+  if (!row.fieldKey) {
+    return row.literalText || ''
+  }
+  return (row.leftText || '') + tokenOf(row) + (row.rightText || '')
 }
 
 function cellKey(cell) {
@@ -342,6 +382,33 @@ function addRow() {
     align: 'LEFT',
     color: '#000000',
     bold: false,
+    leftText: '',
+    rightText: '',
+    literalText: '',
+    contentTemplate: '',
+  })
+}
+
+/** 常量：不绑定字段，直接把内容写在格子里 */
+function addConstant() {
+  rows.value.push({
+    fieldKey: '',
+    bindType: 'CELL',
+    t: 0,
+    r: rows.value.length,
+    c: 1,
+    xPct: 40,
+    yPct: 60,
+    wPct: 30,
+    hPct: 4,
+    fontSize: 12,
+    align: 'LEFT',
+    color: '#000000',
+    bold: false,
+    leftText: '',
+    rightText: '',
+    literalText: '',
+    contentTemplate: '',
   })
 }
 
@@ -354,6 +421,7 @@ async function save() {
   try {
     const payload = rows.value.map((r) => ({
       ...r,
+      contentTemplate: joinContent(r),
       bold: r.bold ? 1 : 0,
       xPct: r.bindType === 'BOX' ? r.xPct : null,
       yPct: r.bindType === 'BOX' ? r.yPct : null,
@@ -484,7 +552,7 @@ async function saveSeal() {
 .preview-box {
   border: 1px solid #ebeef5;
   background: #fafafa;
-  max-height: 460px;
+  max-height: 72vh;
   overflow: auto;
 }
 .preview-box img {
@@ -511,6 +579,26 @@ async function saveSeal() {
 .hint {
   color: #909399;
   font-size: 12px;
+}
+.content-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.content-cell .el-input {
+  flex: 1;
+}
+.token {
+  flex: none;
+  padding: 0 6px;
+  line-height: 24px;
+  background: #ecf5ff;
+  border: 1px dashed #a0cfff;
+  border-radius: 4px;
+  color: #409eff;
+  font-size: 12px;
+  white-space: nowrap;
+  user-select: none;
 }
 .pos-mini {
   font-size: 11px;
@@ -543,3 +631,6 @@ async function saveSeal() {
   opacity: 0.9;
 }
 </style>
+
+
+

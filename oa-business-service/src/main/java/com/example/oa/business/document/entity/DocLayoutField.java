@@ -54,8 +54,12 @@ public class DocLayoutField {
     @TableField("h_pct")
     private BigDecimal posH;
 
+    /** 兼容旧字段，新逻辑不再使用 */
     private String prefixText;
     private String suffixText;
+
+    /** 内容模板：如 "¥${amount} 元"；不含占位时整段作为常量输出 */
+    private String contentTemplate;
 
     private String fontFamily;
     private BigDecimal fontSize;
@@ -67,5 +71,6 @@ public class DocLayoutField {
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }
+
 
 

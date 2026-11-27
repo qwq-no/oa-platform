@@ -57,14 +57,16 @@ public class LayoutService {
         List<DocLayoutField> saved = new ArrayList<>();
         int index = 0;
         for (DocLayoutField field : fields) {
-            if (field.getFieldKey() == null || field.getFieldKey().isBlank()) {
-                continue;
-            }
             field.setId(null);
             field.setTemplateId(templateId);
             field.setBindType(DocLayoutField.BIND_CELL.equals(field.getBindType())
                     ? DocLayoutField.BIND_CELL : DocLayoutField.BIND_BOX);
             field.setSortNo(index++);
+            // 字段键为空 ⇒ 常量绑定：内容模板整段原样输出
+            if ((field.getContentTemplate() == null || field.getContentTemplate().isBlank())
+                    && field.getFieldKey() != null && !field.getFieldKey().isBlank()) {
+                field.setContentTemplate("${" + field.getFieldKey() + "}");
+            }
             if (field.getAlign() == null) {
                 field.setAlign("LEFT");
             }
@@ -120,7 +122,7 @@ public class LayoutService {
                     || f.getR() == null || f.getC() == null) {
                 continue;
             }
-            String text = compose(f, values.get(f.getFieldKey()));
+            String text = compose(f, values);
             if (text.isBlank()) {
                 continue;
             }
@@ -154,7 +156,7 @@ public class LayoutService {
                     || f.getPosW() == null || f.getPosH() == null) {
                 continue;
             }
-            String text = compose(f, values.get(f.getFieldKey()));
+            String text = compose(f, values);
             if (text.isBlank()) {
                 continue;
             }
@@ -175,16 +177,41 @@ public class LayoutService {
         return fileStorageService.store(pdf, baseName + ".pdf", "application/pdf", "generated");
     }
 
-    /** 前缀 + 值 + 后缀；值缺失时整段留空，不生成"¥元"这种半截内容 */
-    private String compose(DocLayoutField field, String value) {
+    /**
+     * 内容模板渲染。
+     * <ul>
+     *   <li>模板含 ${字段}：值缺失时整段不输出（避免只出 "¥元"）；</li>
+     *   <li>模板不含占位，或字段键为空：按常量原样输出；</li>
+     *   <li>老数据没有 contentTemplate：退回 前缀+值+后缀。</li>
+     * </ul>
+     */
+    private String compose(DocLayoutField field, Map<String, String> values) {
+        String tpl = field.getContentTemplate();
+        if (tpl == null || tpl.isBlank()) {
+            String value = field.getFieldKey() == null ? null : values.get(field.getFieldKey());
+            if (value == null || value.isBlank()) {
+                return "";
+            }
+            String prefix = field.getPrefixText() == null ? "" : field.getPrefixText();
+            String suffix = field.getSuffixText() == null ? "" : field.getSuffixText();
+            return prefix + value + suffix;
+        }
+        if (field.getFieldKey() == null || field.getFieldKey().isBlank()) {
+            return tpl;
+        }
+        String token = "${" + field.getFieldKey() + "}";
+        if (!tpl.contains(token)) {
+            return tpl;
+        }
+        String value = values.get(field.getFieldKey());
         if (value == null || value.isBlank()) {
             return "";
         }
-        String prefix = field.getPrefixText() == null ? "" : field.getPrefixText();
-        String suffix = field.getSuffixText() == null ? "" : field.getSuffixText();
-        return prefix + value + suffix;
+        return tpl.replace(token, value);
     }
 
 }
+
+
 
 
