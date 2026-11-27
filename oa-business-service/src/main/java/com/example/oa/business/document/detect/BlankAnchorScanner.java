@@ -44,6 +44,29 @@ public class BlankAnchorScanner {
     private static final int LABEL_MAX_LEN = 24;
     /** 下划线型至少要有这么长，太短的大概率是下脚标或装饰 */
     private static final int MIN_UNDERLINE_LEN = 3;
+    /**
+     * 单字标签视为"碎片"：年月日、男、女、是、否、省、市、区这类单独没意义、
+     * 拼起来才有意义（"2026 年 12 月 5 日" 其实只填一个日期）。中文表单的字段名几乎都 ≥2 字，
+     * 所以用"长度"当判据比维护一张词表更稳，也不会漏掉没见过的碎片。
+     */
+    private static final int FRAGMENT_LABEL_LEN = 1;
+    /** 碎片之间只隔着"年/月/日"和空格，间距超过这个数就不认为是一组 */
+    private static final int FRAGMENT_MAX_GAP = 3;
+    private static final String RULE_FRAGMENT_MERGED = "碎片合并";
+    /** "委托编号：" 这种冒号结尾、后面什么都没有的，也是填空位（值直接写在冒号后） */
+    private static final String RULE_COLON_TAIL = "冒号结尾";
+    /** 冒号结尾型只认短行，长句结尾的冒号多半是正文里的引导语 */
+    private static final int COLON_TAIL_MAX_LEN = 30;
+    /** 冒号结尾型的标签必须够短：字段名不会是一整句话 */
+    private static final int COLON_TAIL_LABEL_MAX = 8;
+    /** 带序号或标点的"标签"是章节标题，不是字段名 */
+    private static final Pattern COLON_TAIL_BAD_LABEL =
+            Pattern.compile(".*[0-9０-９.,、．:：;；()（）\\[\\]【】].*");
+    /** 引导语：后面跟的是正文段落，不是值 */
+    private static final Pattern COLON_TAIL_LEAD_IN = Pattern.compile(
+            ".*(以下|下列|如下|包括|职责|义务|要求|办法|情况|内容|事项|步骤|流程|原则|规定|细则|说明|详见|应当|必须).*");
+    /** 冒号结尾型没有可见占位符，长度按 1 个字符记（只是给个"这里要填"的标记） */
+    private static final int COLON_TAIL_MIN_LEN = 1;
 
     private static final String WHERE_PARAGRAPH = "PARA";
     private static final String WHERE_CELL = "CELL";
@@ -159,7 +182,76 @@ public class BlankAnchorScanner {
         addMatches(out, BLANKS.matcher(text), RULE_BLANKS, where, tableIndex, row, col,
                 paragraphIndex, text, MIN_UNDERLINE_LEN, fallbackLabel);
 
-        return dedupe(out);
+        // 3) 冒号结尾型："委托编号："，值就写在冒号后面
+        String trimmedEnd = text.replaceAll("[\\s\\u00a0\\u3000]+$", "");
+        if (trimmedEnd.length() >= 2 && trimmedEnd.length() <= COLON_TAIL_MAX_LEN
+                && (trimmedEnd.endsWith("：") || trimmedEnd.endsWith(":"))) {
+            int colonAt = trimmedEnd.length() - 1;
+            String label = labelBefore(trimmedEnd, colonAt);
+            if (!label.isBlank() && label.length() <= COLON_TAIL_LABEL_MAX
+                    && !isFakeLabel(label)
+                    && !COLON_TAIL_BAD_LABEL.matcher(label).matches()
+                    && !COLON_TAIL_LEAD_IN.matcher(label).matches()) {
+                out.add(new Candidate(where, tableIndex, row, col, paragraphIndex,
+                        trimmedEnd.length(), COLON_TAIL_MIN_LEN, label, RULE_COLON_TAIL));
+            }
+        }
+
+        return mergeFragments(dedupe(out));
+    }
+
+    /**
+     * 碎片合并：同一行里紧挨着的多个"单字标签"候选合成一条。
+     * <p>
+     * {@code ____ 年 ____ 月 ____ 日} 扫描出来是三段空白，但人只填一个日期，
+     * 三条独立锚点既没法用也没法排。合并成一条后，标签取组里第一个像字段名的那个。
+     */
+    private List<Candidate> mergeFragments(List<Candidate> sorted) {
+        List<Candidate> out = new ArrayList<>();
+        int i = 0;
+        while (i < sorted.size()) {
+            Candidate first = sorted.get(i);
+            if (!isFragment(first)) {
+                out.add(first);
+                i++;
+                continue;
+            }
+            int end = i;
+            while (end + 1 < sorted.size()) {
+                Candidate prev = sorted.get(end);
+                Candidate next = sorted.get(end + 1);
+                int gap = next.charStart() - (prev.charStart() + prev.charLen());
+                if (gap > FRAGMENT_MAX_GAP) {
+                    break;
+                }
+                if (!isFragment(next) && !isFragment(prev)) {
+                    break;
+                }
+                end++;
+            }
+            if (end == i) {
+                // 孤立碎片：保留位置，但不当成字段名（标签留空，等人指定）
+                out.add(new Candidate(first.where(), first.tableIndex(), first.row(), first.col(),
+                        first.paragraphIndex(), first.charStart(), first.charLen(), "", first.rule()));
+            } else {
+                Candidate last = sorted.get(end);
+                String label = sorted.subList(i, end + 1).stream()
+                        .map(Candidate::label)
+                        .filter(l -> l != null && l.length() > FRAGMENT_LABEL_LEN)
+                        .findFirst()
+                        .orElse("");
+                out.add(new Candidate(first.where(), first.tableIndex(), first.row(), first.col(),
+                        first.paragraphIndex(), first.charStart(),
+                        last.charStart() + last.charLen() - first.charStart(),
+                        label, RULE_FRAGMENT_MERGED));
+            }
+            i = end + 1;
+        }
+        return out;
+    }
+
+    private boolean isFragment(Candidate c) {
+        return c.hasLabel() && c.label().length() <= FRAGMENT_LABEL_LEN;
     }
 
     private void addMatches(List<Candidate> out, Matcher m, String rule, String where,

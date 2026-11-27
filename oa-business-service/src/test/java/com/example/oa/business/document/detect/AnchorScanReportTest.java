@@ -24,6 +24,8 @@ class AnchorScanReportTest {
 
     private static final Path EXTERNAL_EN = Paths.get("..", "test", "fixtures", "external");
     private static final Path EXTERNAL_ZH = Paths.get("..", "test", "fixtures", "external-zh");
+    /** 真正的"待填空模板"放这里——漏检率只能靠这类文件才测得出来 */
+    private static final Path BLANK_TEMPLATES = Paths.get("..", "test", "fixtures", "blank-templates");
 
     private final BlankAnchorScanner scanner = new BlankAnchorScanner();
 
@@ -49,7 +51,7 @@ class AnchorScanReportTest {
         }
 
         // 2) 外部语料
-        for (Path dir : List.of(EXTERNAL_EN, EXTERNAL_ZH)) {
+        for (Path dir : List.of(BLANK_TEMPLATES, EXTERNAL_EN, EXTERNAL_ZH)) {
             for (Path file : docxFiles(dir)) {
                 try (InputStream in = Files.newInputStream(file)) {
                     List<BlankAnchorScanner.Candidate> cs = scanner.scan(in);
