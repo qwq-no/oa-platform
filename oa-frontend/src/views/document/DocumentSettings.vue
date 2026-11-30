@@ -56,11 +56,18 @@
                         v-for="a in anchorsOnPage"
                         :key="a.key"
                         class="anchor-box"
-                        :class="{ inactive: !a.fieldKey }"
+                        :class="{ inactive: !a.fieldKey, active: a.index === selectedIndex, readonly: a.bindType !== 'BOX' }"
                         :style="anchorStyle(a)"
-                        :title="(a.fieldKey || '未指定字段') + ' · ' + (a.label || '')"
+                        :title="boxTitle(a)"
+                        @mousedown.stop.prevent="onBoxMouseDown($event, a)"
+                        @click.stop="selectRow(a.index)"
                       >
                         <span class="anchor-no">{{ a.no }}</span>
+                        <span
+                          v-if="a.bindType === 'BOX'"
+                          class="anchor-resize"
+                          @mousedown.stop.prevent="startResize($event, a)"
+                        />
                       </div>
                     </div>
                     <div v-else class="ph">无预览</div>
@@ -71,13 +78,21 @@
                 <el-col :span="15">
                   <div class="toolbar">
 <el-button size="small" type="primary" @click="addRow">新增字段</el-button>
+                    <el-button size="small" @click="addBoxRow">新增定位框</el-button>
                     <el-button size="small" :loading="detecting" @click="runDetect">自动识别</el-button>
                     <el-button size="small" type="success" :loading="saving" @click="save">保存</el-button>
                     <el-button size="small" @click="resetView">重置视图</el-button>
-                    <span class="hint">字段键留空即为常量；值缺失时整段不输出</span>
+                    <span class="hint">坐标框可拖动/缩放；单元格与段落锚点由文档结构决定，框仅示意</span>
                   </div>
 
-                  <el-table :data="rows" border size="small" max-height="430">
+                  <el-table
+                    :data="rows"
+                    border
+                    size="small"
+                    max-height="430"
+                    :row-class-name="rowClassName"
+                    @row-click="onRowClick"
+                  >
                     <el-table-column label="字段键" width="120">
                       <template #default="{ row }">
                         <el-input v-model="row.fieldKey" size="small" placeholder="留空=常量" />
@@ -416,10 +431,12 @@ const previewStyle = computed(() => ({
 /** 当前预览页（第 1 页）上要画的锚点：有纸面坐标的才算 */
 const anchorsOnPage = computed(() =>
   rows.value
-    .map((r, i) => ({ ...r, no: i + 1, key: r.id || 'row-' + i }))
+    .map((r, i) => ({ ...r, index: i, no: i + 1, key: r.id || 'row-' + i }))
     .filter((r) => r.xPct != null && r.yPct != null && r.wPct != null && r.hPct != null)
     .filter((r) => (r.page == null ? 1 : r.page) === 1),
 )
+
+const selectedIndex = ref(-1)
 
 function anchorStyle(a) {
   return {
@@ -428,6 +445,123 @@ function anchorStyle(a) {
     width: a.wPct + '%',
     height: a.hPct + '%',
   }
+}
+
+function boxTitle(a) {
+  const name = (a.fieldKey || '未指定字段') + ' · ' + (a.label || '')
+  return a.bindType === 'BOX'
+    ? name + '（可拖动 / 右下角缩放）'
+    : name + '（这种锚点按文档结构写回，框只作示意）'
+}
+
+function selectRow(index) {
+  selectedIndex.value = index
+}
+
+function rowClassName({ row }) {
+  return rows.value.indexOf(row) === selectedIndex.value ? 'row-active' : ''
+}
+
+function onRowClick(row) {
+  selectedIndex.value = rows.value.indexOf(row)
+}
+
+/** 只有坐标框可以拖：单元格/段落锚点的位置由 Word 排版决定，拖了也没意义 */
+function onBoxMouseDown(event, a) {
+  if (a.bindType !== 'BOX') return
+  startDrag(event, a)
+}
+
+function dragContext(event) {
+  // 百分比要相对整页，而不是相对框本身（缩放后的 rect 会自动带上 transform）
+  const container = event.currentTarget.closest('.preview-transform') || event.currentTarget.parentElement
+  return { rect: container.getBoundingClientRect() }
+}
+
+function startDrag(event, a) {
+  selectRow(a.index)
+  const row = rows.value[a.index]
+  const { rect } = dragContext(event)
+  const sx = event.clientX
+  const sy = event.clientY
+  const ox = Number(row.xPct) || 0
+  const oy = Number(row.yPct) || 0
+  const w = Number(row.wPct) || 10
+  const h = Number(row.hPct) || 2
+
+  const onMove = (e) => {
+    const dx = ((e.clientX - sx) / rect.width) * 100
+    const dy = ((e.clientY - sy) / rect.height) * 100
+    row.xPct = clampRange(round2(ox + dx), 0, Math.max(0, 100 - w))
+    row.yPct = clampRange(round2(oy + dy), 0, Math.max(0, 100 - h))
+  }
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', onUp)
+  }
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', onUp)
+}
+
+function startResize(event, a) {
+  selectRow(a.index)
+  const row = rows.value[a.index]
+  const { rect } = dragContext(event)
+  const sx = event.clientX
+  const sy = event.clientY
+  const ow = Number(row.wPct) || 10
+  const oh = Number(row.hPct) || 2
+  const x = Number(row.xPct) || 0
+  const y = Number(row.yPct) || 0
+
+  const onMove = (e) => {
+    const dw = ((e.clientX - sx) / rect.width) * 100
+    const dh = ((e.clientY - sy) / rect.height) * 100
+    row.wPct = clampRange(round2(ow + dw), 2, Math.max(2, 100 - x))
+    row.hPct = clampRange(round2(oh + dh), 1, Math.max(1, 100 - y))
+  }
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', onUp)
+  }
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', onUp)
+}
+
+function clampRange(v, min, max) {
+  return Math.min(max, Math.max(min, v))
+}
+
+function round2(v) {
+  return Math.round(v * 100) / 100
+}
+
+/** 自由版式才需要坐标框：新增一条空框，拖到位置上再指定字段 */
+function addBoxRow() {
+  rows.value.push({
+    fieldKey: '',
+    label: '',
+    bindType: 'BOX',
+    t: null,
+    r: null,
+    c: null,
+    charStart: null,
+    charLen: null,
+    page: 1,
+    xPct: 40,
+    yPct: 50,
+    wPct: 22,
+    hPct: 3,
+    fontSize: 12,
+    align: 'LEFT',
+    color: '#000000',
+    bold: false,
+    leftText: '',
+    rightText: '',
+    literalText: '',
+    contentTemplate: '',
+  })
+  selectedIndex.value = rows.value.length - 1
 }
 
 function onWheel(event) {
@@ -515,10 +649,11 @@ async function save() {
       ...r,
       contentTemplate: joinContent(r),
       bold: r.bold ? 1 : 0,
-      xPct: r.bindType === 'BOX' ? r.xPct : null,
-      yPct: r.bindType === 'BOX' ? r.yPct : null,
-      wPct: r.bindType === 'BOX' ? r.wPct : null,
-      hPct: r.bindType === 'BOX' ? r.hPct : null,
+      // 坐标对所有锚点都保留：CELL/TEXT 不靠它写回，但预览上要画框
+      xPct: r.xPct,
+      yPct: r.yPct,
+      wPct: r.wPct,
+      hPct: r.hPct,
       // CELL / TEXT 都要带位置；BOX 只认百分比
       t: r.bindType === 'BOX' ? null : r.t,
       r: r.bindType === 'BOX' ? null : r.r,
@@ -665,11 +800,34 @@ async function saveSeal() {
   border: 1.5px solid #f56c6c;
   background: rgba(245, 108, 108, 0.12);
   box-sizing: border-box;
-  pointer-events: none;
+  cursor: move;
+}
+.anchor-box.readonly {
+  cursor: pointer;
+  border-style: dashed;
+}
+.anchor-box.active {
+  border-color: #409eff;
+  background: rgba(64, 158, 255, 0.18);
+  box-shadow: 0 0 0 1px #409eff;
 }
 .anchor-box.inactive {
   border-color: #909399;
   background: rgba(144, 147, 153, 0.12);
+}
+.anchor-box.inactive.active {
+  border-color: #409eff;
+}
+.anchor-resize {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 9px;
+  height: 9px;
+  background: #409eff;
+  border: 1px solid #fff;
+  border-radius: 2px;
+  cursor: nwse-resize;
 }
 .anchor-no {
   position: absolute;
@@ -684,6 +842,10 @@ async function saveSeal() {
 }
 .anchor-box.inactive .anchor-no {
   background: #909399;
+}
+/* 表格里选中的行与预览上的框联动 */
+:deep(.row-active) {
+  background: #ecf5ff !important;
 }
 .ph {
   height: 200px;
