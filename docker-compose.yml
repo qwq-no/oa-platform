@@ -43,6 +43,23 @@ services:
       mysql:
         condition: service_healthy
 
+  # docx → PDF：文档预览、生成、坐标反查、盖章全依赖它，属于核心基础设施
+  gotenberg:
+    image: gotenberg/gotenberg:8
+    container_name: oa-gotenberg
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+    command:
+      - "gotenberg"
+      - "--api-timeout=60s"
+      - "--libreoffice-auto-start=true"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
   # ==================== 后端服务 ====================
   oa-gateway:
     build:
