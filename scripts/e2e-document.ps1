@@ -1,0 +1,197 @@
+# =============================================================
+# 文档模块全链路接口测试（跑在真实服务上，含网关、鉴权、DB、Gotenberg）
+#   .\scripts\e2e-document.ps1
+#   .\scripts\e2e-document.ps1 -Base http://localhost:8080/api
+#
+# 覆盖：登录 → 建模板 → 自动识别（含坐标）→ 保存绑定 → 上传单据 →
+#       抽取 → 校对 → 生成 docx/pdf → 建印章 → 盖章 → 签名 → 验签
+# 退出码 0 = 全过，1 = 有失败
+# =============================================================
+param(
+    [string]$Base = 'http://localhost:8080/api',
+    [string]$Username = 'EMP0001',
+    [string]$Password = '123456'
+)
+
+$ErrorActionPreference = 'Stop'
+$Root = Split-Path -Parent $PSScriptRoot
+$Fixtures = Join-Path $Root 'test\fixtures'
+
+$script:Passed = 0
+$script:Failed = 0
+$script:Failures = @()
+
+function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
+    if ($Ok) {
+        $script:Passed++
+        Write-Host ("  [PASS] " + $Name) -ForegroundColor Green
+    } else {
+        $script:Failed++
+        $script:Failures += $Name
+        Write-Host ("  [FAIL] " + $Name + "  " + $Detail) -ForegroundColor Red
+    }
+}
+
+function Section([string]$Title) {
+    Write-Host ''
+    Write-Host ("=== " + $Title + " ===") -ForegroundColor Cyan
+}
+
+$Token = $null
+function Auth {
+    return @{ Authorization = "Bearer $Token" }
+}
+
+function Api([string]$Method, [string]$Path, $Body, [hashtable]$Extra) {
+    $uri = $Base + $Path
+    $params = @{
+        Method      = $Method
+        Uri         = $uri
+        Headers     = (Auth)
+        TimeoutSec  = 120
+        ErrorAction = 'Stop'
+    }
+    if ($Body -ne $null) {
+        $params.ContentType = 'application/json'
+        $params.Body = ($Body | ConvertTo-Json -Depth 8 -Compress)
+    }
+    if ($Extra) {
+        foreach ($k in $Extra.Keys) { $params[$k] = $Extra[$k] }
+    }
+    try {
+        return Invoke-RestMethod @params
+    } catch {
+        $detail = ''
+        if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $detail = $_.ErrorDetails.Message }
+        throw ("$Method $Path 失败: " + $_.Exception.Message + ' ' + $detail)
+    }
+}
+
+function Upload([string]$Path, [string]$File, [hashtable]$Form) {
+    # 注意：PowerShell 变量名不区分大小写，这里不能叫 $form（会和外参 $Form 冲突）
+    $parts = @{ file = (Get-Item $File) }
+    if ($Form) { foreach ($k in $Form.Keys) { $parts[$k] = $Form[$k] } }
+    try {
+        return Invoke-RestMethod -Method Post -Uri ($Base + $Path) -Headers (Auth) -Form $parts -TimeoutSec 120
+    } catch {
+        $detail = ''
+        if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $detail = $_.ErrorDetails.Message }
+        throw ("上传 $Path 失败: " + $_.Exception.Message + ' ' + $detail)
+    }
+}
+
+try {
+    # ---------- 0. 登录 ----------
+    Section '0. 登录'
+    $login = Invoke-RestMethod -Method Post -Uri ($Base + '/auth/login') -ContentType 'application/json' `
+        -Body (@{ username = $Username; password = $Password } | ConvertTo-Json) -TimeoutSec 20
+    Check '登录成功' ($login.code -eq 1 -and $login.data.accessToken) ($login.msg)
+    if (-not $login.data.accessToken) { throw '没有 token，后面都跑不了' }
+    $Token = $login.data.accessToken
+    Write-Host ("  用户：" + $login.data.user.realName)
+
+    # ---------- 1. 建模板 ----------
+    Section '1. 上传模板'
+    $code = 'TPL-E2E-' + (Get-Date -Format 'HHmmss')
+    $tplResp = Upload '/document/templates' (Join-Path $Fixtures 'sample-template.docx') @{
+        code    = $code
+        name    = 'E2E 模板 ' + $code
+        docType = 'CONTRACT'
+    }
+    $templateId = $tplResp.data.id
+    Check '模板创建成功' ($tplResp.code -eq 1 -and $templateId) ($tplResp.msg)
+    if (-not $templateId) { throw '模板没建成' }
+    Write-Host ("  模板 id=" + $templateId + " 占位符=" + (($tplResp.data.fieldMap.PSObject.Properties).Count))
+
+    # ---------- 2. 自动识别 + 坐标 ----------
+    Section '2. 自动识别（规则 + 坐标反查）'
+    $detect = Api 'Post' ("/document/templates/" + $templateId + '/layout-fields/detect') $null $null
+    $anchors = @($detect.data)
+    Check '识别出锚点' ($anchors.Count -gt 0) ("数量=" + $anchors.Count)
+    $withGeo = @($anchors | Where-Object { $_.xPct -ne $null })
+    Check '锚点带纸面坐标' ($withGeo.Count -gt 0) ("带坐标=" + $withGeo.Count + "/" + $anchors.Count)
+    Write-Host ("  锚点 " + $anchors.Count + " 个，其中 " + $withGeo.Count + ' 个有坐标')
+
+    # ---------- 3. 保存绑定 ----------
+    Section '3. 保存绑定'
+    if ($anchors.Count -gt 0) {
+        $saved = Api 'Put' ("/document/templates/" + $templateId + '/layout-fields') $anchors $null
+        Check '绑定保存成功' ($saved.code -eq 1 -and @($saved.data).Count -gt 0) $saved.msg
+    } else {
+        Check '绑定保存成功' $false '没有锚点可保存'
+    }
+
+    # ---------- 4. 上传单据 + 抽取 ----------
+    Section '4. 抽取单据'
+    $doc = Upload '/document/files' (Join-Path $Fixtures 'sample-contract.docx') $null
+    $fileId = $doc.data.id
+    Check '单据上传成功' ($doc.code -eq 1 -and $fileId) $doc.msg
+
+    $extract = Api 'Post' ("/document/extract?fileId=" + $fileId + '&templateId=' + $templateId) $null $null
+    $task = $extract.data
+    Check '抽取任务成功' ($extract.code -eq 1 -and $task.taskId) $extract.msg
+    $items = @($task.items)
+    $unrecognized = @($task.unrecognized)
+    Check '抽到字段' ($items.Count -gt 0) ("字段=" + $items.Count)
+    Write-Host ("  任务 " + $task.taskId + "：字段 " + $items.Count + "，未识别 " + $unrecognized.Count)
+
+    # ---------- 5. 校对 ----------
+    Section '5. 校对一个字段'
+    if ($items.Count -gt 0) {
+        $firstKey = $items[0].fieldKey
+        $fixed = Api 'Put' ("/document/extract/" + $task.taskId + '/items') @{ fieldKey = $firstKey; quote = 'E2E-校对值' } $null
+        $back = @($fixed.data.items | Where-Object { $_.fieldKey -eq $firstKey })
+        Check ('校对字段 ' + $firstKey) ($back.Count -eq 1 -and $back[0].quote -eq 'E2E-校对值') ('实际=' + $back[0].quote)
+    } else {
+        Check '校对字段' $false '没有字段'
+    }
+
+    # ---------- 6. 生成 ----------
+    Section '6. 生成文件'
+    $docx = Api 'Post' ("/document/layout/render?taskId=" + $task.taskId + '&format=docx') $null $null
+    Check '生成 docx' ($docx.code -eq 1 -and $docx.data.sizeBytes -gt 0) $docx.msg
+    Write-Host ("  docx " + $docx.data.fileName + ' ' + $docx.data.sizeBytes + ' 字节')
+
+    $pdf = Api 'Post' ("/document/layout/render?taskId=" + $task.taskId + '&format=pdf') $null $null
+    Check '生成 pdf' ($pdf.code -eq 1 -and $pdf.data.sizeBytes -gt 0) $pdf.msg
+    $pdfId = $pdf.data.id
+    Write-Host ("  pdf " + $pdf.data.fileName + ' ' + $pdf.data.sizeBytes + ' 字节')
+
+    # ---------- 7. 印章 ----------
+    Section '7. 建印章并盖章'
+    $seal = Upload '/document/seals' (Join-Path $Fixtures 'seal.png') @{ name = 'E2E 印章 ' + (Get-Date -Format 'HHmmss') }
+    $sealId = $seal.data.id
+    Check '印章创建成功' ($seal.code -eq 1 -and $sealId) $seal.msg
+
+    $stamp = Api 'Post' ("/document/stamp?fileId=" + $pdfId + '&sealId=' + $sealId +
+        '&page=1&xPct=45&yPct=62&diameterPct=14') $null $null
+    $stampedId = $stamp.data.file.id
+    Check '盖章成功' ($stamp.code -eq 1 -and $stampedId) $stamp.msg
+    if ($stamp.data.applyBizNo) { Write-Host ("  用印单号 " + $stamp.data.applyBizNo) }
+
+    # ---------- 8. 签名 + 验签 ----------
+    Section '8. 签名与验签'
+    $sign = Api 'Post' ("/document/sign?fileId=" + $stampedId + '&reason=E2E 自动测试') $null $null
+    $signedId = $sign.data.signedId
+    Check '签名成功' ($sign.code -eq 1 -and $signedId) $sign.msg
+    Write-Host ("  签名者 " + $sign.data.signer + ' ' + $sign.data.signedAt)
+
+    $verify = Api 'Get' ("/document/verify/" + $signedId) $null $null
+    Check '验签通过' ($verify.code -eq 1 -and $verify.data.valid -eq $true) ('valid=' + $verify.data.valid)
+}
+catch {
+    $script:Failed++
+    $script:Failures += ('异常中断: ' + $_.Exception.Message)
+    Write-Host ''
+    Write-Host ('!! ' + $_.Exception.Message) -ForegroundColor Red
+}
+finally {
+    Write-Host ''
+    Write-Host ('==== 结果：' + $script:Passed + ' 通过 / ' + $script:Failed + ' 失败 ====') `
+        -ForegroundColor $(if ($script:Failed -eq 0) { 'Green' } else { 'Red' })
+    if ($script:Failed -gt 0) {
+        $script:Failures | ForEach-Object { Write-Host ('  - ' + $_) -ForegroundColor Red }
+    }
+}
+
+if ($script:Failed -gt 0) { exit 1 } else { exit 0 }

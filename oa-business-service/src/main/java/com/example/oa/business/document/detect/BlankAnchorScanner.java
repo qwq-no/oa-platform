@@ -9,6 +9,7 @@ import org.apache.poi.xwpf.usermodel.XWPFRun;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
 import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.apache.poi.xwpf.usermodel.XWPFTableRow;
+import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -26,6 +27,7 @@ import java.util.regex.Pattern;
  * <p>
  * 规则偏保守：宁可不报，也不把正文里的空白当成字段（精度优先）。
  */
+@Component
 public class BlankAnchorScanner {
 
     /** 横线型：连续下划线（半角/全角） */
