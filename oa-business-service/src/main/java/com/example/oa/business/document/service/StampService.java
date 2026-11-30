@@ -41,14 +41,18 @@ public class StampService {
             float pageW = target.getMediaBox().getWidth();
             float pageH = target.getMediaBox().getHeight();
 
-            float size = mmToPoints(diameterMm) > 0
+            float width = mmToPoints(diameterMm) > 0
                     ? mmToPoints(diameterMm)
                     : pageW * diameterPct.floatValue() / 100f;
-            float x = pageW * xPct.floatValue() / 100f;
-            // 顶部百分比 → 底部原点坐标
-            float y = pageH - (pageH * yPct.floatValue() / 100f) - size;
 
             PDImageXObject image = PDImageXObject.createFromByteArray(doc, sealPng, "seal");
+            // 按图片原始宽高比绘制：圆形/方形公章就是方的，条章不会被压成方
+            float aspect = image.getWidth() <= 0 ? 1f : (float) image.getHeight() / image.getWidth();
+            float height = width * aspect;
+
+            float x = pageW * xPct.floatValue() / 100f;
+            // 顶部百分比 → 底部原点坐标
+            float y = pageH - (pageH * yPct.floatValue() / 100f) - height;
 
             try (PDPageContentStream cs = new PDPageContentStream(
                     doc, target, PDPageContentStream.AppendMode.APPEND, true, true)) {
@@ -57,7 +61,7 @@ public class StampService {
                 gs.setNonStrokingAlphaConstant(alpha);
                 gs.setStrokingAlphaConstant(alpha);
                 cs.setGraphicsStateParameters(gs);
-                cs.drawImage(image, x, y, size, size);
+                cs.drawImage(image, x, y, width, height);
             }
 
             ByteArrayOutputStream out = new ByteArrayOutputStream();

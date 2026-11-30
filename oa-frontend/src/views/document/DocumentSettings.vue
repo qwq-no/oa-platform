@@ -248,8 +248,32 @@
                       />
                       <span class="hint" style="margin-left: 8px">A4 宽 210mm，换算成 {{ sealPos.diameterPct }}%</span>
                     </el-form-item>
-                    <el-form-item label="位置">
-                      <span class="hint">X {{ sealPos.xPct }}% · Y {{ sealPos.yPct }}%</span>
+                    <el-form-item label="位置 %">
+                      <div class="seal-xy">
+                        <span class="hint">X</span>
+                        <el-input-number
+                          v-model="sealPos.xPct"
+                          :min="0"
+                          :max="maxSealPercent.x"
+                          :step="0.5"
+                          :precision="2"
+                          size="small"
+                          controls-position="right"
+                          @change="clampSealPos"
+                        />
+                        <span class="hint">Y</span>
+                        <el-input-number
+                          v-model="sealPos.yPct"
+                          :min="0"
+                          :max="maxSealPercent.y"
+                          :step="0.5"
+                          :precision="2"
+                          size="small"
+                          controls-position="right"
+                          @change="clampSealPos"
+                        />
+                        <el-button link type="primary" size="small" @click="centerSeal">居中</el-button>
+                      </div>
                     </el-form-item>
                   </el-form>
                   <el-button type="primary" size="small" :loading="savingSeal" @click="saveSeal">保存印章位置</el-button>
@@ -264,7 +288,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import PagePreview from '@/components/PagePreview.vue'
 import { ElMessage } from 'element-plus'
 import {
@@ -328,12 +352,46 @@ function applySealDiameter(mm) {
   clampSealPos()
 }
 
-/** 印章是方的：纵向占页面高度的比例和横向不一样，夹紧时分开算 */
+/** 印章是方的还是条章取决于图片本身：圆/方章比例 1:1，条章会更高或更宽 */
+const sealAspect = ref(1)
+
+watch(selectedSeal, (seal) => {
+  const src = seal && seal.preview
+  if (!src) return
+  const img = new Image()
+  img.onload = () => {
+    if (img.naturalWidth > 0) {
+      sealAspect.value = img.naturalHeight / img.naturalWidth
+      clampSealPos()
+    }
+  }
+  img.src = src
+})
+
+/** 印章能放的最大左上角百分比：横向按宽度占比，纵向按高度占比（要乘宽高比） */
+const maxSealPercent = computed(() => {
+  const d = Number(sealPos.value.diameterPct) || 0
+  const dy = d * (A4_WIDTH_MM / A4_HEIGHT_MM) * (sealAspect.value || 1)
+  return {
+    x: round2(Math.max(0, 100 - d)),
+    y: round2(Math.max(0, 100 - dy)),
+  }
+})
+
 function clampSealPos() {
   const d = Number(sealPos.value.diameterPct) || 0
-  const dy = round2(d * A4_WIDTH_MM / A4_HEIGHT_MM)
-  sealPos.value.xPct = clampRange(Number(sealPos.value.xPct) || 0, 0, Math.max(0, 100 - d))
-  sealPos.value.yPct = clampRange(Number(sealPos.value.yPct) || 0, 0, Math.max(0, 100 - dy))
+  const dy = d * (A4_WIDTH_MM / A4_HEIGHT_MM) * (sealAspect.value || 1)
+  sealPos.value.xPct = round2(clampRange(Number(sealPos.value.xPct) || 0, 0, Math.max(0, 100 - d)))
+  sealPos.value.yPct = round2(clampRange(Number(sealPos.value.yPct) || 0, 0, Math.max(0, 100 - dy)))
+}
+
+/** 一键放到页面正中（偏下一点，符合盖章习惯） */
+function centerSeal() {
+  const d = Number(sealPos.value.diameterPct) || 0
+  const dy = d * (A4_WIDTH_MM / A4_HEIGHT_MM) * (sealAspect.value || 1)
+  sealPos.value.xPct = round2((100 - d) / 2)
+  sealPos.value.yPct = round2(Math.max(0, Math.min(100 - dy, 62 - dy / 2)))
+  clampSealPos()
 }
 
 const selectedSeal = computed(() => seals.value.find((s) => s.id === sealId.value))
@@ -1023,6 +1081,14 @@ async function saveSeal() {
   width: 100%;
   display: block;
   pointer-events: none;
+}
+.seal-xy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.seal-xy :deep(.el-input-number) {
+  width: 96px;
 }
 .seal-on-page {
   position: absolute;

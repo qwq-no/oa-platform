@@ -82,8 +82,9 @@ public class SealService {
         }
         pos.setSealId(sealId);
         pos.setPage(page);
-        pos.setXPct(xPct);
-        pos.setYPct(yPct);
+        // 百分比一律保留两位：界面上 14.583333% 这种小数没有意义
+        pos.setXPct(round2(xPct));
+        pos.setYPct(round2(yPct));
         // 物理尺寸优先：没有 mm 时才用百分比，保证老数据还能盖章
         if (diameterMm != null) {
             pos.setDiameterMm(diameterMm);
@@ -105,5 +106,10 @@ public class SealService {
     public DocSealPos positionOf(Long templateId) {
         return sealPosMapper.selectOne(new LambdaQueryWrapper<DocSealPos>()
                 .eq(DocSealPos::getTemplateId, templateId));
+    }
+
+    /** 百分比统一两位小数 */
+    private BigDecimal round2(BigDecimal value) {
+        return value == null ? null : value.setScale(2, java.math.RoundingMode.HALF_UP);
     }
 }
