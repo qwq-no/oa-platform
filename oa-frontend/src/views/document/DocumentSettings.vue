@@ -44,36 +44,26 @@
             <el-tab-pane label="字段标注" name="fields">
               <el-row :gutter="16">
                 <el-col :span="9">
-                  <div
-                    class="preview-box"
-                    ref="previewBox"
-                    @wheel.prevent="onWheel"
-                    @mousedown="onPanStart"
-                  >
-                    <div v-if="previewUrl" class="preview-transform" :style="previewStyle">
-                      <img :src="previewUrl" alt="页面预览" draggable="false" />
-                      <template v-for="a in anchorsOnPage" :key="a.key">
-                        <div
-                          v-if="a.bindType === 'BOX' || showStructural || a.index === selectedIndex"
-                          class="anchor-box"
-                          :class="{ inactive: !a.fieldKey, active: a.index === selectedIndex, readonly: a.bindType !== 'BOX' }"
-                          :style="anchorStyle(a)"
-                          :title="boxTitle(a)"
-                          @mousedown.stop.prevent="onBoxMouseDown($event, a)"
-                          @click.stop="selectRow(a.index)"
-                        >
-                          <span class="anchor-no">{{ a.no }}</span>
-                          <span class="handle handle-r" @mousedown.stop.prevent="startResize($event, a, 'w')" />
-                          <span class="handle handle-b" @mousedown.stop.prevent="startResize($event, a, 'h')" />
-                          <span class="handle handle-rb" @mousedown.stop.prevent="startResize($event, a, 'both')" />
-                        </div>
-                      </template>
-                    </div>
-                    <div v-else class="ph">无预览</div>
-                  </div>
+                  <PagePreview ref="fieldsPreview" :src="previewUrl">
+                    <template v-for="a in anchorsOnPage" :key="a.key">
+                      <div
+                        v-if="a.bindType === 'BOX' || showStructural || a.index === selectedIndex"
+                        class="anchor-box"
+                        :class="{ inactive: !a.fieldKey, active: a.index === selectedIndex, readonly: a.bindType !== 'BOX' }"
+                        :style="anchorStyle(a)"
+                        :title="boxTitle(a)"
+                        @mousedown.stop.prevent="onBoxMouseDown($event, a)"
+                        @click.stop="selectRow(a.index)"
+                      >
+                        <span class="anchor-no">{{ a.no }}</span>
+                        <span class="handle handle-r" @mousedown.stop.prevent="startResize($event, a, 'w')" />
+                        <span class="handle handle-b" @mousedown.stop.prevent="startResize($event, a, 'h')" />
+                        <span class="handle handle-rb" @mousedown.stop.prevent="startResize($event, a, 'both')" />
+                      </div>
+                    </template>
+                  </PagePreview>
                   <p class="hint">
-                    滚轮缩放，按住拖动平移；红框 = 坐标框（可拖可缩放，按它绘制）；
-                    结构锚点的框只在选中该行时显示（位置由文档结构决定）
+                    滚轮缩放，按住拖动平移（不会把图拖出可视区）；红框 = 坐标框（可拖可缩放，按它绘制）
                   </p>
                   <el-checkbox v-model="showStructural" size="small">显示全部结构锚点框</el-checkbox>
                 </el-col>
@@ -212,8 +202,12 @@
             <el-tab-pane label="印章位置" name="seal">
               <el-row :gutter="16">
                 <el-col :span="10">
-                  <div v-if="previewUrl" ref="canvasRef" class="seal-canvas" @click="placeSeal">
-                    <img :src="previewUrl" class="page-img" draggable="false" alt="页面预览" />
+                  <PagePreview
+                    ref="sealPreview"
+                    :src="previewUrl"
+                    empty-height="380px"
+                    @page-click="placeSeal"
+                  >
                     <img
                       v-if="selectedSeal && selectedSeal.preview"
                       :src="selectedSeal.preview"
@@ -222,9 +216,8 @@
                       :style="sealStyle"
                       @mousedown.stop.prevent="startMove"
                     />
-                  </div>
-                  <div v-else class="ph big">无预览</div>
-                  <p class="hint">点一下定位，按住印章拖动微调。</p>
+                  </PagePreview>
+                  <p class="hint">点一下定位，按住印章拖动微调；滚轮缩放，缩放后拖动不会把图拖丢。</p>
                 </el-col>
 
                 <el-col :span="14">
@@ -254,6 +247,7 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import PagePreview from '@/components/PagePreview.vue'
 import { ElMessage } from 'element-plus'
 import {
   createTemplate,
@@ -283,7 +277,8 @@ const seals = ref([])
 const sealId = ref(null)
 const sealPos = ref({ xPct: 44, yPct: 60, diameterPct: 14 })
 const savingSeal = ref(false)
-const canvasRef = ref(null)
+const fieldsPreview = ref(null)
+const sealPreview = ref(null)
 
 const selectedSeal = computed(() => seals.value.find((s) => s.id === sealId.value))
 const sealStyle = computed(() => ({
@@ -433,19 +428,7 @@ function joinContent(row) {
   return (row.leftText || '') + tokenOf(row) + (row.rightText || '')
 }
 
-// ---------- 预览缩放 / 平移 ----------
-
-const previewBox = ref(null)
-const zoom = ref(1)
-const panX = ref(0)
-const panY = ref(0)
-
-const previewStyle = computed(() => ({
-  transform: 'translate(' + panX.value + 'px,' + panY.value + 'px) scale(' + zoom.value + ')',
-  transformOrigin: 'top left',
-  cursor: 'grab',
-  userSelect: 'none',
-}))
+// ---------- 预览（缩放/平移交给 PagePreview 组件） ----------
 
 /** 当前预览页（第 1 页）上要画的锚点：有纸面坐标的才算 */
 const anchorsOnPage = computed(() =>
@@ -517,16 +500,10 @@ function convertToBox(row) {
   ElMessage.success('已转为坐标框：按预览位置绘制到 PDF')
 }
 
-function dragContext(event) {
-  // 百分比要相对整页，而不是相对框本身（缩放后的 rect 会自动带上 transform）
-  const container = event.currentTarget.closest('.preview-transform') || event.currentTarget.parentElement
-  return { rect: container.getBoundingClientRect() }
-}
-
 function startDrag(event, a) {
   selectRow(a.index)
   const row = rows.value[a.index]
-  const { rect } = dragContext(event)
+  const preview = fieldsPreview.value
   const sx = event.clientX
   const sy = event.clientY
   const ox = Number(row.xPct) || 0
@@ -535,8 +512,9 @@ function startDrag(event, a) {
   const h = Number(row.hPct) || 2
 
   const onMove = (e) => {
-    const dx = ((e.clientX - sx) / rect.width) * 100
-    const dy = ((e.clientY - sy) / rect.height) * 100
+    const d = preview ? preview.deltaPercent(e.clientX - sx, e.clientY - sy) : { dxPct: 0, dyPct: 0 }
+    const dx = d.dxPct
+    const dy = d.dyPct
     row.xPct = clampRange(round2(ox + dx), 0, Math.max(0, 100 - w))
     row.yPct = clampRange(round2(oy + dy), 0, Math.max(0, 100 - h))
   }
@@ -551,7 +529,7 @@ function startDrag(event, a) {
 function startResize(event, a, mode = 'both') {
   selectRow(a.index)
   const row = rows.value[a.index]
-  const { rect } = dragContext(event)
+  const preview = fieldsPreview.value
   const sx = event.clientX
   const sy = event.clientY
   const ow = Number(row.wPct) || 10
@@ -560,8 +538,9 @@ function startResize(event, a, mode = 'both') {
   const y = Number(row.yPct) || 0
 
   const onMove = (e) => {
-    const dw = ((e.clientX - sx) / rect.width) * 100
-    const dh = ((e.clientY - sy) / rect.height) * 100
+    const d = preview ? preview.deltaPercent(e.clientX - sx, e.clientY - sy) : { dxPct: 0, dyPct: 0 }
+    const dw = d.dxPct
+    const dh = d.dyPct
     if (mode === 'w' || mode === 'both') {
       row.wPct = clampRange(round2(ow + dw), 2, Math.max(2, 100 - x))
     }
@@ -614,59 +593,8 @@ function addBoxRow() {
   selectedIndex.value = rows.value.length - 1
 }
 
-/**
- * 平移范围约束：内容比容器大时不允许把图拖出可视区（最多贴边），
- * 比容器小时直接居中。这样"用力一甩"也不会把文件甩丢。
- */
-function clampPan() {
-  const box = previewBox.value
-  if (!box) return
-  const img = box.querySelector('img')
-  if (!img || !img.offsetWidth) return
-  const bw = box.clientWidth
-  const bh = box.clientHeight
-  const cw = img.offsetWidth * zoom.value
-  const ch = img.offsetHeight * zoom.value
-  if (cw <= bw) {
-    panX.value = Math.round((bw - cw) / 2)
-  } else {
-    panX.value = Math.min(0, Math.max(bw - cw, panX.value))
-  }
-  if (ch <= bh) {
-    panY.value = Math.round((bh - ch) / 2)
-  } else {
-    panY.value = Math.min(0, Math.max(bh - ch, panY.value))
-  }
-}
-function onWheel(event) {
-  const step = event.deltaY < 0 ? 1.12 : 1 / 1.12
-  zoom.value = Math.min(5, Math.max(0.4, zoom.value * step))
-  clampPan()
-}
-
-function onPanStart(event) {
-  const sx = event.clientX
-  const sy = event.clientY
-  const ox = panX.value
-  const oy = panY.value
-  const onMove = (e) => {
-    panX.value = ox + (e.clientX - sx)
-    panY.value = oy + (e.clientY - sy)
-    clampPan()
-  }
-  const onUp = () => {
-    window.removeEventListener('mousemove', onMove)
-    window.removeEventListener('mouseup', onUp)
-  }
-  window.addEventListener('mousemove', onMove)
-  window.addEventListener('mouseup', onUp)
-}
-
 function resetView() {
-  zoom.value = 1
-  panX.value = 0
-  panY.value = 0
-  clampPan()
+  fieldsPreview.value?.reset()
 }
 function cellKey(cell) {
   return `t${cell.t}r${cell.r}c${cell.c}`
@@ -765,26 +693,25 @@ async function uploadTemplate(file) {
   }
 }
 
-function placeSeal(event) {
-  if (!canvasRef.value) return
-  const rect = canvasRef.value.getBoundingClientRect()
-  const x = ((event.clientX - rect.left) / rect.width) * 100
-  const y = ((event.clientY - rect.top) / rect.height) * 100
+/** 组件已经把点击位置换算成百分比了，这里只负责居中 */
+function placeSeal(point) {
+  if (!point) return
   const half = sealPos.value.diameterPct / 2
-  sealPos.value.xPct = clamp(x - half)
-  sealPos.value.yPct = clamp(y - half)
+  sealPos.value.xPct = clamp(point.xPct - half)
+  sealPos.value.yPct = clamp(point.yPct - half)
 }
 
 function startMove(event) {
-  if (!canvasRef.value) return
-  const rect = canvasRef.value.getBoundingClientRect()
+  const preview = sealPreview.value
+  if (!preview) return
   const sx = event.clientX
   const sy = event.clientY
   const ox = sealPos.value.xPct
   const oy = sealPos.value.yPct
   const onMove = (e) => {
-    sealPos.value.xPct = clamp(ox + ((e.clientX - sx) / rect.width) * 100)
-    sealPos.value.yPct = clamp(oy + ((e.clientY - sy) / rect.height) * 100)
+    const d = preview.deltaPercent(e.clientX - sx, e.clientY - sy)
+    sealPos.value.xPct = clamp(ox + d.dxPct)
+    sealPos.value.yPct = clamp(oy + d.dyPct)
   }
   const onUp = () => {
     window.removeEventListener('mousemove', onMove)
