@@ -113,9 +113,11 @@ public class DocumentSealController {
                                            @RequestParam(defaultValue = "1") int page,
                                            @RequestParam BigDecimal xPct,
                                            @RequestParam BigDecimal yPct,
-                                           @RequestParam BigDecimal diameterPct,
+                                           @RequestParam(required = false) BigDecimal diameterPct,
+                                           @RequestParam(required = false) BigDecimal diameterMm,
                                            @RequestParam(required = false) BigDecimal opacity) {
-        return Result.success(sealService.savePosition(templateId, sealId, page, xPct, yPct, diameterPct, opacity));
+        return Result.success(sealService.savePosition(templateId, sealId, page, xPct, yPct,
+                diameterPct, diameterMm, opacity));
     }
 
     @GetMapping("/seals/position")
@@ -140,7 +142,8 @@ public class DocumentSealController {
                                              @RequestParam(defaultValue = "1") int page,
                                              @RequestParam BigDecimal xPct,
                                              @RequestParam BigDecimal yPct,
-                                             @RequestParam BigDecimal diameterPct,
+                                             @RequestParam(required = false) BigDecimal diameterPct,
+                                             @RequestParam(required = false) BigDecimal diameterMm,
                                              @RequestParam(required = false) BigDecimal opacity) throws IOException {
         List<String> permissions = UserContext.getPermissions();
         boolean direct = permissions != null && permissions.contains("seal:use");
@@ -156,7 +159,7 @@ public class DocumentSealController {
         accessGuard.check(source);
         byte[] pdf = Files.readAllBytes(fileStorageService.pathOf(source));
         DocSeal seal = sealService.require(sealId);
-        byte[] stamped = stampService.stamp(pdf, sealService.imageOf(seal), page, xPct, yPct, diameterPct, opacity);
+        byte[] stamped = stampService.stamp(pdf, sealService.imageOf(seal), page, xPct, yPct, diameterPct, diameterMm, opacity);
         DocFile saved = fileStorageService.store(stamped, baseName(source) + "-stamped.pdf", "application/pdf", "stamped");
 
         String bizNo = null;

@@ -56,9 +56,9 @@ export function getSealPosition(templateId) {
   return request.get('/document/seals/position', { params: { templateId } })
 }
 
-export function saveSealPosition({ templateId, sealId, page = 1, xPct, yPct, diameterPct, opacity = 0.9 }) {
+export function saveSealPosition({ templateId, sealId, page = 1, xPct, yPct, diameterPct, diameterMm, opacity = 0.9 }) {
   return request.post('/document/seals/position', null, {
-    params: { templateId, sealId, page, xPct, yPct, diameterPct, opacity },
+    params: { templateId, sealId, page, xPct, yPct, diameterPct, diameterMm, opacity },
   })
 }
 

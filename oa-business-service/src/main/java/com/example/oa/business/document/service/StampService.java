@@ -27,11 +27,12 @@ public class StampService {
      * @param page     页码，从 1 开始
      * @param xPct     左上角 X 占页宽百分比
      * @param yPct     左上角 Y 占页高百分比（自页面顶部算）
-     * @param diameterPct 印章边长占页宽百分比
+     * @param diameterPct 印章边长占页宽百分比（diameterMm 为空时才用它）
+     * @param diameterMm 印章边长毫米数；有值时按物理尺寸绘制，换纸张不变形
      * @param opacity  0.0~1.0
      */
     public byte[] stamp(byte[] pdf, byte[] sealPng, int page, BigDecimal xPct, BigDecimal yPct,
-                        BigDecimal diameterPct, BigDecimal opacity) {
+                        BigDecimal diameterPct, BigDecimal diameterMm, BigDecimal opacity) {
         try (PDDocument doc = Loader.loadPDF(pdf)) {
             if (page < 1 || page > doc.getNumberOfPages()) {
                 throw new BusinessException("页码越界: " + page + "，文档共 " + doc.getNumberOfPages() + " 页");
@@ -40,7 +41,9 @@ public class StampService {
             float pageW = target.getMediaBox().getWidth();
             float pageH = target.getMediaBox().getHeight();
 
-            float size = pageW * diameterPct.floatValue() / 100f;
+            float size = mmToPoints(diameterMm) > 0
+                    ? mmToPoints(diameterMm)
+                    : pageW * diameterPct.floatValue() / 100f;
             float x = pageW * xPct.floatValue() / 100f;
             // 顶部百分比 → 底部原点坐标
             float y = pageH - (pageH * yPct.floatValue() / 100f) - size;
@@ -66,5 +69,10 @@ public class StampService {
             log.error("叠章失败", e);
             throw new BusinessException("叠章失败: " + e.getMessage());
         }
+    }
+
+    /** mm → PDF 点（1pt = 1/72 英寸，1 英寸 = 25.4mm） */
+    private float mmToPoints(BigDecimal mm) {
+        return mm == null ? 0f : mm.floatValue() / 25.4f * 72f;
     }
 }

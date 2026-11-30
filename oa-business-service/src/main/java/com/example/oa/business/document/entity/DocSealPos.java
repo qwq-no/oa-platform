@@ -28,8 +28,10 @@ public class DocSealPos {
     private BigDecimal xPct;
     /** 左上角 Y 占页面高度的百分比（自页面顶部算） */
     private BigDecimal yPct;
-    /** 印章直径占页面宽度的百分比 */
+    /** 印章直径占页面宽度的百分比（由直径 mm 换算，用于预览与旧数据兼容） */
     private BigDecimal diameterPct;
+    /** 印章边长(mm)：公章 42、财务章 40…；有值时按实际页面尺寸换算，换纸张不变形 */
+    private BigDecimal diameterMm;
     private BigDecimal opacity;
     private LocalDateTime createdAt;
 }

@@ -811,6 +811,7 @@ async function saveSeal() {
       xPct: sealPos.value.xPct,
       yPct: sealPos.value.yPct,
       diameterPct: sealPos.value.diameterPct,
+      diameterMm: sealSizeMmCustom.value,
       opacity: 0.9,
     })
     ElMessage.success('印章位置已保存')

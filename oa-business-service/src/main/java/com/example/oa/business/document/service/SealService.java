@@ -71,7 +71,8 @@ public class SealService {
     /** 按模板保存盖章坐标（每个模板一条，重复保存即覆盖） */
     @Transactional
     public DocSealPos savePosition(Long templateId, Long sealId, int page,
-                                   BigDecimal xPct, BigDecimal yPct, BigDecimal diameterPct, BigDecimal opacity) {
+                                   BigDecimal xPct, BigDecimal yPct, BigDecimal diameterPct,
+                                   BigDecimal diameterMm, BigDecimal opacity) {
         DocSealPos pos = sealPosMapper.selectOne(new LambdaQueryWrapper<DocSealPos>()
                 .eq(DocSealPos::getTemplateId, templateId));
         if (pos == null) {
@@ -83,7 +84,15 @@ public class SealService {
         pos.setPage(page);
         pos.setXPct(xPct);
         pos.setYPct(yPct);
-        pos.setDiameterPct(diameterPct);
+        // 物理尺寸优先：没有 mm 时才用百分比，保证老数据还能盖章
+        if (diameterMm != null) {
+            pos.setDiameterMm(diameterMm);
+            pos.setDiameterPct(diameterPct != null ? diameterPct
+                    : diameterMm.divide(BigDecimal.valueOf(210), 4, java.math.RoundingMode.HALF_UP)
+                            .multiply(BigDecimal.valueOf(100)));
+        } else {
+            pos.setDiameterPct(diameterPct);
+        }
         pos.setOpacity(opacity == null ? BigDecimal.ONE : opacity);
         if (pos.getId() == null) {
             sealPosMapper.insert(pos);
