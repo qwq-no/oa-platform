@@ -1,7 +1,7 @@
 <template>
   <div class="doc-settings">
     <el-row :gutter="16">
-      <el-col :span="6">
+      <el-col :span="4">
         <el-card shadow="never">
           <template #header>
             <div class="head">
@@ -27,7 +27,7 @@
         </el-card>
       </el-col>
 
-      <el-col :span="18">
+      <el-col :span="20">
         <el-card v-if="!current" shadow="never">
           <el-empty description="选择左侧模板开始标注" />
         </el-card>
@@ -43,7 +43,7 @@
           <el-tabs v-model="tab">
             <el-tab-pane label="字段标注" name="fields">
               <el-row :gutter="16">
-                <el-col :span="9">
+                <el-col :span="12">
                   <PagePreview ref="fieldsPreview" :src="previewUrl">
                     <template v-for="a in anchorsOnPage" :key="a.key">
                       <div
@@ -68,14 +68,14 @@
                   <el-checkbox v-model="showStructural" size="small">显示全部结构锚点框</el-checkbox>
                 </el-col>
 
-                <el-col :span="15">
+                <el-col :span="12">
                   <div class="toolbar">
 <el-button size="small" type="primary" @click="addRow">新增字段</el-button>
                     <el-button size="small" @click="addBoxRow">新增定位框</el-button>
                     <el-button size="small" :loading="detecting" @click="runDetect">自动识别</el-button>
                     <el-button size="small" type="success" :loading="saving" @click="save">保存</el-button>
                     <el-button size="small" @click="resetView">重置视图</el-button>
-                    <span class="hint">坐标框可拖动/缩放；单元格与段落锚点由文档结构决定，框仅示意</span>
+                    <span class="hint">坐标框可拖动/缩放</span>
                   </div>
 
                   <el-table
@@ -1027,6 +1027,7 @@ async function saveSeal() {
 .toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 8px;
 }
