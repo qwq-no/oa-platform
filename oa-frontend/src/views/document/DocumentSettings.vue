@@ -614,9 +614,34 @@ function addBoxRow() {
   selectedIndex.value = rows.value.length - 1
 }
 
+/**
+ * 平移范围约束：内容比容器大时不允许把图拖出可视区（最多贴边），
+ * 比容器小时直接居中。这样"用力一甩"也不会把文件甩丢。
+ */
+function clampPan() {
+  const box = previewBox.value
+  if (!box) return
+  const img = box.querySelector('img')
+  if (!img || !img.offsetWidth) return
+  const bw = box.clientWidth
+  const bh = box.clientHeight
+  const cw = img.offsetWidth * zoom.value
+  const ch = img.offsetHeight * zoom.value
+  if (cw <= bw) {
+    panX.value = Math.round((bw - cw) / 2)
+  } else {
+    panX.value = Math.min(0, Math.max(bw - cw, panX.value))
+  }
+  if (ch <= bh) {
+    panY.value = Math.round((bh - ch) / 2)
+  } else {
+    panY.value = Math.min(0, Math.max(bh - ch, panY.value))
+  }
+}
 function onWheel(event) {
   const step = event.deltaY < 0 ? 1.12 : 1 / 1.12
   zoom.value = Math.min(5, Math.max(0.4, zoom.value * step))
+  clampPan()
 }
 
 function onPanStart(event) {
@@ -627,6 +652,7 @@ function onPanStart(event) {
   const onMove = (e) => {
     panX.value = ox + (e.clientX - sx)
     panY.value = oy + (e.clientY - sy)
+    clampPan()
   }
   const onUp = () => {
     window.removeEventListener('mousemove', onMove)
@@ -640,6 +666,7 @@ function resetView() {
   zoom.value = 1
   panX.value = 0
   panY.value = 0
+  clampPan()
 }
 function cellKey(cell) {
   return `t${cell.t}r${cell.r}c${cell.c}`
