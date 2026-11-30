@@ -43,6 +43,9 @@ public class DocLayoutField {
     private Integer charStart;
     private Integer charLen;
 
+    /** BOX：值区域最多容纳几行；1 就是一条红线 */
+    private Integer lineRows;
+
     /** BOX：百分比坐标 */
     private Integer page;
     // Lombok 的 getXPct 会让 Jackson 推断出 xpct，与 xPct 形成重复键；

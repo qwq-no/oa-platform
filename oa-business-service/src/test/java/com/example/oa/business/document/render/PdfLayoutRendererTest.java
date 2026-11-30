@@ -76,6 +76,35 @@ class PdfLayoutRendererTest {
     }
 
     @Test
+    void 长值在给定行数内自动换行() throws Exception {
+        String longText = "上海市浦东新区外高桥保税区台南西路66号宽银国际大厦9楼913室";
+        byte[] pdf = renderer.render(blankA4(), List.of(
+                PdfLayoutRenderer.FieldBox.builder()
+                        .page(1).xPct(10).yPct(20).wPct(30).hPct(12)
+                        .text(longText).fontSize(10).align("LEFT").rows(3).build()
+        ));
+
+        String text = textOf(pdf);
+        // 三行内放得下：内容完整，不该有省略号
+        assertThat(text).contains("上海市浦东新区");
+        assertThat(text).contains("913");
+        assertThat(text).doesNotContain("…");
+    }
+
+    @Test
+    void 行数放不下时截断并加省略号() throws Exception {
+        String longText = "上海市浦东新区外高桥保税区台南西路66号宽银国际大厦9楼913室"
+                + "上海市浦东新区外高桥保税区台南西路66号宽银国际大厦9楼913室";
+        byte[] pdf = renderer.render(blankA4(), List.of(
+                PdfLayoutRenderer.FieldBox.builder()
+                        .page(1).xPct(10).yPct(20).wPct(12).hPct(4)
+                        .text(longText).fontSize(10).align("LEFT").rows(1).build()
+        ));
+
+        assertThat(textOf(pdf)).contains("…");
+    }
+
+    @Test
     void 文字超宽时缩字号而不是溢出() throws Exception {
         String longText = "上海远洋物流有限公司上海远洋物流有限公司";
         byte[] pdf = renderer.render(blankA4(), List.of(

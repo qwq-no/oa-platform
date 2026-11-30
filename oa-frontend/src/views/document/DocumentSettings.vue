@@ -63,7 +63,9 @@
                           @click.stop="selectRow(a.index)"
                         >
                           <span class="anchor-no">{{ a.no }}</span>
-                          <span class="anchor-resize" @mousedown.stop.prevent="startResize($event, a)" />
+                          <span class="handle handle-r" @mousedown.stop.prevent="startResize($event, a, 'w')" />
+                          <span class="handle handle-b" @mousedown.stop.prevent="startResize($event, a, 'h')" />
+                          <span class="handle handle-rb" @mousedown.stop.prevent="startResize($event, a, 'both')" />
                         </div>
                       </template>
                     </div>
@@ -103,9 +105,9 @@
                     <el-table-column label="绑定" width="86">
                       <template #default="{ row }">
                         <el-select v-model="row.bindType" size="small">
-                          <el-option label="单元格" value="CELL" />
-                          <el-option label="段落" value="TEXT" />
                           <el-option label="坐标框" value="BOX" />
+                          <el-option label="段落" value="TEXT" />
+                          <el-option label="单元格" value="CELL" />
                         </el-select>
                       </template>
                     </el-table-column>
@@ -160,6 +162,19 @@
                         </div>
                       </template>
                     </el-table-column>
+                    <el-table-column label="行数" width="76">
+                      <template #default="{ row }">
+                        <el-input-number
+                          v-model="row.lineRows"
+                          :min="1"
+                          :max="8"
+                          size="small"
+                          controls-position="right"
+                          @change="syncRows(row)"
+                        />
+                      </template>
+                    </el-table-column>
+
                     <el-table-column label="字号" width="80">
                       <template #default="{ row }">
                         <el-input-number v-model="row.fontSize" :min="6" :max="36" size="small" controls-position="right" />
@@ -533,7 +548,7 @@ function startDrag(event, a) {
   window.addEventListener('mouseup', onUp)
 }
 
-function startResize(event, a) {
+function startResize(event, a, mode = 'both') {
   selectRow(a.index)
   const row = rows.value[a.index]
   const { rect } = dragContext(event)
@@ -547,8 +562,12 @@ function startResize(event, a) {
   const onMove = (e) => {
     const dw = ((e.clientX - sx) / rect.width) * 100
     const dh = ((e.clientY - sy) / rect.height) * 100
-    row.wPct = clampRange(round2(ow + dw), 2, Math.max(2, 100 - x))
-    row.hPct = clampRange(round2(oh + dh), 1, Math.max(1, 100 - y))
+    if (mode === 'w' || mode === 'both') {
+      row.wPct = clampRange(round2(ow + dw), 2, Math.max(2, 100 - x))
+    }
+    if (mode === 'h' || mode === 'both') {
+      row.hPct = clampRange(round2(oh + dh), 1, Math.max(1, 100 - y))
+    }
   }
   const onUp = () => {
     window.removeEventListener('mousemove', onMove)
@@ -582,6 +601,7 @@ function addBoxRow() {
     yPct: 50,
     wPct: 22,
     hPct: 3,
+    lineRows: 1,
     fontSize: 12,
     align: 'LEFT',
     color: '#000000',
@@ -656,6 +676,7 @@ function addRow() {
     yPct: 60,
     wPct: 20,
     hPct: 4,
+    lineRows: 1,
     fontSize: 12,
     align: 'LEFT',
     color: '#000000',
@@ -690,6 +711,7 @@ async function save() {
       c: r.bindType === 'BOX' || r.bindType === 'TEXT' && r.t < 0 ? null : r.c,
       charStart: r.bindType === 'TEXT' ? r.charStart : null,
       charLen: r.bindType === 'TEXT' ? r.charLen : null,
+      lineRows: r.lineRows || 1,
     }))
     await saveLayoutFields(current.value.id, payload)
     ElMessage.success('绑定已保存')
@@ -745,7 +767,15 @@ function startMove(event) {
   window.addEventListener('mouseup', onUp)
 }
 
-function clamp(v) {
+/** 行数变化时把框高按"行数 × 字号"重算，框和渲染的行高才对得上 */
+function syncRows(row) {
+  const lines = Math.max(1, Number(row.lineRows) || 1)
+  const fs = Number(row.fontSize) || 12
+  // A4 高度 842pt，行高按 1.35 倍字号估
+  row.hPct = round2((lines * fs * 1.35) / 842 * 100)
+}
+
+function clamp(v, ...rest) {
   return Math.max(0, Math.min(100, Math.round(v)))
 }
 
@@ -832,6 +862,10 @@ async function saveSeal() {
   box-sizing: border-box;
   cursor: move;
 }
+/* 悬停时抬到最上层：否则相邻框会盖住手柄，看起来"只能移动不能改大小" */
+.anchor-box:hover {
+  z-index: 7;
+}
 .anchor-box.readonly {
   cursor: move;
   border-style: dashed;
@@ -849,17 +883,36 @@ async function saveSeal() {
 .anchor-box.inactive.active {
   border-color: #409eff;
 }
-.anchor-resize {
+/* 三个手柄：右边=调长度，下边=调高度，右下角=同时调 */
+.handle {
   position: absolute;
+  background: #409eff;
+  border: 1px solid #fff;
+  border-radius: 2px;
+  z-index: 9;
+}
+.handle-r {
+  right: -5px;
+  top: 50%;
+  width: 10px;
+  height: 14px;
+  margin-top: -7px;
+  cursor: ew-resize;
+}
+.handle-b {
+  left: 50%;
+  bottom: -5px;
+  width: 14px;
+  height: 10px;
+  margin-left: -7px;
+  cursor: ns-resize;
+}
+.handle-rb {
   right: -6px;
   bottom: -6px;
   width: 12px;
   height: 12px;
-  background: #409eff;
-  border: 1px solid #fff;
-  border-radius: 2px;
   cursor: nwse-resize;
-  z-index: 6;
 }
 .anchor-no {
   position: absolute;

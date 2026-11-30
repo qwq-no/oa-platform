@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 
 import java.awt.Color;
 import java.io.ByteArrayOutputStream;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -44,6 +45,8 @@ public class PdfLayoutRenderer {
         private float fontSize;
         private String align;
         private String color;
+        /** 可容纳行数，默认 1 */
+        private int rows = 1;
     }
 
     public byte[] render(byte[] pdf, List<FieldBox> boxes) {
@@ -86,31 +89,100 @@ public class PdfLayoutRenderer {
         // PDF 原点在左下角
         float y = ph - top - h;
 
+        int maxLines = Math.max(1, box.getRows());
         float size = box.getFontSize() <= 0 ? 10f : box.getFontSize();
-        String text = box.getText();
-        while (size > MIN_FONT_SIZE && widthOf(font, text, size) > w) {
+
+        // 先按原字号折行；放不下就缩字号，缩到下限还放不下就截断加省略号
+        List<String> lines = wrap(font, box.getText(), size, w, maxLines);
+        while (lines.size() > maxLines && size > MIN_FONT_SIZE) {
             size -= 0.5f;
+            lines = wrap(font, box.getText(), size, w, maxLines);
+        }
+        if (lines.size() > maxLines) {
+            lines = truncate(font, box.getText(), size, w, maxLines);
+            log.warn("值超出 {} 行，已截断: {}", maxLines, box.getText());
         }
 
-        float textWidth = widthOf(font, text, size);
-        float startX = switch (box.getAlign() == null ? "LEFT" : box.getAlign().toUpperCase()) {
-            case "CENTER" -> x + Math.max(0, (w - textWidth) / 2);
-            case "RIGHT" -> x + Math.max(0, w - textWidth);
-            default -> x;
-        };
-        // 垂直居中：基线大约在框中心下方 0.35 个字号
-        float baseline = y + (h - size) / 2 + size * 0.15f;
+        float lineHeight = size * 1.25f;
+        // 垂直居中
+        float blockHeight = lineHeight * lines.size();
+        float firstBaseline = y + (h - blockHeight) / 2 + size;
 
         Color color = parseColor(box.getColor());
         try (PDPageContentStream cs = new PDPageContentStream(
                 doc, page, PDPageContentStream.AppendMode.APPEND, true, true)) {
-            cs.beginText();
             cs.setFont(font, size);
             cs.setNonStrokingColor(color);
-            cs.newLineAtOffset(startX, baseline);
-            cs.showText(text);
-            cs.endText();
+            for (int i = 0; i < lines.size(); i++) {
+                String line = lines.get(i);
+                float textWidth = widthOf(font, line, size);
+                float startX = switch (box.getAlign() == null ? "LEFT" : box.getAlign().toUpperCase()) {
+                    case "CENTER" -> x + Math.max(0, (w - textWidth) / 2);
+                    case "RIGHT" -> x + Math.max(0, w - textWidth);
+                    default -> x;
+                };
+                float baseline = firstBaseline - i * lineHeight;
+                cs.beginText();
+                cs.newLineAtOffset(startX, baseline);
+                cs.showText(line);
+                cs.endText();
+            }
         }
+    }
+
+    /** 按宽度贪心折行：中文按字断，西文尽量在空格处断 */
+    private List<String> wrap(PDFont font, String text, float size, float maxWidth, int limit) {
+        List<String> lines = new ArrayList<>();
+        for (String paragraph : text.split("\n", -1)) {
+            StringBuilder current = new StringBuilder();
+            for (int i = 0; i < paragraph.length(); i++) {
+                char c = paragraph.charAt(i);
+                current.append(c);
+                if (widthOf(font, current.toString(), size) > maxWidth && current.length() > 1) {
+                    // 回退一个字符，把断点让给下一行
+                    int cut = current.length() - 1;
+                    if (isLatin(c) && cut > 0) {
+                        int space = current.lastIndexOf(" ", cut);
+                        if (space > 0) {
+                            cut = space + 1;
+                        }
+                    }
+                    lines.add(current.substring(0, cut).stripTrailing());
+                    String rest = current.substring(cut);
+                    current = new StringBuilder(rest);
+                    if (lines.size() > limit) {
+                        return lines;
+                    }
+                }
+            }
+            lines.add(current.toString());
+            if (lines.size() > limit) {
+                return lines;
+            }
+        }
+        return lines;
+    }
+
+    /** 超出上限：保留能放下的前 N 行，最后一行末尾加省略号 */
+    private List<String> truncate(PDFont font, String text, float size, float maxWidth, int maxLines) {
+        List<String> lines = new ArrayList<>(wrap(font, text, size, maxWidth, maxLines));
+        if (lines.size() > maxLines) {
+            lines = new ArrayList<>(lines.subList(0, maxLines));
+        }
+        if (lines.isEmpty()) {
+            lines.add("…");
+            return lines;
+        }
+        String last = lines.get(lines.size() - 1);
+        while (!last.isEmpty() && widthOf(font, last + "…", size) > maxWidth) {
+            last = last.substring(0, last.length() - 1);
+        }
+        lines.set(lines.size() - 1, last + "…");
+        return lines;
+    }
+
+    private boolean isLatin(char c) {
+        return c < 128 && Character.isLetterOrDigit(c);
     }
 
     private float widthOf(PDFont font, String text, float size) {

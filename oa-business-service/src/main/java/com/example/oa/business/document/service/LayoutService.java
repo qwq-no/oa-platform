@@ -250,6 +250,7 @@ public class LayoutService {
                     .fontSize(f.getFontSize() == null ? 10f : f.getFontSize().floatValue())
                     .align(f.getAlign())
                     .color(f.getColor())
+                    .rows(f.getLineRows() == null ? 1 : f.getLineRows())
                     .build());
         }
         if (!boxes.isEmpty()) {

@@ -92,6 +92,16 @@ public class TemplateDetectService {
         } catch (Exception e) {
             log.warn("坐标反查异常，锚点将没有纸面位置: {}", e.getMessage());
         }
+
+        // 统一成坐标锚点（红线）：位置由预览里的百分比决定，生成时按坐标绘制。
+        // 单元格/段落那套结构坐标不再作为锚点产出，避免两套位置并存、看起来"都对不准"。
+        for (DocLayoutField f : result) {
+            f.setBindType(DocLayoutField.BIND_BOX);
+            f.setLineRows(1);
+            if (f.getPage() == null) {
+                f.setPage(1);
+            }
+        }
         log.info("模板 {} 自动识别出 {} 个字段（{} 个段落锚点）", templateId, result.size(),
                 result.stream().filter(f -> DocLayoutField.BIND_TEXT.equals(f.getBindType())).count());
         return result;
