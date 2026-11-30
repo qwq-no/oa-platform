@@ -119,10 +119,13 @@ export function saveBlob(blob, fileName) {
 
 // ---------- 印章与签章 ----------
 
-export function createSeal(file, name) {
+export function createSeal(file, name, { shape, widthMm, heightMm } = {}) {
   const form = new FormData()
   form.append('file', file)
   form.append('name', name)
+  if (shape) form.append('shape', shape)
+  if (widthMm) form.append('widthMm', widthMm)
+  if (heightMm) form.append('heightMm', heightMm)
   return request.post('/document/seals', form, {
     headers: { 'Content-Type': 'multipart/form-data' },
   })

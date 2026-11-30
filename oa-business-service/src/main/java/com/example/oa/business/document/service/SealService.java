@@ -29,7 +29,8 @@ public class SealService {
     private final FileStorageService fileStorageService;
 
     @Transactional
-    public DocSeal create(MultipartFile image, String name, String ownerId, Long deptId) throws IOException {
+    public DocSeal create(MultipartFile image, String name, String ownerId, Long deptId,
+                          String shape, BigDecimal widthMm, BigDecimal heightMm) throws IOException {
         String fileName = image.getOriginalFilename() == null ? "" : image.getOriginalFilename().toLowerCase();
         if (!fileName.endsWith(".png")) {
             throw new BusinessException("印章图需为透明底 PNG");
@@ -40,6 +41,9 @@ public class SealService {
         seal.setImagePath(stored.getFilePath());
         seal.setOwnerId(ownerId);
         seal.setDeptId(deptId);
+        seal.setShape(shape == null || shape.isBlank() ? "CIRCLE" : shape.toUpperCase());
+        seal.setWidthMm(widthMm == null ? BigDecimal.valueOf(42) : widthMm);
+        seal.setHeightMm(heightMm == null ? seal.getWidthMm() : heightMm);
         seal.setActive(1);
         seal.setCreatedAt(LocalDateTime.now());
         sealMapper.insert(seal);

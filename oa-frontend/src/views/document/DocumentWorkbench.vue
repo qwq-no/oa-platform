@@ -252,11 +252,21 @@
         <span v-if="signedId"> → 已签名 #{{ signedId }}</span>
       </div>
     </el-card>
+
+    <el-dialog v-model="cropDialog" title="裁剪印章并设定规格" width="920px" destroy-on-close>
+      <SealCropper
+        v-if="cropSrc"
+        :src="cropSrc"
+        @confirm="onSealCropConfirm"
+        @cancel="cropDialog = false"
+      />
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import SealCropper from '@/components/SealCropper.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useUserStore } from '@/stores/user'
 import {
@@ -300,6 +310,8 @@ const seals = ref([])
 const sealId = ref(null)
 const newSealName = ref('')
 const sealUploading = ref(false)
+const cropDialog = ref(false)
+const cropSrc = ref('')
 const pdfFile = ref(null)
 const stampedFile = ref(null)
 const signedId = ref(null)
@@ -485,16 +497,26 @@ function onSealChange() {
   verifyResult.value = null
 }
 
-async function onSealFileChange(file) {
+/** 选好图先裁剪定规格，再上传——裁剪框决定"长什么样"，形状/尺寸决定"多大" */
+function onSealFileChange(file) {
   if (!newSealName.value) {
     ElMessage.warning('先填印章名称')
     return
   }
+  if (cropSrc.value) URL.revokeObjectURL(cropSrc.value)
+  cropSrc.value = URL.createObjectURL(file.raw)
+  cropDialog.value = true
+}
+
+async function onSealCropConfirm(payload) {
   sealUploading.value = true
   try {
-    const res = await createSeal(file.raw, newSealName.value)
-    ElMessage.success('印章已上传')
+    const res = await createSeal(payload.blob, newSealName.value, payload)
+    ElMessage.success('印章已保存')
     newSealName.value = ''
+    cropDialog.value = false
+    if (cropSrc.value) URL.revokeObjectURL(cropSrc.value)
+    cropSrc.value = ''
     await loadSeals()
     sealId.value = res.data.id
   } catch (e) {

@@ -86,9 +86,12 @@ public class DocumentSealController {
     @RequirePermission("seal:manage")
     @PostMapping("/seals")
     public Result<Map<String, Object>> createSeal(@RequestParam("file") MultipartFile image,
-                                                  @RequestParam String name,
-                                                  @RequestParam(required = false) Long deptId) throws IOException {
-        DocSeal seal = sealService.create(image, name, UserContext.getUserId(), deptId);
+        @RequestParam String name,
+        @RequestParam(required = false) Long deptId,
+        @RequestParam(required = false) String shape,
+        @RequestParam(required = false) BigDecimal widthMm,
+        @RequestParam(required = false) BigDecimal heightMm) throws IOException {
+        DocSeal seal = sealService.create(image, name, UserContext.getUserId(), deptId, shape, widthMm, heightMm);
         return Result.success(sealView(seal));
     }
 
@@ -159,7 +162,8 @@ public class DocumentSealController {
         accessGuard.check(source);
         byte[] pdf = Files.readAllBytes(fileStorageService.pathOf(source));
         DocSeal seal = sealService.require(sealId);
-        byte[] stamped = stampService.stamp(pdf, sealService.imageOf(seal), page, xPct, yPct, diameterPct, diameterMm, opacity);
+        byte[] stamped = stampService.stamp(pdf, sealService.imageOf(seal), page, xPct, yPct,
+                seal.getWidthMm(), seal.getHeightMm(), diameterPct, opacity);
         DocFile saved = fileStorageService.store(stamped, baseName(source) + "-stamped.pdf", "application/pdf", "stamped");
 
         String bizNo = null;

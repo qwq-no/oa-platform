@@ -16,6 +16,11 @@ public class DocSeal {
     private Long id;
 
     private String name;
+    /** 印章形状：CIRCLE / SQUARE / RECT */
+    private String shape;
+    /** 物理宽高(mm)：圆形与方形相等，长方形按实际宽高 */
+    private java.math.BigDecimal widthMm;
+    private java.math.BigDecimal heightMm;
     private Long deptId;
     /** 相对存储根目录的路径 */
     private String imagePath;

@@ -27,12 +27,13 @@ public class StampService {
      * @param page     页码，从 1 开始
      * @param xPct     左上角 X 占页宽百分比
      * @param yPct     左上角 Y 占页高百分比（自页面顶部算）
-     * @param diameterPct 印章边长占页宽百分比（diameterMm 为空时才用它）
-     * @param diameterMm 印章边长毫米数；有值时按物理尺寸绘制，换纸张不变形
+     * @param widthMm  印章物理宽度(mm)，来自印章自身的规格
+     * @param heightMm 印章物理高度(mm)；为空时按宽高比/正方形
+     * @param diameterPct 老参数：没有 mm 时才用它
      * @param opacity  0.0~1.0
      */
     public byte[] stamp(byte[] pdf, byte[] sealPng, int page, BigDecimal xPct, BigDecimal yPct,
-                        BigDecimal diameterPct, BigDecimal diameterMm, BigDecimal opacity) {
+                        BigDecimal widthMm, BigDecimal heightMm, BigDecimal diameterPct, BigDecimal opacity) {
         try (PDDocument doc = Loader.loadPDF(pdf)) {
             if (page < 1 || page > doc.getNumberOfPages()) {
                 throw new BusinessException("页码越界: " + page + "，文档共 " + doc.getNumberOfPages() + " 页");
@@ -41,14 +42,21 @@ public class StampService {
             float pageW = target.getMediaBox().getWidth();
             float pageH = target.getMediaBox().getHeight();
 
-            float width = mmToPoints(diameterMm) > 0
-                    ? mmToPoints(diameterMm)
-                    : pageW * diameterPct.floatValue() / 100f;
-
             PDImageXObject image = PDImageXObject.createFromByteArray(doc, sealPng, "seal");
-            // 按图片原始宽高比绘制：圆形/方形公章就是方的，条章不会被压成方
-            float aspect = image.getWidth() <= 0 ? 1f : (float) image.getHeight() / image.getWidth();
-            float height = width * aspect;
+            float width;
+            float height;
+            if (widthMm != null && widthMm.floatValue() > 0) {
+                // 尺寸由印章规格决定，与图片像素、页面大小都无关
+                width = mmToPoints(widthMm);
+                height = heightMm != null && heightMm.floatValue() > 0
+                        ? mmToPoints(heightMm)
+                        : width;
+            } else {
+                // 没有规格的旧印章：按页宽百分比，保持图片原始比例
+                width = pageW * diameterPct.floatValue() / 100f;
+                float aspect = image.getWidth() <= 0 ? 1f : (float) image.getHeight() / image.getWidth();
+                height = width * aspect;
+            }
 
             float x = pageW * xPct.floatValue() / 100f;
             // 顶部百分比 → 底部原点坐标
