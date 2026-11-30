@@ -93,7 +93,8 @@ public class AnchorGeoLocator {
     }
 
     private record Hit(int pageNumber, float pageWidth, float pageHeight,
-                       float labelStartX, float labelEndX, float labelTop, float lineHeight) {
+                       float labelStartX, float labelEndX, float labelTop, float lineHeight,
+                       float nextTextX) {
     }
 
     private List<PageText> extractPages(PDDocument doc) throws Exception {
@@ -199,18 +200,39 @@ public class AnchorGeoLocator {
         float height = Math.max(first.getHeightDir(), last.getHeightDir());
         // getYDirAdj 是"从页顶往下"的基线位置，减一个行高得到文字顶部
         float top = Math.max(0, first.getYDirAdj() - height);
+
+        // 同一行右侧最近的文字：值区域到它之前就停，这样框不会伸进别的格子。
+        // 离得很近（<20pt）的多半还是标签自己的尾巴（冒号、半个字），不当成邻居。
+        float baseline = first.getYDirAdj();
+        float nearestRight = Float.MAX_VALUE;
+        for (int i = end; i < positions.size(); i++) {
+            TextPosition tp = positions.get(i);
+            if (Math.abs(tp.getYDirAdj() - baseline) > height * 0.6f) {
+                continue;
+            }
+            float x = tp.getXDirAdj();
+            if (x > labelEndX + 20f) {
+                nearestRight = x;
+                break;
+            }
+        }
         return new Hit(page.pageNumber(), page.width(), page.height(),
-                labelStartX, labelEndX, top, height);
+                labelStartX, labelEndX, top, height, nearestRight);
     }
 
     /** 标签右侧到右边界作为值区域；转成百分比 */
     private void applyRect(DocLayoutField field, Hit hit) {
         float x = hit.labelEndX() + GAP;
-        float width = Math.min(hit.pageWidth() - RIGHT_MARGIN - x, hit.pageWidth() * MAX_WIDTH_RATIO);
+        // 优先量到同行下一个字之前，量不到才退回到右边界
+        float limit = hit.nextTextX() != Float.MAX_VALUE
+                ? Math.min(hit.nextTextX() - GAP, hit.pageWidth() - RIGHT_MARGIN)
+                : hit.pageWidth() - RIGHT_MARGIN;
+        float width = Math.min(limit - x, hit.pageWidth() * MAX_WIDTH_RATIO);
         if (width < MIN_WIDTH) {
             width = MIN_WIDTH;
         }
-        float height = Math.max(hit.lineHeight() * 1.4f, 12f);
+        // 高度贴住文字本身：之前给到 1.4 倍，行距紧的时候相邻框会叠在一起
+        float height = Math.max(hit.lineHeight() * 1.15f, 9f);
 
         field.setPage(hit.pageNumber());
         field.setPosX(pct(x, hit.pageWidth()));

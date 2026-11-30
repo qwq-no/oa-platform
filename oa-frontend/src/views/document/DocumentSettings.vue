@@ -52,23 +52,28 @@
                   >
                     <div v-if="previewUrl" class="preview-transform" :style="previewStyle">
                       <img :src="previewUrl" alt="页面预览" draggable="false" />
-                      <div
-                        v-for="a in anchorsOnPage"
-                        :key="a.key"
-                        class="anchor-box"
-                        :class="{ inactive: !a.fieldKey, active: a.index === selectedIndex, readonly: a.bindType !== 'BOX' }"
-                        :style="anchorStyle(a)"
-                        :title="boxTitle(a)"
-                        @mousedown.stop.prevent="onBoxMouseDown($event, a)"
-                        @click.stop="selectRow(a.index)"
-                      >
-                        <span class="anchor-no">{{ a.no }}</span>
-                        <span class="anchor-resize" @mousedown.stop.prevent="startResize($event, a)" />
-                      </div>
+                      <template v-for="a in anchorsOnPage" :key="a.key">
+                        <div
+                          v-if="a.bindType === 'BOX' || showStructural || a.index === selectedIndex"
+                          class="anchor-box"
+                          :class="{ inactive: !a.fieldKey, active: a.index === selectedIndex, readonly: a.bindType !== 'BOX' }"
+                          :style="anchorStyle(a)"
+                          :title="boxTitle(a)"
+                          @mousedown.stop.prevent="onBoxMouseDown($event, a)"
+                          @click.stop="selectRow(a.index)"
+                        >
+                          <span class="anchor-no">{{ a.no }}</span>
+                          <span class="anchor-resize" @mousedown.stop.prevent="startResize($event, a)" />
+                        </div>
+                      </template>
                     </div>
                     <div v-else class="ph">无预览</div>
                   </div>
-                  <p class="hint">滚轮缩放，按住拖动平移；红框 = 识别到的落点，灰框 = 还没指定字段</p>
+                  <p class="hint">
+                    滚轮缩放，按住拖动平移；红框 = 坐标框（可拖可缩放，按它绘制）；
+                    结构锚点的框只在选中该行时显示（位置由文档结构决定）
+                  </p>
+                  <el-checkbox v-model="showStructural" size="small">显示全部结构锚点框</el-checkbox>
                 </el-col>
 
                 <el-col :span="15">
@@ -436,6 +441,8 @@ const anchorsOnPage = computed(() =>
 )
 
 const selectedIndex = ref(-1)
+/** 结构锚点（单元格/段落）默认不画框：它们的位置由文档结构决定，画出来只会跟坐标框混淆 */
+const showStructural = ref(false)
 
 function anchorStyle(a) {
   return {
@@ -833,6 +840,7 @@ async function saveSeal() {
   border-color: #409eff;
   background: rgba(64, 158, 255, 0.18);
   box-shadow: 0 0 0 1px #409eff;
+  z-index: 5;
 }
 .anchor-box.inactive {
   border-color: #909399;
@@ -843,14 +851,15 @@ async function saveSeal() {
 }
 .anchor-resize {
   position: absolute;
-  right: -5px;
-  bottom: -5px;
-  width: 9px;
-  height: 9px;
+  right: -6px;
+  bottom: -6px;
+  width: 12px;
+  height: 12px;
   background: #409eff;
   border: 1px solid #fff;
   border-radius: 2px;
   cursor: nwse-resize;
+  z-index: 6;
 }
 .anchor-no {
   position: absolute;
