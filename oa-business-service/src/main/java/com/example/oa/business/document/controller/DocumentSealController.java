@@ -14,6 +14,8 @@ import com.example.oa.business.document.service.SealService;
 import com.example.oa.business.document.service.SignService;
 import com.example.oa.business.document.service.StampService;
 import com.example.oa.business.document.vo.FileVO;
+import com.example.oa.business.feign.EmployeeFeignClient;
+import com.example.oa.business.pojo.dto.EmployeeInternalDTO;
 import com.example.oa.common.annotation.OperationLog;
 import com.example.oa.common.annotation.RequirePermission;
 import com.example.oa.common.exception.BusinessException;
@@ -47,6 +49,29 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class DocumentSealController {
 
+    /**
+     * 当前登录人的人名：先按 employeeId 查内部接口，查不到再退回 userId。
+     * <p>
+     * 签名证书里的 CN 是对外可见的，写 u1 这种账号没有意义；但系统服务不可用时
+     * 也不能因此签不了名，所以这里只降级、不抛错。
+     */
+    private String currentEmployeeName() {
+        String employeeId = UserContext.getEmployeeId();
+        if (employeeId != null && !employeeId.isBlank()) {
+            try {
+                Result<EmployeeInternalDTO> resp = employeeFeignClient.getById(employeeId);
+                if (resp != null && resp.getData() != null
+                        && resp.getData().getRealName() != null
+                        && !resp.getData().getRealName().isBlank()) {
+                    return resp.getData().getRealName();
+                }
+            } catch (Exception e) {
+                log.warn("查员工姓名失败，签名者退回 userId: {}", e.getMessage());
+            }
+        }
+        return UserContext.getUserId();
+    }
+
     private final SealService sealService;
     private final StampService stampService;
     private final SignService signService;
@@ -54,6 +79,7 @@ public class DocumentSealController {
     private final DocumentAccessGuard accessGuard;
     private final SealApplyService sealApplyService;
     private final DocSignedMapper docSignedMapper;
+    private final EmployeeFeignClient employeeFeignClient;
 
     // ---------- 印章 ----------
 
@@ -158,7 +184,9 @@ public class DocumentSealController {
             throw new BusinessException("只能对 PDF 签名，请先转 PDF 或盖章");
         }
         byte[] pdf = Files.readAllBytes(fileStorageService.pathOf(source));
-        SignService.SignResult signed = signService.sign(pdf, UserContext.getUserId(), reason);
+        // 证书里写的是人名，不是登录账号：u1 这种对使用者和验签方都没有意义
+        String signerName = currentEmployeeName();
+        SignService.SignResult signed = signService.sign(pdf, signerName, reason);
 
         DocFile saved = fileStorageService.store(signed.pdf(), baseName(source) + "-signed.pdf",
                 "application/pdf", "signed");
@@ -177,6 +205,7 @@ public class DocumentSealController {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("file", fileView(saved));
         body.put("signedId", record.getId());
+        body.put("signerName", signerName);
         body.put("signer", signed.signer());
         body.put("signedAt", signed.signedAt());
         body.put("certFingerprint", signed.certFingerprint());

@@ -174,10 +174,12 @@ try {
     $sign = Api 'Post' ("/document/sign?fileId=" + $stampedId + '&reason=E2E 自动测试') $null $null
     $signedId = $sign.data.signedId
     Check '签名成功' ($sign.code -eq 1 -and $signedId) $sign.msg
+    Check '签名者是姓名而非账号' ($sign.data.signer -and $sign.data.signer -notmatch '^u\d+$') ('signer=' + $sign.data.signer)
     Write-Host ("  签名者 " + $sign.data.signer + ' ' + $sign.data.signedAt)
 
     $verify = Api 'Get' ("/document/verify/" + $signedId) $null $null
     Check '验签通过' ($verify.code -eq 1 -and $verify.data.valid -eq $true) ('valid=' + $verify.data.valid)
+    Check '证书里也是姓名' ($verify.data.signer -and $verify.data.signer -notmatch '^u\d+$') ('signer=' + $verify.data.signer)
 }
 catch {
     $script:Failed++

@@ -63,11 +63,7 @@
                         @click.stop="selectRow(a.index)"
                       >
                         <span class="anchor-no">{{ a.no }}</span>
-                        <span
-                          v-if="a.bindType === 'BOX'"
-                          class="anchor-resize"
-                          @mousedown.stop.prevent="startResize($event, a)"
-                        />
+                        <span class="anchor-resize" @mousedown.stop.prevent="startResize($event, a)" />
                       </div>
                     </div>
                     <div v-else class="ph">无预览</div>
@@ -133,7 +129,10 @@
                             <el-input-number v-model="row.charStart" :min="0" size="small" controls-position="right" />
                             <el-input-number v-model="row.charLen" :min="0" size="small" controls-position="right" />
                           </div>
-                          <div class="pos-mini">段落 / 字符起 / 替换长</div>
+                          <div class="pos-mini">
+                            段落 / 字符起 / 替换长 ·
+                            <el-button link type="primary" size="small" @click="convertToBox(row)">转坐标框</el-button>
+                          </div>
                         </template>
                         <template v-else>
                           <div class="box-inputs">
@@ -450,9 +449,12 @@ function anchorStyle(a) {
 function boxTitle(a) {
   const name = (a.fieldKey || '未指定字段') + ' · ' + (a.label || '')
   return a.bindType === 'BOX'
-    ? name + '（可拖动 / 右下角缩放）'
-    : name + '（这种锚点按文档结构写回，框只作示意）'
+    ? name + '（按此位置绘制，可拖动 / 右下角缩放）'
+    : name + '（结构锚点：生成按文档结构走，拖动只移动预览框）'
 }
+
+/** 结构锚点第一次被拖动时提示一次，避免"拖了以为生成变了" */
+let structureWarningShown = false
 
 function selectRow(index) {
   selectedIndex.value = index
@@ -466,10 +468,31 @@ function onRowClick(row) {
   selectedIndex.value = rows.value.indexOf(row)
 }
 
-/** 只有坐标框可以拖：单元格/段落锚点的位置由 Word 排版决定，拖了也没意义 */
+/** 所有框都能拖；结构锚点拖了只影响预览定位，要按坐标绘制得先"转坐标框" */
 function onBoxMouseDown(event, a) {
-  if (a.bindType !== 'BOX') return
+  if (a.bindType !== 'BOX' && !structureWarningShown) {
+    structureWarningShown = true
+    ElMessage.warning('这是结构锚点：拖动只移动预览框，生成位置仍由文档结构决定')
+  }
   startDrag(event, a)
+}
+
+/** 把结构锚点转成坐标框：按预览位置绘制，不再写回文档结构 */
+function convertToBox(row) {
+  row.bindType = 'BOX'
+  if (row.xPct == null || row.yPct == null) {
+    row.xPct = 40
+    row.yPct = 50
+    row.wPct = 22
+    row.hPct = 3
+  }
+  if (row.page == null) row.page = 1
+  row.t = null
+  row.r = null
+  row.c = null
+  row.charStart = null
+  row.charLen = null
+  ElMessage.success('已转为坐标框：按预览位置绘制到 PDF')
 }
 
 function dragContext(event) {
@@ -803,7 +826,7 @@ async function saveSeal() {
   cursor: move;
 }
 .anchor-box.readonly {
-  cursor: pointer;
+  cursor: move;
   border-style: dashed;
 }
 .anchor-box.active {
