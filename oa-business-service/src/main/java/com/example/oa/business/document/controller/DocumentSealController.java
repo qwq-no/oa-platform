@@ -162,8 +162,11 @@ public class DocumentSealController {
         accessGuard.check(source);
         byte[] pdf = Files.readAllBytes(fileStorageService.pathOf(source));
         DocSeal seal = sealService.require(sealId);
+        // 大小以"放置时的规格"为准（模板设置里选的 42/40/38mm），没给才退回印章自身记录
+        BigDecimal wMm = diameterMm != null ? diameterMm : seal.getWidthMm();
+        BigDecimal hMm = diameterMm != null ? diameterMm : seal.getHeightMm();
         byte[] stamped = stampService.stamp(pdf, sealService.imageOf(seal), page, xPct, yPct,
-                seal.getWidthMm(), seal.getHeightMm(), diameterPct, opacity);
+                wMm, hMm, diameterPct, opacity);
         DocFile saved = fileStorageService.store(stamped, baseName(source) + "-stamped.pdf", "application/pdf", "stamped");
 
         String bizNo = null;

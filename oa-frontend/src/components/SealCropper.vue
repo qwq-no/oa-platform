@@ -29,18 +29,24 @@
           </el-radio-group>
         </el-form-item>
 
-        <el-form-item label="宽 mm">
-          <el-input-number v-model="widthMm" :min="10" :max="80" :step="1" @change="onSizeChange" />
+        <el-form-item label="原图">
+          <span class="hint">{{ naturalSize.w }} × {{ naturalSize.h }} px（短边 {{ shortEdge }} px）</span>
         </el-form-item>
-        <el-form-item v-if="shape === 'RECT'" label="高 mm">
-          <el-input-number v-model="heightMm" :min="5" :max="80" :step="1" @change="onSizeChange" />
+        <el-form-item label="宽 px">
+          <el-input-number v-model="cropPx.w" :min="8" :max="naturalSize.w" :step="10" @change="onSizeChange" />
+        </el-form-item>
+        <el-form-item v-if="shape === 'RECT'" label="高 px">
+          <el-input-number v-model="cropPx.h" :min="8" :max="naturalSize.h" :step="10" @change="onSizeChange" />
+        </el-form-item>
+        <el-form-item label="占短边">
+          <el-button v-for="p in [50, 60, 80, 100]" :key="p" size="small" @click="applyPercent(p)">{{ p }}%</el-button>
         </el-form-item>
 
-        <el-form-item label="预览">
+        <el-form-item label="裁剪结果">
           <div class="preview-row">
             <img v-if="previewUrl" :src="previewUrl" class="crop-preview" :style="previewStyle" />
             <span v-else class="hint">—</span>
-            <span class="hint">{{ sizeText }}</span>
+            <span class="hint">{{ cropPx.w }} × {{ cropPx.h }} px</span>
           </div>
         </el-form-item>
 
@@ -58,12 +64,6 @@
 </template>
 
 <script setup>
-/**
- * 印章裁剪：左边拖框（框外压暗），右边选形状与物理尺寸，确认后裁出 PNG。
- * <p>
- * 坐标系用百分比（相对图片显示尺寸），和预览组件一致；
- * 但"宽高比"要按图片真实像素算，否则非正方形原图会裁出椭圆。
- */
 import { computed, onMounted, ref } from 'vue'
 
 const props = defineProps({
@@ -76,16 +76,19 @@ const CORNERS = ['nw', 'ne', 'sw', 'se']
 const stage = ref(null)
 const img = ref(null)
 const shape = ref('CIRCLE')
-const widthMm = ref(42)
-const heightMm = ref(42)
 const cropping = ref(false)
 const previewUrl = ref('')
 const classifyHint = ref('')
 const naturalSize = ref({ w: 1, h: 1 })
 
-// 裁剪框（百分比）
+/**
+ * 裁剪框（百分比，用于 CSS 定位）。
+ * 对外交互以"像素"为准：cropPx 是用户看到和输入的值，crop 是它的渲染形式。
+ */
 const crop = ref({ x: 10, y: 10, w: 80, h: 80 })
+const cropPx = ref({ w: 200, h: 200 })
 
+const shortEdge = computed(() => Math.min(naturalSize.value.w, naturalSize.value.h))
 const cropStyle = computed(() => ({
   left: crop.value.x + '%',
   top: crop.value.y + '%',
@@ -93,58 +96,77 @@ const cropStyle = computed(() => ({
   height: crop.value.h + '%',
 }))
 
-const previewStyle = computed(() => ({
-  width: widthMm.value * 2 + 'px',
-  height: (shape.value === 'RECT' ? heightMm.value : widthMm.value) * 2 + 'px',
-  objectFit: 'contain',
-}))
-
-const sizeText = computed(() =>
-  shape.value === 'RECT'
-    ? `${widthMm.value} × ${heightMm.value} mm`
-    : `${widthMm.value} × ${widthMm.value} mm`,
-)
+/** 结果预览按比例缩到 160px 内，避免大图撑坏布局 */
+const previewStyle = computed(() => {
+  const max = 160
+  const long = Math.max(cropPx.value.w, cropPx.value.h) || 1
+  const scale = Math.min(1, max / long)
+  return { width: Math.round(cropPx.value.w * scale) + 'px', height: Math.round(cropPx.value.h * scale) + 'px' }
+})
 
 function onImageLoad() {
   const el = img.value
   if (!el) return
   naturalSize.value = { w: el.naturalWidth || 1, h: el.naturalHeight || 1 }
-  crop.value = { x: 10, y: 10, w: 80, h: 80 }
-  onShapeChange()
+  // 默认取短边的 80%，印章在图上一般占一部分而不是整张截图
+  const base = Math.round(shortEdge.value * 0.8)
+  cropPx.value = { w: base, h: shape.value === 'RECT' ? Math.round(base * 0.56) : base }
+  applySizeToCrop()
   updatePreview()
 }
 
-/** 圆形/方形锁 1:1：百分比要按真实像素换算，否则非正方形原图会被拉成椭圆 */
-function lockRatio() {
-  if (shape.value === 'RECT') return
+/** 像素尺寸 → 百分比裁剪框并居中 */
+function applySizeToCrop() {
   const { w: nw, h: nh } = naturalSize.value
-  // 目标：裁出区域的像素宽 == 像素高
-  crop.value.h = Math.min(95, (crop.value.w * nw) / nh)
-  if (crop.value.h > 95) {
-    crop.value.h = 95
-    crop.value.w = Math.min(95, (crop.value.h * nh) / nw)
+  const w = Math.min(cropPx.value.w, nw)
+  const h = Math.min(cropPx.value.h, nh)
+  crop.value = {
+    w: (w / nw) * 100,
+    h: (h / nh) * 100,
+    x: ((nw - w) / 2 / nw) * 100,
+    y: ((nh - h) / 2 / nh) * 100,
   }
-  fitInside()
+}
+
+/** 拖完框后回写像素值，让右侧数字跟着变 */
+function syncPxFromCrop() {
+  const { w: nw, h: nh } = naturalSize.value
+  cropPx.value = {
+    w: Math.round((crop.value.w / 100) * nw),
+    h: Math.round((crop.value.h / 100) * nh),
+  }
+}
+
+function onShapeChange() {
+  if (shape.value === 'RECT') {
+    cropPx.value.h = Math.max(8, Math.round(cropPx.value.w * 0.56))
+  } else {
+    cropPx.value.h = cropPx.value.w
+  }
+  applySizeToCrop()
+  updatePreview()
+}
+
+function onSizeChange() {
+  if (shape.value !== 'RECT') {
+    cropPx.value.h = cropPx.value.w
+  }
+  applySizeToCrop()
+  updatePreview()
+}
+
+/** 快捷：按短边百分比设宽（圆/方同时设高） */
+function applyPercent(percent) {
+  const w = Math.round((shortEdge.value * percent) / 100)
+  cropPx.value.w = w
+  cropPx.value.h = shape.value === 'RECT' ? Math.max(8, Math.round(w * 0.56)) : w
+  applySizeToCrop()
+  updatePreview()
 }
 
 function fitInside() {
   crop.value.x = Math.max(0, Math.min(crop.value.x, 100 - crop.value.w))
   crop.value.y = Math.max(0, Math.min(crop.value.y, 100 - crop.value.h))
-}
-
-function onShapeChange() {
-  if (shape.value === 'RECT') {
-    heightMm.value = Math.max(5, Math.round(widthMm.value * 0.56))
-  } else {
-    heightMm.value = widthMm.value
-    lockRatio()
-  }
-  updatePreview()
-}
-
-function onSizeChange() {
-  heightMm.value = shape.value === 'RECT' ? heightMm.value : widthMm.value
-  updatePreview()
 }
 
 function startMoveCrop(event) {
@@ -165,6 +187,7 @@ function startMoveCrop(event) {
   const onUp = () => {
     window.removeEventListener('mousemove', onMove)
     window.removeEventListener('mouseup', onUp)
+    syncPxFromCrop()
     updatePreview()
   }
   window.addEventListener('mousemove', onMove)
@@ -178,6 +201,7 @@ function startResize(event, corner) {
   const sx = event.clientX
   const sy = event.clientY
   const start = { ...crop.value }
+  const { w: nw, h: nh } = naturalSize.value
 
   const onMove = (e) => {
     const dx = ((e.clientX - sx) / rect.width) * 100
@@ -193,19 +217,23 @@ function startResize(event, corner) {
       h = start.h - dy
       y = start.y + dy
     }
-    w = Math.max(8, w)
-    h = Math.max(8, h)
-    crop.value = { x, y, w, h }
+    w = Math.max(4, w)
+    h = Math.max(4, h)
+    // 圆/方锁 1:1：按像素算，非正方形原图也不会裁成椭圆
     if (shape.value !== 'RECT') {
-      // 锁比例：以宽为准推算高，再贴边
-      const { w: nw, h: nh } = naturalSize.value
-      crop.value.h = Math.min(100 - crop.value.y, (crop.value.w * nw) / nh)
+      const targetH = (w / 100) * nw / nh * 100
+      if (corner.includes('n')) {
+        y = start.y + (start.h - targetH)
+      }
+      h = targetH
     }
+    crop.value = { x, y, w, h }
     fitInside()
   }
   const onUp = () => {
     window.removeEventListener('mousemove', onMove)
     window.removeEventListener('mouseup', onUp)
+    syncPxFromCrop()
     updatePreview()
   }
   window.addEventListener('mousemove', onMove)
@@ -245,7 +273,6 @@ function classify(canvas) {
     const data = canvas.getContext('2d').getImageData(0, 0, width, height).data
     const opaque = (x, y) => {
       const i = (Math.floor(y) * width + Math.floor(x)) * 4
-      // 透明或有色都算"有内容"；纯白当空白
       return data[i + 3] > 30 && !(data[i] > 240 && data[i + 1] > 240 && data[i + 2] > 240)
     }
     const size = Math.max(2, Math.round(Math.min(width, height) * 0.12))
@@ -264,11 +291,9 @@ function classify(canvas) {
     const wh = width / height
     const detected = wh > 1.12 || wh < 0.89 ? 'RECT' : cornerRatio < 0.15 ? 'CIRCLE' : 'SQUARE'
     const names = { CIRCLE: '圆形', SQUARE: '方形', RECT: '长方形' }
-    if (detected !== shape.value) {
-      classifyHint.value = `检测更像${names[detected]}（宽高比 ${wh.toFixed(2)}，四角内容 ${(cornerRatio * 100).toFixed(0)}%），确认下形状？`
-    } else {
-      classifyHint.value = `与所选形状一致（宽高比 ${wh.toFixed(2)}）`
-    }
+    classifyHint.value = detected === shape.value
+      ? `与所选形状一致（宽高比 ${wh.toFixed(2)}）`
+      : `检测更像${names[detected]}（宽高比 ${wh.toFixed(2)}，四角内容 ${(cornerRatio * 100).toFixed(0)}%）`
   } catch {
     classifyHint.value = ''
   }
@@ -281,12 +306,7 @@ function confirm() {
   canvas.toBlob((blob) => {
     cropping.value = false
     if (!blob) return
-    emit('confirm', {
-      blob,
-      shape: shape.value,
-      widthMm: widthMm.value,
-      heightMm: shape.value === 'RECT' ? heightMm.value : widthMm.value,
-    })
+    emit('confirm', { blob, shape: shape.value, pixelWidth: canvas.width, pixelHeight: canvas.height })
   }, 'image/png')
 }
 
