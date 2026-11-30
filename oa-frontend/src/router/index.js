@@ -27,18 +27,17 @@ const router = createRouter({
 })
 
 // 路由守卫
-router.beforeEach(async (to, _from, next) => {
+router.beforeEach(async (to) => {
   const token = localStorage.getItem('accessToken')
   const userStore = useUserStore()
 
   // 1. 公开页面 → 直接放行；已登录则跳首页
   if (to.meta.public) {
-    if (token) return next('/attendance/checkin')
-    return next()
+    return token ? '/attendance/checkin' : undefined
   }
 
   // 2. 无 token → 登录页
-  if (!token) return next('/login')
+  if (!token) return '/login'
 
   // 3. 已登录但菜单未加载（首次登录或 F5 刷新）→ 拉取菜单 → 动态注册路由
   if (!userStore.menusLoaded) {
@@ -75,17 +74,18 @@ router.beforeEach(async (to, _from, next) => {
         component: () => import('@/views/NotFound.vue'),
       })
       // 用 router.replace 重新导航（next() 在动态路由场景可能无法正确重新解析）
-      return router.replace({ path: to.path, query: to.query, hash: to.hash })
+      // 返回目标地址让 vue-router 重新解析（新注册的动态路由才会生效）
+      return { path: to.path, query: to.query, hash: to.hash, replace: true }
     } catch {
       userStore.clearAuth()
-      return next('/login')
+      return '/login'
     }
   }
 
   // 4. 已登录访问 /login → 重定向首页
-  if (to.path === '/login') return next('/attendance/checkin')
+  if (to.path === '/login') return '/attendance/checkin'
 
-  next()
+  return undefined
 })
 
 export default router

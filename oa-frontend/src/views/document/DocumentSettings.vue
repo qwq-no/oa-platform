@@ -355,18 +355,22 @@ function applySealDiameter(mm) {
 /** 印章是方的还是条章取决于图片本身：圆/方章比例 1:1，条章会更高或更宽 */
 const sealAspect = ref(1)
 
-watch(selectedSeal, (seal) => {
-  const src = seal && seal.preview
-  if (!src) return
-  const img = new Image()
-  img.onload = () => {
-    if (img.naturalWidth > 0) {
-      sealAspect.value = img.naturalHeight / img.naturalWidth
-      clampSealPos()
+// 注意：这里不能直接写 watch(selectedSeal, ...)——selectedSeal 声明在下方，
+// const 不提升，setup 阶段会抛 "Cannot access before initialization"，整页白屏。
+watch(
+  () => seals.value.find((s) => s.id === sealId.value)?.preview,
+  (src) => {
+    if (!src) return
+    const img = new Image()
+    img.onload = () => {
+      if (img.naturalWidth > 0) {
+        sealAspect.value = img.naturalHeight / img.naturalWidth
+        clampSealPos()
+      }
     }
-  }
-  img.src = src
-})
+    img.src = src
+  },
+)
 
 /** 印章能放的最大左上角百分比：横向按宽度占比，纵向按高度占比（要乘宽高比） */
 const maxSealPercent = computed(() => {
