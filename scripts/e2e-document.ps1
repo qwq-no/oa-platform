@@ -10,16 +10,40 @@
 param(
     [string]$Base = 'http://localhost:8080/api',
     [string]$Username = 'EMP0001',
-    [string]$Password = '123456'
+    [string]$Password = '123456',
+    # 默认复用上次创建的模板/单据；-Reset 丢掉状态，下次重新建一套
+    [switch]$Reset
 )
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Fixtures = Join-Path $Root 'test\fixtures'
+$StateFile = Join-Path $Root '.run\e2e-state.json'
 
 $script:Passed = 0
 $script:Failed = 0
 $script:Failures = @()
+
+if ($Reset -and (Test-Path $StateFile)) {
+    Remove-Item $StateFile -Force
+    Write-Host '  已清空 E2E 状态：下次会重新创建模板与单据' -ForegroundColor Yellow
+}
+$State = if (Test-Path $StateFile) {
+    Get-Content $StateFile -Raw | ConvertFrom-Json
+} else {
+    [pscustomobject]@{ templateId = $null; fileId = $null; sealId = $null }
+}
+# 老状态文件可能缺字段，补齐后再用
+foreach ($name in @('templateId', 'fileId', 'sealId')) {
+    if (-not ($State.PSObject.Properties.Name -contains $name)) {
+        $State | Add-Member -NotePropertyName $name -NotePropertyValue $null
+    }
+}
+
+function Save-State {
+    New-Item -ItemType Directory -Force -Path (Split-Path $StateFile) | Out-Null
+    $State | ConvertTo-Json | Set-Content $StateFile -Encoding UTF8
+}
 
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
     if ($Ok) {
@@ -90,18 +114,34 @@ try {
     $Token = $login.data.accessToken
     Write-Host ("  用户：" + $login.data.user.realName)
 
-    # ---------- 1. 建模板 ----------
-    Section '1. 上传模板'
-    $code = 'TPL-E2E-' + (Get-Date -Format 'HHmmss')
-    $tplResp = Upload '/document/templates' (Join-Path $Fixtures 'sample-template.docx') @{
-        code    = $code
-        name    = 'E2E 模板 ' + $code
-        docType = 'CONTRACT'
+    # ---------- 1. 模板：首次创建，之后复用 ----------
+    Section '1. 准备模板'
+    $templateId = $State.templateId
+    if ($templateId) {
+        $list = Api 'Get' '/document/templates?docType=CONTRACT' $null $null
+        $hit = @($list.data | Where-Object { [long]$_.id -eq [long]$templateId })
+        if ($hit.Count -eq 0) {
+            Write-Host '  上次的模板已不存在，重新创建'
+            $templateId = $null
+        }
     }
-    $templateId = $tplResp.data.id
-    Check '模板创建成功' ($tplResp.code -eq 1 -and $templateId) ($tplResp.msg)
-    if (-not $templateId) { throw '模板没建成' }
-    Write-Host ("  模板 id=" + $templateId + " 占位符=" + (($tplResp.data.fieldMap.PSObject.Properties).Count))
+    if ($templateId) {
+        Check '沿用已有测试模板' $true
+        Write-Host ("  模板 id=" + $templateId + "（不重复上传）")
+    } else {
+        $code = 'TPL-E2E'
+        $tplResp = Upload '/document/templates' (Join-Path $Fixtures 'sample-template.docx') @{
+            code    = $code
+            name    = 'E2E 模板'
+            docType = 'CONTRACT'
+        }
+        $templateId = $tplResp.data.id
+        Check '首次创建测试模板' ($tplResp.code -eq 1 -and $templateId) ($tplResp.msg)
+        if (-not $templateId) { throw '模板没建成' }
+        $State.templateId = [long]$templateId
+        Save-State
+        Write-Host ("  模板 id=" + $templateId + " 占位符=" + (($tplResp.data.fieldMap.PSObject.Properties).Count))
+    }
 
     # ---------- 2. 自动识别 + 坐标 ----------
     Section '2. 自动识别（规则 + 坐标反查）'
@@ -121,11 +161,29 @@ try {
         Check '绑定保存成功' $false '没有锚点可保存'
     }
 
-    # ---------- 4. 上传单据 + 抽取 ----------
+    # ---------- 4. 单据：首次上传，之后复用 ----------
     Section '4. 抽取单据'
-    $doc = Upload '/document/files' (Join-Path $Fixtures 'sample-contract.docx') $null
-    $fileId = $doc.data.id
-    Check '单据上传成功' ($doc.code -eq 1 -and $fileId) $doc.msg
+    $fileId = $State.fileId
+    if ($fileId) {
+        # 探一下还在不在：预览接口 200 就算在
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri ($Base + '/document/files/' + $fileId + '/preview?page=1') `
+                -Headers (Auth) -TimeoutSec 30 | Out-Null
+        } catch {
+            Write-Host '  上次的单据已不存在，重新上传'
+            $fileId = $null
+        }
+    }
+    if ($fileId) {
+        Check '沿用已有测试单据' $true
+        Write-Host ("  单据 id=" + $fileId + "（不重复上传）")
+    } else {
+        $doc = Upload '/document/files' (Join-Path $Fixtures 'sample-contract.docx') $null
+        $fileId = $doc.data.id
+        Check '首次上传测试单据' ($doc.code -eq 1 -and $fileId) $doc.msg
+        $State.fileId = [long]$fileId
+        Save-State
+    }
 
     $extract = Api 'Post' ("/document/extract?fileId=" + $fileId + '&templateId=' + $templateId) $null $null
     $task = $extract.data
@@ -157,11 +215,25 @@ try {
     $pdfId = $pdf.data.id
     Write-Host ("  pdf " + $pdf.data.fileName + ' ' + $pdf.data.sizeBytes + ' 字节')
 
-    # ---------- 7. 印章 ----------
+    # ---------- 7. 印章：首次创建，之后复用 ----------
     Section '7. 建印章并盖章'
-    $seal = Upload '/document/seals' (Join-Path $Fixtures 'seal.png') @{ name = 'E2E 印章 ' + (Get-Date -Format 'HHmmss') }
-    $sealId = $seal.data.id
-    Check '印章创建成功' ($seal.code -eq 1 -and $sealId) $seal.msg
+    $sealId = $State.sealId
+    if ($sealId) {
+        $seals = Api 'Get' '/document/seals' $null $null
+        if (@($seals.data | Where-Object { [long]$_.id -eq [long]$sealId }).Count -eq 0) {
+            $sealId = $null
+        }
+    }
+    if ($sealId) {
+        Check '沿用已有测试印章' $true
+        Write-Host ("  印章 id=" + $sealId + "（不重复上传）")
+    } else {
+        $seal = Upload '/document/seals' (Join-Path $Fixtures 'seal.png') @{ name = 'E2E 印章' }
+        $sealId = $seal.data.id
+        Check '首次创建测试印章' ($seal.code -eq 1 -and $sealId) $seal.msg
+        $State.sealId = [long]$sealId
+        Save-State
+    }
 
     $stamp = Api 'Post' ("/document/stamp?fileId=" + $pdfId + '&sealId=' + $sealId +
         '&page=1&xPct=45&yPct=62&diameterPct=14') $null $null
