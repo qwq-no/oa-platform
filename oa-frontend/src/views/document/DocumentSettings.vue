@@ -217,7 +217,7 @@
                       @mousedown.stop.prevent="startMove"
                     />
                   </PagePreview>
-                  <p class="hint">点一下定位，按住印章拖动微调；滚轮缩放，缩放后拖动不会把图拖丢。</p>
+                  <p class="hint">点一下定位，按住印章拖动微调；大小用右边的规格选，不用手拖。</p>
                 </el-col>
 
                 <el-col :span="14">
@@ -227,8 +227,26 @@
                         <el-option v-for="s in seals" :key="s.id" :label="s.name" :value="s.id" />
                       </el-select>
                     </el-form-item>
-                    <el-form-item label="直径 %">
-                      <el-input-number v-model="sealPos.diameterPct" :min="4" :max="40" />
+                    <el-form-item label="规格">
+                      <el-select v-model="sealSizeMm" style="width: 220px" @change="onSealSizeChange">
+                        <el-option
+                          v-for="opt in SEAL_SIZES"
+                          :key="opt.mm"
+                          :label="opt.label + '（' + opt.mm + ' mm）'"
+                          :value="opt.mm"
+                        />
+                        <el-option label="自定义" :value="0" />
+                      </el-select>
+                    </el-form-item>
+                    <el-form-item label="直径 mm">
+                      <el-input-number
+                        v-model="sealSizeMmCustom"
+                        :min="10"
+                        :max="80"
+                        :step="1"
+                        @change="applySealDiameter"
+                      />
+                      <span class="hint" style="margin-left: 8px">A4 宽 210mm，换算成 {{ sealPos.diameterPct }}%</span>
                     </el-form-item>
                     <el-form-item label="位置">
                       <span class="hint">X {{ sealPos.xPct }}% · Y {{ sealPos.yPct }}%</span>
@@ -279,6 +297,44 @@ const sealPos = ref({ xPct: 44, yPct: 60, diameterPct: 14 })
 const savingSeal = ref(false)
 const fieldsPreview = ref(null)
 const sealPreview = ref(null)
+
+// 印章规格：实务上就那几种，手拖大小既不直观也容易拖成非标准尺寸
+const SEAL_SIZES = [
+  { label: '公章', mm: 42 },
+  { label: '财务专用章', mm: 40 },
+  { label: '合同专用章', mm: 38 },
+  { label: '法人章', mm: 20 },
+]
+const A4_WIDTH_MM = 210
+const A4_HEIGHT_MM = 297
+const sealSizeMm = ref(42)
+const sealSizeMmCustom = ref(42)
+
+/** mm → 页面宽度的百分比 */
+function mmToPct(mm) {
+  return round2((Number(mm) || 0) / A4_WIDTH_MM * 100)
+}
+
+function onSealSizeChange(mm) {
+  if (mm > 0) {
+    sealSizeMmCustom.value = mm
+    applySealDiameter(mm)
+  }
+}
+
+function applySealDiameter(mm) {
+  const value = Number(mm) || Number(sealSizeMmCustom.value) || 42
+  sealPos.value.diameterPct = mmToPct(value)
+  clampSealPos()
+}
+
+/** 印章是方的：纵向占页面高度的比例和横向不一样，夹紧时分开算 */
+function clampSealPos() {
+  const d = Number(sealPos.value.diameterPct) || 0
+  const dy = round2(d * A4_WIDTH_MM / A4_HEIGHT_MM)
+  sealPos.value.xPct = clampRange(Number(sealPos.value.xPct) || 0, 0, Math.max(0, 100 - d))
+  sealPos.value.yPct = clampRange(Number(sealPos.value.yPct) || 0, 0, Math.max(0, 100 - dy))
+}
 
 const selectedSeal = computed(() => seals.value.find((s) => s.id === sealId.value))
 const sealStyle = computed(() => ({
@@ -388,6 +444,12 @@ async function loadSealPos() {
         yPct: Number(res.data.yPct ?? 60),
         diameterPct: Number(res.data.diameterPct ?? 14),
       }
+      // 把存下来的百分比反推成 mm，规格下拉才不会显示成空
+      const mm = Math.round(Number(sealPos.value.diameterPct) / 100 * A4_WIDTH_MM)
+      sealSizeMmCustom.value = mm
+      const matched = SEAL_SIZES.find((o) => o.mm === mm)
+      sealSizeMm.value = matched ? matched.mm : 0
+      clampSealPos()
     }
   } catch {
     // 未配置时忽略
@@ -693,12 +755,13 @@ async function uploadTemplate(file) {
   }
 }
 
-/** 组件已经把点击位置换算成百分比了，这里只负责居中 */
+/** 组件已经把点击位置换算成百分比了，这里只负责居中并夹在纸内 */
 function placeSeal(point) {
   if (!point) return
   const half = sealPos.value.diameterPct / 2
-  sealPos.value.xPct = clamp(point.xPct - half)
-  sealPos.value.yPct = clamp(point.yPct - half)
+  sealPos.value.xPct = point.xPct - half
+  sealPos.value.yPct = point.yPct - half
+  clampSealPos()
 }
 
 function startMove(event) {
@@ -710,8 +773,9 @@ function startMove(event) {
   const oy = sealPos.value.yPct
   const onMove = (e) => {
     const d = preview.deltaPercent(e.clientX - sx, e.clientY - sy)
-    sealPos.value.xPct = clamp(ox + d.dxPct)
-    sealPos.value.yPct = clamp(oy + d.dyPct)
+    sealPos.value.xPct = ox + d.dxPct
+    sealPos.value.yPct = oy + d.dyPct
+    clampSealPos()
   }
   const onUp = () => {
     window.removeEventListener('mousemove', onMove)
