@@ -5,6 +5,7 @@ import com.example.oa.business.document.entity.DocFieldDict;
 import com.example.oa.business.document.entity.DocFile;
 import com.example.oa.business.document.entity.DocLayoutField;
 import com.example.oa.business.document.entity.DocTemplate;
+import com.example.oa.business.document.detect.AnchorGeoLocator;
 import com.example.oa.business.document.detect.BlankAnchorScanner;
 import com.example.oa.business.document.extract.DirectionResolver;
 import com.example.oa.business.document.extract.DocGridParser;
@@ -57,6 +58,7 @@ public class TemplateDetectService {
 
     private final DocGridParser gridParser;
     private final BlankAnchorScanner anchorScanner;
+    private final AnchorGeoLocator geoLocator;
     private final FileStorageService fileStorageService;
     private final TemplateService templateService;
     private final DocFieldDictMapper fieldDictMapper;
@@ -81,6 +83,14 @@ public class TemplateDetectService {
             }
             // 表格外的段落：下划线、连续空白、"标签：" 三种形态都收
             detectInParagraphs(doc, labelToKey, result);
+        }
+
+        // 反查纸面坐标：预览上要画框就得有百分比，失败不影响识别结果
+        try {
+            int located = geoLocator.locate(bytes, result, template.getName());
+            log.info("模板 {} 有 {} 个锚点定位到纸面", templateId, located);
+        } catch (Exception e) {
+            log.warn("坐标反查异常，锚点将没有纸面位置: {}", e.getMessage());
         }
         log.info("模板 {} 自动识别出 {} 个字段（{} 个段落锚点）", templateId, result.size(),
                 result.stream().filter(f -> DocLayoutField.BIND_TEXT.equals(f.getBindType())).count());

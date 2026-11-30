@@ -50,16 +50,22 @@
                     @wheel.prevent="onWheel"
                     @mousedown="onPanStart"
                   >
-                    <img
-                      v-if="previewUrl"
-                      :src="previewUrl"
-                      alt="页面预览"
-                      draggable="false"
-                      :style="previewStyle"
-                    />
+                    <div v-if="previewUrl" class="preview-transform" :style="previewStyle">
+                      <img :src="previewUrl" alt="页面预览" draggable="false" />
+                      <div
+                        v-for="a in anchorsOnPage"
+                        :key="a.key"
+                        class="anchor-box"
+                        :class="{ inactive: !a.fieldKey }"
+                        :style="anchorStyle(a)"
+                        :title="(a.fieldKey || '未指定字段') + ' · ' + (a.label || '')"
+                      >
+                        <span class="anchor-no">{{ a.no }}</span>
+                      </div>
+                    </div>
                     <div v-else class="ph">无预览</div>
                   </div>
-                                  <p class="hint">滚轮缩放，按住拖动平移；单元格位置 t/r/c = 表序号 / 行 / 列</p>
+                  <p class="hint">滚轮缩放，按住拖动平移；红框 = 识别到的落点，灰框 = 还没指定字段</p>
                 </el-col>
 
                 <el-col :span="15">
@@ -407,6 +413,23 @@ const previewStyle = computed(() => ({
   userSelect: 'none',
 }))
 
+/** 当前预览页（第 1 页）上要画的锚点：有纸面坐标的才算 */
+const anchorsOnPage = computed(() =>
+  rows.value
+    .map((r, i) => ({ ...r, no: i + 1, key: r.id || 'row-' + i }))
+    .filter((r) => r.xPct != null && r.yPct != null && r.wPct != null && r.hPct != null)
+    .filter((r) => (r.page == null ? 1 : r.page) === 1),
+)
+
+function anchorStyle(a) {
+  return {
+    left: a.xPct + '%',
+    top: a.yPct + '%',
+    width: a.wPct + '%',
+    height: a.hPct + '%',
+  }
+}
+
 function onWheel(event) {
   const step = event.deltaY < 0 ? 1.12 : 1 / 1.12
   zoom.value = Math.min(5, Math.max(0.4, zoom.value * step))
@@ -630,6 +653,37 @@ async function saveSeal() {
 .preview-box img {
   width: 100%;
   display: block;
+}
+/* 预览图与红框放在同一个缩放容器里，框才会跟着缩放/平移 */
+.preview-transform {
+  position: relative;
+  display: inline-block;
+  width: 100%;
+}
+.anchor-box {
+  position: absolute;
+  border: 1.5px solid #f56c6c;
+  background: rgba(245, 108, 108, 0.12);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.anchor-box.inactive {
+  border-color: #909399;
+  background: rgba(144, 147, 153, 0.12);
+}
+.anchor-no {
+  position: absolute;
+  left: -1px;
+  top: -14px;
+  font-size: 10px;
+  line-height: 12px;
+  color: #fff;
+  background: #f56c6c;
+  padding: 0 3px;
+  border-radius: 2px;
+}
+.anchor-box.inactive .anchor-no {
+  background: #909399;
 }
 .ph {
   height: 200px;
