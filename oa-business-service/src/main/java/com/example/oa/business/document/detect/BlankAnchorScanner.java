@@ -141,15 +141,34 @@ public class BlankAnchorScanner {
             for (XWPFTableCell cell : cells) {
                 // 空值格的标签在左邻单元格里（"合同编号 | ______" 这种标准写法）
                 String leftLabel = colIndex > 0 ? cleanLabel(cells.get(colIndex - 1).getText()) : null;
-                int pIndex = 0;
+                // 单元格文本是多段拼起来的，锚点偏移要累加到"整格"上才能写回
+                int baseOffset = 0;
                 for (XWPFParagraph p : cell.getParagraphs()) {
-                    out.addAll(scanParagraph(p, pIndex, tableIndex, rowIndex, colIndex, leftLabel));
-                    pIndex++;
+                    out.addAll(shift(scanParagraph(p, 0, tableIndex, rowIndex, colIndex, leftLabel), baseOffset));
+                    baseOffset += paragraphText(p).length();
                 }
                 colIndex++;
             }
             rowIndex++;
         }
+    }
+
+    /** 把段内偏移平移到"整格"坐标上 */
+    private List<Candidate> shift(List<Candidate> candidates, int base) {
+        if (base == 0) {
+            return candidates;
+        }
+        List<Candidate> out = new ArrayList<>(candidates.size());
+        for (Candidate c : candidates) {
+            out.add(new Candidate(c.where(), c.tableIndex(), c.row(), c.col(), c.paragraphIndex(),
+                    c.charStart() + base, c.charLen(), c.label(), c.rule()));
+        }
+        return out;
+    }
+
+    private String paragraphText(XWPFParagraph p) {
+        String text = p.getText();
+        return text == null ? "" : text;
     }
 
     private List<Candidate> scanParagraph(XWPFParagraph p, int paragraphIndex,

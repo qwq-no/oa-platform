@@ -82,6 +82,7 @@
                       <template #default="{ row }">
                         <el-select v-model="row.bindType" size="small">
                           <el-option label="单元格" value="CELL" />
+                          <el-option label="段落" value="TEXT" />
                           <el-option label="坐标框" value="BOX" />
                         </el-select>
                       </template>
@@ -105,6 +106,14 @@
                             />
                           </el-select>
                                                   </template>
+                        <template v-else-if="row.bindType === 'TEXT'">
+                          <div class="box-inputs">
+                            <el-input-number v-model="row.r" :min="0" size="small" controls-position="right" />
+                            <el-input-number v-model="row.charStart" :min="0" size="small" controls-position="right" />
+                            <el-input-number v-model="row.charLen" :min="0" size="small" controls-position="right" />
+                          </div>
+                          <div class="pos-mini">段落 / 字符起 / 替换长</div>
+                        </template>
                         <template v-else>
                           <div class="box-inputs">
                             <el-input-number v-model="row.xPct" :min="0" :max="100" size="small" controls-position="right" />
@@ -454,6 +463,8 @@ function addRow() {
     t: 0,
     r: rows.value.length,
     c: 1,
+    charStart: 0,
+    charLen: 0,
     xPct: 40,
     yPct: 60,
     wPct: 20,
@@ -471,9 +482,9 @@ function addRow() {
 
 
 async function save() {
-  if (rows.value.some((r) => !r.fieldKey || !r.fieldKey.trim())) {
-    ElMessage.warning('有绑定没填字段键')
-    return
+  const unassigned = rows.value.filter((r) => !r.fieldKey || !r.fieldKey.trim())
+  if (unassigned.length > 0) {
+    ElMessage.warning(`有 ${unassigned.length} 条还没指定字段，保存后这些位置不会生成内容`)
   }
   saving.value = true
   try {
@@ -485,9 +496,12 @@ async function save() {
       yPct: r.bindType === 'BOX' ? r.yPct : null,
       wPct: r.bindType === 'BOX' ? r.wPct : null,
       hPct: r.bindType === 'BOX' ? r.hPct : null,
-      t: r.bindType === 'CELL' ? r.t : null,
-      r: r.bindType === 'CELL' ? r.r : null,
-      c: r.bindType === 'CELL' ? r.c : null,
+      // CELL / TEXT 都要带位置；BOX 只认百分比
+      t: r.bindType === 'BOX' ? null : r.t,
+      r: r.bindType === 'BOX' ? null : r.r,
+      c: r.bindType === 'BOX' || r.bindType === 'TEXT' && r.t < 0 ? null : r.c,
+      charStart: r.bindType === 'TEXT' ? r.charStart : null,
+      charLen: r.bindType === 'TEXT' ? r.charLen : null,
     }))
     await saveLayoutFields(current.value.id, payload)
     ElMessage.success('绑定已保存')

@@ -5,6 +5,7 @@ import com.example.oa.business.document.entity.DocFieldDict;
 import com.example.oa.business.document.entity.DocFile;
 import com.example.oa.business.document.entity.DocLayoutField;
 import com.example.oa.business.document.entity.DocTemplate;
+import com.example.oa.business.document.detect.BlankAnchorScanner;
 import com.example.oa.business.document.extract.DirectionResolver;
 import com.example.oa.business.document.extract.DocGridParser;
 import com.example.oa.business.document.extract.model.GridCell;
@@ -55,6 +56,7 @@ public class TemplateDetectService {
     private static final int LABEL_MAX_LEN = 24;
 
     private final DocGridParser gridParser;
+    private final BlankAnchorScanner anchorScanner;
     private final FileStorageService fileStorageService;
     private final TemplateService templateService;
     private final DocFieldDictMapper fieldDictMapper;
@@ -77,9 +79,81 @@ public class TemplateDetectService {
                 Map<String, XWPFTableCell> cells = mapCells(doc, table.getIndex());
                 detectInTable(table, cells, labelToKey, result);
             }
+            // 表格外的段落：下划线、连续空白、"标签：" 三种形态都收
+            detectInParagraphs(doc, labelToKey, result);
         }
-        log.info("模板 {} 自动识别出 {} 个字段", templateId, result.size());
+        log.info("模板 {} 自动识别出 {} 个字段（{} 个段落锚点）", templateId, result.size(),
+                result.stream().filter(f -> DocLayoutField.BIND_TEXT.equals(f.getBindType())).count());
         return result;
+    }
+
+    /**
+     * 正文段落锚点。
+     * <p>
+     * 字段名在字典里查得到就带上 {@code field_key}，查不到也保留这条绑定——
+     * 位置上确实要填东西，让人在设置页指定字段，比"什么都不显示"有用。
+     */
+    private void detectInParagraphs(XWPFDocument doc, Map<String, String> labelToKey,
+                                    List<DocLayoutField> result) {
+        List<XWPFParagraph> bodyParagraphs = new ArrayList<>();
+        for (org.apache.poi.xwpf.usermodel.IBodyElement element : doc.getBodyElements()) {
+            if (element instanceof XWPFParagraph p) {
+                bodyParagraphs.add(p);
+            }
+        }
+
+        for (BlankAnchorScanner.Candidate anchor : anchorScanner.scan(doc)) {
+            String label = anchor.hasLabel() ? anchor.label() : null;
+            String key = label == null ? null
+                    : labelToKey.get(DirectionResolver.normalizeLabel(label));
+
+            DocLayoutField field = new DocLayoutField();
+            field.setFieldKey(key);
+            field.setLabel(label);
+            field.setBindType(DocLayoutField.BIND_TEXT);
+            // 正文段落 t=-1；单元格内的锚点带上表格行列，写回时按单元格处理
+            field.setT(anchor.tableIndex());
+            field.setR(anchor.row() >= 0 ? anchor.row() : anchor.paragraphIndex());
+            field.setC(anchor.col() >= 0 ? anchor.col() : null);
+            field.setCharStart(anchor.charStart());
+            field.setCharLen(anchor.charLen());
+            field.setContentTemplate(key == null ? null : "${" + key + "}");
+            field.setFontSize(BigDecimal.valueOf(12));
+            field.setBold(0);
+            field.setAlign("LEFT");
+            field.setColor("#000000");
+            field.setPage(1);
+
+            // 沿用锚点位置上那个 run 的样式，填进去的字才和模板一致（仅正文段落取得到）
+            if (anchor.tableIndex() < 0 && anchor.paragraphIndex() >= 0
+                    && anchor.paragraphIndex() < bodyParagraphs.size()) {
+                applyStyleFromRun(bodyParagraphs.get(anchor.paragraphIndex()), anchor.charStart(), field);
+            }
+            result.add(field);
+        }
+    }
+
+    /** 取锚点所在 run 的字号/加粗/字体/颜色作为默认样式 */
+    private void applyStyleFromRun(XWPFParagraph paragraph, int charStart, DocLayoutField field) {
+        int pos = 0;
+        for (XWPFRun run : paragraph.getRuns()) {
+            String text = run.text();
+            int end = pos + (text == null ? 0 : text.length());
+            if (charStart <= end) {
+                if (run.getFontSizeAsDouble() != null && run.getFontSizeAsDouble() > 0) {
+                    field.setFontSize(BigDecimal.valueOf(run.getFontSizeAsDouble()));
+                }
+                field.setBold(run.isBold() ? 1 : 0);
+                if (run.getFontFamily() != null && !run.getFontFamily().isBlank()) {
+                    field.setFontFamily(run.getFontFamily());
+                }
+                if (run.getColor() != null && !run.getColor().isBlank()) {
+                    field.setColor("#" + run.getColor());
+                }
+                return;
+            }
+            pos = end;
+        }
     }
 
     private void detectInTable(GridTable table, Map<String, XWPFTableCell> cells,

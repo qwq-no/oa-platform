@@ -13,15 +13,17 @@ import java.time.LocalDateTime;
 /**
  * 模板字段绑定。
  * <p>
- * 两种模式：{@code CELL} 写入表格单元格（版式由 Word 保证，优先用这个）；
- * {@code BOX} 在 PDF 指定百分比位置绘制（用于非表格的空白处）。
- * 两种模式共用同一套抽取结果，按 {@code field_key} 关联。
+ * 三种模式：{@code CELL} 写入表格单元格、{@code TEXT} 替换正文段落里的字符区间、
+ * {@code BOX} 在 PDF 指定百分比位置绘制。前两种由 Word 负责排版，优先用；
+ * BOX 只用于确实没有结构化落点的自由版式。
+ * 三种模式共用同一套抽取结果，按 {@code field_key} 关联。
  */
 @TableName("doc_layout_field")
 @Data
 public class DocLayoutField {
 
     public static final String BIND_CELL = "CELL";
+    public static final String BIND_TEXT = "TEXT";
     public static final String BIND_BOX = "BOX";
 
     @TableId(type = IdType.AUTO)
@@ -32,10 +34,14 @@ public class DocLayoutField {
     private String label;
     private String bindType;
 
-    /** CELL：表序号 / 逻辑行 / 逻辑起始列 */
+    /** CELL：表序号 / 逻辑行 / 逻辑起始列；TEXT：r=正文段落序号，t=-1 */
     private Integer t;
     private Integer r;
     private Integer c;
+
+    /** TEXT：段落内的字符起点与长度（相对 p.getText()） */
+    private Integer charStart;
+    private Integer charLen;
 
     /** BOX：百分比坐标 */
     private Integer page;

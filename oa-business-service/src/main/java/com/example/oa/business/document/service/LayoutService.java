@@ -8,6 +8,7 @@ import com.example.oa.business.document.entity.DocTemplate;
 import com.example.oa.business.document.mapper.DocExtractTaskMapper;
 import com.example.oa.business.document.mapper.DocLayoutFieldMapper;
 import com.example.oa.business.document.render.DocxCellWriter;
+import com.example.oa.business.document.render.DocxTextWriter;
 import com.example.oa.business.document.render.PdfLayoutRenderer;
 import com.example.oa.common.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
@@ -19,6 +20,7 @@ import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -39,6 +41,7 @@ public class LayoutService {
     private final ExtractService extractService;
     private final FileStorageService fileStorageService;
     private final DocxCellWriter cellWriter;
+    private final DocxTextWriter textWriter;
     private final PdfLayoutRenderer pdfLayoutRenderer;
     private final PdfConvertService pdfConvertService;
     private final RenderService renderService;
@@ -61,8 +64,7 @@ public class LayoutService {
         for (DocLayoutField field : fields) {
             field.setId(null);
             field.setTemplateId(templateId);
-            field.setBindType(DocLayoutField.BIND_CELL.equals(field.getBindType())
-                    ? DocLayoutField.BIND_CELL : DocLayoutField.BIND_BOX);
+            field.setBindType(normalizeBindType(field.getBindType()));
             field.setSortNo(index++);
             // 位置才是真正的唯一键：同一位置只保留一条绑定，后写的覆盖先写的
             if (field.getBindType() != null && DocLayoutField.BIND_CELL.equals(field.getBindType())
@@ -73,6 +75,15 @@ public class LayoutService {
                         .eq(DocLayoutField::getT, field.getT())
                         .eq(DocLayoutField::getR, field.getR())
                         .eq(DocLayoutField::getC, field.getC()));
+            }
+            // TEXT：同一段落同一位置只保留一条
+            if (DocLayoutField.BIND_TEXT.equals(field.getBindType())
+                    && field.getR() != null && field.getCharStart() != null) {
+                layoutFieldMapper.delete(new LambdaQueryWrapper<DocLayoutField>()
+                        .eq(DocLayoutField::getTemplateId, templateId)
+                        .eq(DocLayoutField::getBindType, DocLayoutField.BIND_TEXT)
+                        .eq(DocLayoutField::getR, field.getR())
+                        .eq(DocLayoutField::getCharStart, field.getCharStart()));
             }
             // 字段键为空 ⇒ 常量绑定：内容模板整段原样输出
             if ((field.getContentTemplate() == null || field.getContentTemplate().isBlank())
@@ -95,6 +106,12 @@ public class LayoutService {
             saved.add(field);
         }
         return saved;
+    }
+
+    private String normalizeBindType(String bindType) {        if (DocLayoutField.BIND_TEXT.equals(bindType)) {
+            return DocLayoutField.BIND_TEXT;
+        }
+        return DocLayoutField.BIND_CELL.equals(bindType) ? DocLayoutField.BIND_CELL : DocLayoutField.BIND_BOX;
     }
 
     @Transactional
@@ -150,6 +167,52 @@ public class LayoutService {
         }
         if (!cells.isEmpty()) {
             docx = cellWriter.write(docx, cells);
+        }
+
+        // 1.2) 文本锚点：正文段落用字符区间替换；单元格内的锚点改写整格文本。
+        //      两种都交给 Word 排版，不需要坐标。
+        List<DocxTextWriter.TextEdit> bodyEdits = new ArrayList<>();
+        Map<String, List<DocxTextWriter.TextEdit>> cellEdits = new LinkedHashMap<>();
+        Map<String, DocLayoutField> cellFieldByKey = new LinkedHashMap<>();
+        for (DocLayoutField f : fields) {
+            if (!DocLayoutField.BIND_TEXT.equals(f.getBindType()) || f.getR() == null
+                    || f.getCharStart() == null) {
+                continue;
+            }
+            String text = compose(f, values);
+            if (text.isBlank()) {
+                continue;
+            }
+            DocxTextWriter.TextEdit edit = new DocxTextWriter.TextEdit(f.getR(), f.getCharStart(),
+                    f.getCharLen() == null ? 0 : f.getCharLen(), text,
+                    f.getFontFamily(),
+                    f.getFontSize() == null ? null : f.getFontSize().floatValue(),
+                    f.getBold() == null ? null : Integer.valueOf(1).equals(f.getBold()),
+                    f.getColor());
+            if (f.getT() != null && f.getT() >= 0 && f.getC() != null) {
+                String key = f.getT() + "-" + f.getR() + "-" + f.getC();
+                cellEdits.computeIfAbsent(key, k -> new ArrayList<>()).add(edit);
+                cellFieldByKey.putIfAbsent(key, f);
+            } else {
+                bodyEdits.add(edit);
+            }
+        }
+        if (!bodyEdits.isEmpty()) {
+            docx = textWriter.write(docx, bodyEdits);
+        }
+        if (!cellEdits.isEmpty()) {
+            List<DocxTextWriter.CellEdit> cellEditsList = new ArrayList<>();
+            for (Map.Entry<String, List<DocxTextWriter.TextEdit>> entry : cellEdits.entrySet()) {
+                DocLayoutField f = cellFieldByKey.get(entry.getKey());
+                for (DocxTextWriter.TextEdit e : entry.getValue()) {
+                    cellEditsList.add(new DocxTextWriter.CellEdit(f.getT(), f.getR(), f.getC(),
+                            e.charStart(), e.charLen(), e.text(),
+                            f.getFontFamily(),
+                            f.getFontSize() == null ? null : f.getFontSize().floatValue(),
+                            Integer.valueOf(1).equals(f.getBold()), f.getColor()));
+                }
+            }
+            docx = textWriter.writeCells(docx, cellEditsList);
         }
 
         // 1.5) 底稿里若还留着 ${占位符}，一并渲染：允许"标了的用框、没标的用占位符"混用。
