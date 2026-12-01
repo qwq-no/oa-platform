@@ -76,9 +76,6 @@ public class DocLayoutField {
     private String align;
     private String color;
 
-    /** 1 = 生成时先用白色矩形盖住底稿原有内容，再写值 */
-    private Integer coverBg;
-
     private Integer sortNo;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
