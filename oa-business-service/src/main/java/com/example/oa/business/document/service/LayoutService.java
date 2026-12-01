@@ -275,8 +275,7 @@ public class LayoutService {
     private String compose(DocLayoutField field, Map<String, String> values) {
         String tpl = field.getContentTemplate();
         if (tpl == null || tpl.isBlank()) {
-            String value = field.getFieldKey() == null ? null
-                : values.get(DirectionResolver.normalizeKey(field.getFieldKey()));
+            String value = valueOf(values, field.getFieldKey());
             if (value == null || value.isBlank()) {
                 return "";
             }
@@ -287,15 +286,38 @@ public class LayoutService {
         if (field.getFieldKey() == null || field.getFieldKey().isBlank()) {
             return tpl;
         }
-        String token = "${" + DirectionResolver.normalizeKey(field.getFieldKey()) + "}";
-        if (!tpl.contains(token)) {
+        String key = DirectionResolver.normalizeKey(field.getFieldKey());
+        // 内容模板里用户可能写成 ${ContractNo}，按不区分大小写替换
+        java.util.regex.Pattern token = java.util.regex.Pattern.compile(
+                "\\$\\{" + java.util.regex.Pattern.quote(key) + "}",
+                java.util.regex.Pattern.CASE_INSENSITIVE);
+        java.util.regex.Matcher matcher = token.matcher(tpl);
+        if (!matcher.find()) {
             return tpl;
         }
-        String value = values.get(DirectionResolver.normalizeKey(field.getFieldKey()));
+        String value = valueOf(values, field.getFieldKey());
         if (value == null || value.isBlank()) {
             return "";
         }
-        return tpl.replace(token, value);
+        return matcher.replaceAll(java.util.regex.Matcher.quoteReplacement(value));
+    }
+
+    /** 取值时忽略大小写：历史数据里可能存成 bookingNo，字典/抽取统一成了 bookingno */
+    private String valueOf(Map<String, String> values, String fieldKey) {
+        if (fieldKey == null || fieldKey.isBlank()) {
+            return null;
+        }
+        String normalized = DirectionResolver.normalizeKey(fieldKey);
+        String direct = values.get(normalized);
+        if (direct != null) {
+            return direct;
+        }
+        for (Map.Entry<String, String> entry : values.entrySet()) {
+            if (DirectionResolver.normalizeKey(entry.getKey()).equals(normalized)) {
+                return entry.getValue();
+            }
+        }
+        return null;
     }
 
 }
