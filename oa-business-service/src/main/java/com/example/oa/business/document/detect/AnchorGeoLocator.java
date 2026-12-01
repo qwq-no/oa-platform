@@ -161,10 +161,12 @@ public class AnchorGeoLocator {
         return true;
     }
 
-    /** 空白格的标签：优先同一行左边最近的文字，其次正上方 */
+    /**
+     * 空白格的标签：优先同一行左边最近的文字；
+     * 其次看上方——多行表头（"Ocean Vessel" 换行写 "(船名)"）要把 2~3 行拼起来。
+     */
     private String labelFor(PdfTableGridExtractor.Cell cell, List<TextLine> lines) {
         TextLine left = null;
-        TextLine above = null;
         for (TextLine line : lines) {
             boolean sameRow = line.baseline() >= cell.y() - 2 && line.baseline() <= cell.y() + cell.h() + 2;
             if (sameRow && line.x2() <= cell.x() + 4 && line.x2() > cell.x() - 200) {
@@ -172,20 +174,61 @@ public class AnchorGeoLocator {
                     left = line;
                 }
             }
-            boolean sameCol = line.x1() >= cell.x() - 8 && line.x1() <= cell.x() + cell.w();
-            boolean justAbove = line.baseline() < cell.y() && cell.y() - line.baseline() < cell.h() + 24;
-            if (sameCol && justAbove) {
-                if (above == null || line.baseline() > above.baseline()) {
-                    above = line;
-                }
+        }
+        if (left != null) {
+            String text = cleanLabel(left.text());
+            if (text != null) {
+                return text;
             }
         }
-        TextLine pick = left != null ? left : above;
-        if (pick == null) {
+
+        // 上方多行表头：先取离格子最近的那行，然后只向上合并"与它左对齐"的行。
+        // 不能把所有横向重叠的行都拼进来，否则邻列的文字会串在一起。
+        List<TextLine> above = new ArrayList<>();
+        for (TextLine line : lines) {
+            if (line.baseline() >= cell.y() + 2) {
+                continue;
+            }
+            float gap = cell.y() - line.baseline();
+            if (gap > cell.h() * 2 + 60) {
+                continue;
+            }
+            float overlap = Math.min(line.x2(), cell.x() + cell.w()) - Math.max(line.x1(), cell.x());
+            if (overlap < Math.min(cell.w(), line.x2() - line.x1()) * 0.3f) {
+                continue;
+            }
+            above.add(line);
+        }
+        if (above.isEmpty()) {
             return null;
         }
-        String text = pick.text().replaceAll("[:：\\s]+$", "").trim();
-        if (text.isEmpty() || text.length() > 24) {
+        above.sort(java.util.Comparator.comparingDouble(TextLine::baseline).reversed());
+        TextLine nearest = above.get(0);
+        StringBuilder sb = new StringBuilder(nearest.text());
+        float cursorBaseline = nearest.baseline();
+        float anchorX1 = nearest.x1();
+        for (int i = 1; i < above.size() && sb.length() < 24; i++) {
+            TextLine line = above.get(i);
+            if (cursorBaseline - line.baseline() > 26f) {
+                break;
+            }
+            // 必须和已合并的部分左对齐，才算同一列的续行
+            if (Math.abs(line.x1() - anchorX1) > 24f) {
+                continue;
+            }
+            sb.insert(0, line.text().trim() + " ");
+            cursorBaseline = line.baseline();
+        }
+        return cleanLabel(sb.toString());
+    }
+
+    /** 标签清洗：去尾部冒号、限长 */
+    private String cleanLabel(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String text = raw.replaceAll("[:：\\s]+$", "").trim();
+        if (text.isEmpty() || text.length() > 28) {
             return null;
         }
         return text;

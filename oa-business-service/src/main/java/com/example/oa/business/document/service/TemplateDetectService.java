@@ -132,8 +132,13 @@ public class TemplateDetectService {
                 f.setPage(1);
             }
         }
-        log.info("模板 {} 自动识别出 {} 个字段（{} 个段落锚点）", templateId, result.size(),
-                result.stream().filter(f -> DocLayoutField.BIND_TEXT.equals(f.getBindType())).count());
+        // 按"页面 → 从上到下 → 从左到右"排序：编号要和人在纸上读的顺序一致，
+        // 否则会出现 8 在左上、9 在右下这种乱序
+        result.sort(java.util.Comparator
+                .comparingInt((DocLayoutField f) -> f.getPage() == null ? 1 : f.getPage())
+                .thenComparingDouble(f -> f.getPosY() == null ? 0d : f.getPosY().doubleValue())
+                .thenComparingDouble(f -> f.getPosX() == null ? 0d : f.getPosX().doubleValue()));
+        log.info("模板 {} 自动识别出 {} 个锚点", templateId, result.size());
         return result;
     }
 
