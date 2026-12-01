@@ -660,15 +660,18 @@ function startDrag(event, a) {
   selectRow(a.index)
   const row = rows.value[a.index]
   const preview = fieldsPreview.value
-  const sx = event.clientX
-  const sy = event.clientY
+  // 用"指针在页面坐标系里的百分比"做基准：自动滚屏时画布在动，这个值也会变，
+  // 框才会跟着画面一起长，而不是被屏幕落下
+  const from = (preview && preview.toPercent(event)) || { xPct: 0, yPct: 0 }
   const ox = Number(row.xPct) || 0
   const oy = Number(row.yPct) || 0
   const w = Number(row.wPct) || 10
   const h = Number(row.hPct) || 2
 
   const onMove = (e) => {
-    const d = preview ? preview.deltaPercent(e.clientX - sx, e.clientY - sy) : { dxPct: 0, dyPct: 0 }
+    const to = preview && preview.toPercent(e)
+    if (!to) return
+    const d = { dxPct: to.xPct - from.xPct, dyPct: to.yPct - from.yPct }
     const dx = d.dxPct
     const dy = d.dyPct
     row.xPct = clampRange(round2(ox + dx), 0, Math.max(0, 100 - w))
@@ -688,8 +691,7 @@ function startResize(event, a, dir = 'se') {
   selectRow(a.index)
   const row = rows.value[a.index]
   const preview = fieldsPreview.value
-  const sx = event.clientX
-  const sy = event.clientY
+  const from = (preview && preview.toPercent(event)) || { xPct: 0, yPct: 0 }
   const ow = Number(row.wPct) || 10
   const oh = Number(row.hPct) || 2
   const ox = Number(row.xPct) || 0
@@ -698,7 +700,9 @@ function startResize(event, a, dir = 'se') {
   const MIN_H = 1
 
   const onMove = (e) => {
-    const d = preview ? preview.deltaPercent(e.clientX - sx, e.clientY - sy) : { dxPct: 0, dyPct: 0 }
+    const to = preview && preview.toPercent(e)
+    if (!to) return
+    const d = { dxPct: to.xPct - from.xPct, dyPct: to.yPct - from.yPct }
     let x = ox
     let y = oy
     let w = ow

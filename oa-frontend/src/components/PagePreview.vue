@@ -147,8 +147,8 @@ watch(() => props.src, () => {
  * 拖拽到边缘时自动滚屏：指针越靠边滚得越快，往回拉就停。
  * 拖框 / 拖角时由父组件开，收手时关。
  */
-const EDGE_BAND = 56
-const MAX_SPEED = 18
+const EDGE_BAND = 48
+const MAX_SPEED = 7
 
 let edgeRAF = null
 let lastPointer = null
