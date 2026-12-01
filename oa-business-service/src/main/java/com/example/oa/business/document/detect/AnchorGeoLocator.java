@@ -49,6 +49,148 @@ public class AnchorGeoLocator {
      *
      * @return 成功定位的数量
      */
+    /**
+     * 从 PDF 几何反推锚点：找出所有"空白格子"，给每个空白格配一个标签
+     * （取它左边同一行的文字，没有就取它上方的文字）。
+     * <p>
+     * 这条路不依赖 docx 的表格结构，所以像"嵌套表 + 标签分散"的托书也能全覆盖。
+     */
+    public List<DocLayoutField> detectCellAnchors(byte[] docx, String fileName) {
+        List<DocLayoutField> out = new ArrayList<>();
+        byte[] pdf;
+        try {
+            pdf = pdfConvertService.docxToPdf(docx,
+                    (fileName == null ? "template" : fileName) + ".docx");
+        } catch (Exception e) {
+            log.warn("反推格子锚点时转 PDF 失败: {}", e.getMessage());
+            return out;
+        }
+        try (PDDocument doc = Loader.loadPDF(pdf)) {
+            List<PageText> pages = extractPages(doc);
+            for (PageText page : pages) {
+                List<TextLine> lines = groupLines(page.positions());
+                float pageArea = page.width() * page.height();
+                for (PdfTableGridExtractor.Cell cell : page.cells()) {
+                    if (cell.w() < 16 || cell.h() < 8 || cell.w() * cell.h() > pageArea * 0.25f) {
+                        continue;
+                    }
+                    if (!isCellEmpty(cell, page.positions())) {
+                        continue;
+                    }
+                    String label = labelFor(cell, lines);
+                    if (label == null || label.isBlank()) {
+                        continue;
+                    }
+                    DocLayoutField field = new DocLayoutField();
+                    field.setLabel(label);
+                    field.setBindType(DocLayoutField.BIND_BOX);
+                    field.setPage(page.pageNumber());
+                    float inset = 1.5f;
+                    field.setPosX(pct(cell.x() + inset, page.width()));
+                    field.setPosY(pct(cell.y() + inset, page.height()));
+                    field.setPosW(pct(Math.max(12f, cell.w() - inset * 2), page.width()));
+                    field.setPosH(pct(Math.max(8f, cell.h() - inset * 2), page.height()));
+                    float perLine = 9f * 1.35f;
+                    field.setLineRows(Math.max(1, (int) Math.floor((cell.h() - 3f) / perLine)));
+                    field.setFontSize(BigDecimal.valueOf(10));
+                    field.setBold(0);
+                    field.setAlign("LEFT");
+                    field.setColor("#000000");
+                    out.add(field);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("反推格子锚点失败: {}", e.getMessage());
+        }
+        return out;
+    }
+
+    /** 一行文字（同一基线上的若干字块） */
+    private record TextLine(String text, float x1, float x2, float baseline) {
+    }
+
+    private List<TextLine> groupLines(List<TextPosition> positions) {
+        Map<Integer, List<TextPosition>> byLine = new LinkedHashMap<>();
+        for (TextPosition tp : positions) {
+            if (tp.getUnicode() == null || tp.getUnicode().isBlank()) {
+                continue;
+            }
+            byLine.computeIfAbsent(Math.round(tp.getYDirAdj() / 3f), k -> new ArrayList<>()).add(tp);
+        }
+        List<TextLine> lines = new ArrayList<>();
+        for (List<TextPosition> group : byLine.values()) {
+            group.sort(java.util.Comparator.comparingDouble(TextPosition::getXDirAdj));
+            // 同一行里隔得远的字块属于不同格子，要切成段，否则标签会串成
+            // "OceanVesselETD" 这种一堆格子拼在一起的怪名字
+            List<TextPosition> run = new ArrayList<>();
+            float lastEnd = -1;
+            for (TextPosition tp : group) {
+                if (!run.isEmpty() && tp.getXDirAdj() - lastEnd > 10f) {
+                    lines.add(toLine(run));
+                    run = new ArrayList<>();
+                }
+                run.add(tp);
+                lastEnd = tp.getXDirAdj() + tp.getWidthDirAdj();
+            }
+            if (!run.isEmpty()) {
+                lines.add(toLine(run));
+            }
+        }
+        return lines;
+    }
+
+    private TextLine toLine(List<TextPosition> run) {
+        StringBuilder sb = new StringBuilder();
+        run.forEach(tp -> sb.append(tp.getUnicode()));
+        TextPosition first = run.get(0);
+        TextPosition last = run.get(run.size() - 1);
+        return new TextLine(sb.toString().trim(), first.getXDirAdj(),
+                last.getXDirAdj() + last.getWidthDirAdj(), first.getYDirAdj());
+    }
+
+    private boolean isCellEmpty(PdfTableGridExtractor.Cell cell, List<TextPosition> positions) {
+        for (TextPosition tp : positions) {
+            if (tp.getUnicode() == null || tp.getUnicode().isBlank()) {
+                continue;
+            }
+            float cx = tp.getXDirAdj() + tp.getWidthDirAdj() / 2;
+            if (cell.contains(cx, tp.getYDirAdj())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 空白格的标签：优先同一行左边最近的文字，其次正上方 */
+    private String labelFor(PdfTableGridExtractor.Cell cell, List<TextLine> lines) {
+        TextLine left = null;
+        TextLine above = null;
+        for (TextLine line : lines) {
+            boolean sameRow = line.baseline() >= cell.y() - 2 && line.baseline() <= cell.y() + cell.h() + 2;
+            if (sameRow && line.x2() <= cell.x() + 4 && line.x2() > cell.x() - 200) {
+                if (left == null || line.x2() > left.x2()) {
+                    left = line;
+                }
+            }
+            boolean sameCol = line.x1() >= cell.x() - 8 && line.x1() <= cell.x() + cell.w();
+            boolean justAbove = line.baseline() < cell.y() && cell.y() - line.baseline() < cell.h() + 24;
+            if (sameCol && justAbove) {
+                if (above == null || line.baseline() > above.baseline()) {
+                    above = line;
+                }
+            }
+        }
+        TextLine pick = left != null ? left : above;
+        if (pick == null) {
+            return null;
+        }
+        String text = pick.text().replaceAll("[:：\\s]+$", "").trim();
+        if (text.isEmpty() || text.length() > 24) {
+            return null;
+        }
+        return text;
+    }
+
     public int locate(byte[] docx, List<DocLayoutField> fields, String fileName) {
         List<DocLayoutField> targets = fields.stream()
                 .filter(f -> f.getLabel() != null && !f.getLabel().isBlank())
@@ -370,6 +512,9 @@ public class AnchorGeoLocator {
             field.setPosY(pct(c.y() + inset, hit.pageHeight()));
             field.setPosW(pct(Math.max(12f, c.w() - inset * 2), hit.pageWidth()));
             field.setPosH(pct(Math.max(8f, c.h() - inset * 2), hit.pageHeight()));
+            // 行数按格子高度给足：框有多大就能写多少行，值长了自动换行
+            float perLine = Math.max(9f, hit.lineHeight() * 1.35f);
+            field.setLineRows(Math.max(1, (int) Math.floor((c.h() - 3f) / perLine)));
             return;
         }
         float x = hit.labelEndX() + GAP;

@@ -93,11 +93,41 @@ public class TemplateDetectService {
             log.warn("坐标反查异常，锚点将没有纸面位置: {}", e.getMessage());
         }
 
+        // 再从几何反推一批：所有空白格子 + 它们左边/上方的标签。
+        // 这条不依赖 docx 表格结构，嵌套表、标签分散的表单也能覆盖。
+        try {
+            List<DocLayoutField> fromCells = geoLocator.detectCellAnchors(bytes, template.getName());
+            java.util.Set<String> existing = new java.util.HashSet<>();
+            for (DocLayoutField f : result) {
+                if (f.getLabel() != null) {
+                    existing.add(DirectionResolver.normalizeLabel(f.getLabel()));
+                }
+            }
+            int added = 0;
+            for (DocLayoutField f : fromCells) {
+                if (f.getLabel() == null || existing.contains(DirectionResolver.normalizeLabel(f.getLabel()))) {
+                    continue;
+                }
+                // 用字典给字段键兜底
+                String key = labelToKey.get(DirectionResolver.normalizeLabel(f.getLabel()));
+                f.setFieldKey(key);
+                f.setContentTemplate(key == null ? null : "${" + key + "}");
+                result.add(f);
+                existing.add(DirectionResolver.normalizeLabel(f.getLabel()));
+                added++;
+            }
+            log.info("模板 {} 从空白格子反推出 {} 个锚点", templateId, added);
+        } catch (Exception e) {
+            log.warn("格子反推锚点失败: {}", e.getMessage());
+        }
+
         // 统一成坐标锚点（红线）：位置由预览里的百分比决定，生成时按坐标绘制。
         // 单元格/段落那套结构坐标不再作为锚点产出，避免两套位置并存、看起来"都对不准"。
         for (DocLayoutField f : result) {
             f.setBindType(DocLayoutField.BIND_BOX);
-            f.setLineRows(1);
+            if (f.getLineRows() == null || f.getLineRows() < 1) {
+                f.setLineRows(1);
+            }
             if (f.getPage() == null) {
                 f.setPage(1);
             }
@@ -202,10 +232,10 @@ public class TemplateDetectService {
                 continue;
             }
             String key = labelToKey.get(label);
-            if (key == null) {
-                continue; // 字典里没有的标签先不猜，避免造出一堆空字段
-            }
-            DocLayoutField field = build(table.getIndex(), valueCell, key, cell.getText(), "${" + key + "}");
+            // 字典查不到也保留：位置上确实要填东西，让用户在设置页指定字段，
+            // 比"整张表只识别出两三个"好（现在主流程是坐标框，字段名可以后补）
+            DocLayoutField field = build(table.getIndex(), valueCell, key, cell.getText(),
+                    key == null ? null : "${" + key + "}");
             applyStyleFrom(cells, valueCell, field, cell);
             result.add(field);
         }
