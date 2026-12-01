@@ -130,7 +130,7 @@ try {
         Write-Host ("  模板 id=" + $templateId + "（不重复上传）")
     } else {
         $code = 'TPL-E2E'
-        $tplResp = Upload '/document/templates' (Join-Path $Fixtures 'sample-template.docx') @{
+        $tplResp = Upload '/document/templates' (Join-Path $Fixtures 'sample-template-clean.docx') @{
             code    = $code
             name    = 'E2E 模板'
             docType = 'CONTRACT'

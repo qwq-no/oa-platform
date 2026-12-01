@@ -5,6 +5,7 @@ import com.example.oa.business.document.entity.DocExtractResult;
 import com.example.oa.business.document.entity.DocExtractTask;
 import com.example.oa.business.document.entity.DocFieldDict;
 import com.example.oa.business.document.entity.DocFile;
+import com.example.oa.business.document.entity.DocLayoutField;
 import com.example.oa.business.document.entity.DocTemplate;
 import com.example.oa.business.document.extract.DirectionResolver;
 import com.example.oa.business.document.extract.DocGridParser;
@@ -18,6 +19,7 @@ import com.example.oa.business.document.extract.model.GridTable;
 import com.example.oa.business.document.mapper.DocExtractResultMapper;
 import com.example.oa.business.document.mapper.DocExtractTaskMapper;
 import com.example.oa.business.document.mapper.DocFieldDictMapper;
+import com.example.oa.business.document.mapper.DocLayoutFieldMapper;
 import com.example.oa.business.document.vo.ExtractItemVO;
 import com.example.oa.business.document.vo.ExtractResultVO;
 import com.example.oa.business.feign.DocumentAiClient;
@@ -63,6 +65,7 @@ public class ExtractService {
     private final DocFieldDictMapper fieldDictMapper;
     private final FileStorageService fileStorageService;
     private final TemplateService templateService;
+    private final DocLayoutFieldMapper layoutFieldMapper;
     private final DocGridParser gridParser;
     private final DirectionResolver directionResolver;
     private final RuleFieldExtractor ruleFieldExtractor;
@@ -113,7 +116,7 @@ public class ExtractService {
             List<GridTable> tables = model.getTables();
 
             Map<String, DocFieldDict> dict = loadDict(docType);
-            List<String> fieldKeys = templateService.fieldKeysOf(template);
+            List<String> fieldKeys = requiredFieldKeys(template);
             List<FieldSpec> specs = buildSpecs(fieldKeys, dict);
 
             Set<String> knownLabels = new LinkedHashSet<>();
@@ -373,6 +376,24 @@ public class ExtractService {
             log.warn("语义配对调用失败，回退为未识别: {}", e.getMessage());
         }
         return hits;
+    }
+
+    /**
+     * 要抽哪些字段：模板占位符 ${x} + 模板里绑定的坐标框字段键。
+     * <p>
+     * 现在主流程是"底稿 + 坐标框"，底稿上已经没有占位符了，
+     * 只认占位符会导致新模板一个字段都抽不出来。
+     */
+    private List<String> requiredFieldKeys(DocTemplate template) {
+        Set<String> keys = new LinkedHashSet<>(templateService.fieldKeysOf(template));
+        List<DocLayoutField> fields = layoutFieldMapper.selectList(new LambdaQueryWrapper<DocLayoutField>()
+                .eq(DocLayoutField::getTemplateId, template.getId()));
+        for (DocLayoutField f : fields) {
+            if (f.getFieldKey() != null && !f.getFieldKey().isBlank()) {
+                keys.add(f.getFieldKey());
+            }
+        }
+        return new ArrayList<>(keys);
     }
 
     private Map<String, DocFieldDict> loadDict(String docType) {

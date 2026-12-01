@@ -68,8 +68,10 @@ class SignServiceTest {
 
     @Test
     void 先盖章后签名_验签仍通过() throws Exception {
+        // 新签名：page, xPct, yPct, widthMm, heightMm, diameterPct(兜底), opacity
         byte[] stamped = stampService.stamp(emptyPdf(), sealPng(), 1,
-                new BigDecimal("60"), new BigDecimal("55"), new BigDecimal("12"), new BigDecimal("0.9"));
+                new BigDecimal("60"), new BigDecimal("55"),
+                new BigDecimal("42"), new BigDecimal("42"), null, new BigDecimal("0.9"));
 
         assertThat(stamped.length).isGreaterThan(500);
 

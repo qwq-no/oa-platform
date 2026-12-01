@@ -48,8 +48,10 @@ public class TemplateService {
         try (InputStream in = Files.newInputStream(fileStorageService.pathOf(stored))) {
             keys = PlaceholderParser.parse(in);
         }
+        // 现在的主流程是"底稿 + 坐标框"，底稿上不一定有占位符：
+        // 没有占位符也允许建模板，字段名录由坐标框上的 fieldKey 决定。
         if (keys.isEmpty()) {
-            throw new com.example.oa.common.exception.BusinessException("模板里没有找到 ${xxx} 占位符");
+            log.info("模板 {} 没有 ${xxx} 占位符，字段名录将来自坐标框绑定", code);
         }
 
         // 占位符 → 字段键；M2 先按同名映射，后续可在前端改成显式别名

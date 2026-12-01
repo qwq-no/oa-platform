@@ -47,7 +47,7 @@
                   <PagePreview ref="fieldsPreview" :src="previewUrl">
                     <template v-for="a in anchorsOnPage" :key="a.key">
                       <div
-                        v-if="a.bindType === 'BOX' || showStructural || a.index === selectedIndex"
+                        v-if="true"
                         class="anchor-box"
                         :class="{ inactive: !a.fieldKey, active: a.index === selectedIndex, readonly: a.bindType !== 'BOX' }"
                         :style="anchorStyle(a)"
@@ -64,7 +64,6 @@
                   <p class="hint">
                     滚轮缩放，按住拖动平移（不会把图拖出可视区）；红框 = 坐标框（可拖可缩放，按它绘制）
                   </p>
-                  <el-checkbox v-model="showStructural" size="small">显示全部结构锚点框</el-checkbox>
                 </el-col>
 
                 <el-col :span="12">
@@ -91,54 +90,15 @@
                       </template>
                     </el-table-column>
 
-                    <el-table-column label="绑定" width="86">
+                    <el-table-column label="位置（%）" width="260">
                       <template #default="{ row }">
-                        <el-select v-model="row.bindType" size="small">
-                          <el-option label="坐标框" value="BOX" />
-                          <el-option label="段落" value="TEXT" />
-                          <el-option label="单元格" value="CELL" />
-                        </el-select>
-                      </template>
-                    </el-table-column>
-
-                    <el-table-column label="位置" width="260">
-                      <template #default="{ row }">
-                        <template v-if="row.bindType === 'CELL'">
-                          <el-select
-                            size="small"
-                            filterable
-                            placeholder="选单元格"
-                            :model-value="cellKeyOf(row)"
-                            @update:model-value="(v) => applyCell(row, v)"
-                          >
-                            <el-option
-                              v-for="cell in grid"
-                              :key="cellKey(cell)"
-                              :label="cellOptionLabel(cell)"
-                              :value="cellKey(cell)"
-                            />
-                          </el-select>
-                                                  </template>
-                        <template v-else-if="row.bindType === 'TEXT'">
-                          <div class="box-inputs">
-                            <el-input-number v-model="row.r" :min="0" size="small" controls-position="right" />
-                            <el-input-number v-model="row.charStart" :min="0" size="small" controls-position="right" />
-                            <el-input-number v-model="row.charLen" :min="0" size="small" controls-position="right" />
-                          </div>
-                          <div class="pos-mini">
-                            段落 / 字符起 / 替换长 ·
-                            <el-button link type="primary" size="small" @click="convertToBox(row)">转坐标框</el-button>
-                          </div>
-                        </template>
-                        <template v-else>
-                          <div class="box-inputs">
-                            <el-input-number v-model="row.xPct" :min="0" :max="100" size="small" controls-position="right" />
-                            <el-input-number v-model="row.yPct" :min="0" :max="100" size="small" controls-position="right" />
-                            <el-input-number v-model="row.wPct" :min="1" :max="100" size="small" controls-position="right" />
-                            <el-input-number v-model="row.hPct" :min="1" :max="100" size="small" controls-position="right" />
-                          </div>
-                          <div class="pos-mini">x / y / 宽 / 高（%）</div>
-                        </template>
+                        <div class="box-inputs">
+                          <el-input-number v-model="row.xPct" :min="0" :max="100" size="small" controls-position="right" />
+                          <el-input-number v-model="row.yPct" :min="0" :max="100" size="small" controls-position="right" />
+                          <el-input-number v-model="row.wPct" :min="1" :max="100" size="small" controls-position="right" />
+                          <el-input-number v-model="row.hPct" :min="1" :max="100" size="small" controls-position="right" />
+                        </div>
+                        <div class="pos-mini">x / y / 宽 / 高</div>
                       </template>
                     </el-table-column>
 
