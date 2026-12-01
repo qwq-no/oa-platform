@@ -677,9 +677,11 @@ function startDrag(event, a) {
   const onUp = () => {
     window.removeEventListener('mousemove', onMove)
     window.removeEventListener('mouseup', onUp)
+    preview?.stopEdgeScroll?.()
   }
   window.addEventListener('mousemove', onMove)
   window.addEventListener('mouseup', onUp)
+  preview?.startEdgeScroll?.()
 }
 
 function startResize(event, a, dir = 'se') {
@@ -723,9 +725,11 @@ function startResize(event, a, dir = 'se') {
   const onUp = () => {
     window.removeEventListener('mousemove', onMove)
     window.removeEventListener('mouseup', onUp)
+    preview?.stopEdgeScroll?.()
   }
   window.addEventListener('mousemove', onMove)
   window.addEventListener('mouseup', onUp)
+  preview?.startEdgeScroll?.()
 }
 
 function clampRange(v, min, max) {
@@ -890,6 +894,7 @@ function startMove(event) {
   const onUp = () => {
     window.removeEventListener('mousemove', onMove)
     window.removeEventListener('mouseup', onUp)
+    preview?.stopEdgeScroll?.()
   }
   window.addEventListener('mousemove', onMove)
   window.addEventListener('mouseup', onUp)

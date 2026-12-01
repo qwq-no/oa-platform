@@ -31,6 +31,8 @@ async function main() {
   const profile = await mkdtemp(join(tmpdir(), 'oa-anchor-'))
   const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${PORT}`,
     `--user-data-dir=${profile}`, '--no-first-run', '--disable-gpu',
+    '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows', '--disable-features=CalculateNativeWinOcclusion',
     '--window-size=1600,1000', 'about:blank'], { stdio: 'ignore' })
   let ws
   const errors = []
@@ -105,6 +107,37 @@ async function main() {
     await drag(box2.left + box2.width / 2, box2.top + box2.height / 2, 30, 0)
     const afterCenter = await read()
     console.log('拖中心后: ' + JSON.stringify(afterCenter))
+
+    // 3) 边缘自动滚屏：先放大，再把指针压到可视区右边缘停一会儿
+    const ppBox = JSON.parse(await evalJs(`(() => {
+      const r = document.querySelector('.pp-box').getBoundingClientRect();
+      return JSON.stringify({ left: r.left, top: r.top, right: r.right, bottom: r.bottom }); })()`))
+    const cx = (ppBox.left + ppBox.right) / 2
+    const cy = (ppBox.top + ppBox.bottom) / 2
+    for (let i = 0; i < 4; i++) {
+      await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: cx, y: cy, deltaX: 0, deltaY: -160 })
+      await sleep(120)
+    }
+    const transformOf = () => evalJs(`document.querySelector('.pp-transform').style.transform`)
+    const before = await transformOf()
+    const box3 = JSON.parse(await evalJs(`(() => {
+      const el = document.querySelector('.anchor-box');
+      const r = el.getBoundingClientRect();
+      return JSON.stringify({ left: r.left, top: r.top, width: r.width, height: r.height }); })()`))
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box3.left + box3.width - 1, y: box3.top + box3.height / 2, button: 'left', buttons: 1, clickCount: 1 })
+    const fromX = box3.left + box3.width - 1
+    const toX = ppBox.right - 10
+    const midY = box3.top + box3.height / 2
+    for (let i = 1; i <= 12; i++) {
+      const x = fromX + ((toX - fromX) * i) / 12
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y: midY, button: 'left', buttons: 1 })
+      await sleep(40)
+    }
+    await sleep(700)
+    const after = await transformOf()
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: ppBox.right - 10, y: box3.top + box3.height / 2, button: 'left', clickCount: 1 })
+    console.log('放大后 transform: ' + before + ' -> ' + after)
+    const scrolled = before !== after
 
     const edgeChangedWidth = parseFloat(afterEdge.w) > parseFloat(box.w)
     const centerMoved = parseFloat(afterCenter.x) > parseFloat(afterEdge.x)

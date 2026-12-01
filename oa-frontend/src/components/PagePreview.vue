@@ -143,7 +143,61 @@ watch(() => props.src, () => {
   requestAnimationFrame(recalc)
 })
 
-defineExpose({ reset, toPercent, deltaPercent, recalc, zoom })
+/**
+ * 拖拽到边缘时自动滚屏：指针越靠边滚得越快，往回拉就停。
+ * 拖框 / 拖角时由父组件开，收手时关。
+ */
+const EDGE_BAND = 56
+const MAX_SPEED = 18
+
+let edgeRAF = null
+let lastPointer = null
+
+function trackPointer(e) {
+  lastPointer = { x: e.clientX, y: e.clientY }
+}
+
+/** 越靠边越快（平方曲线），避免一进边缘就猛地窜出去 */
+function edgeSpeed(depth) {
+  const t = Math.max(0, Math.min(1, depth / EDGE_BAND))
+  return t * t * MAX_SPEED
+}
+
+function applyEdgeScroll() {
+  const b = box.value
+  if (!b || !lastPointer) return
+  const r = b.getBoundingClientRect()
+  const p = lastPointer
+  let dx = 0
+  let dy = 0
+  if (p.x < r.left + EDGE_BAND) dx = edgeSpeed(EDGE_BAND - (p.x - r.left))
+  else if (p.x > r.right - EDGE_BAND) dx = -edgeSpeed(EDGE_BAND - (r.right - p.x))
+  if (p.y < r.top + EDGE_BAND) dy = edgeSpeed(EDGE_BAND - (p.y - r.top))
+  else if (p.y > r.bottom - EDGE_BAND) dy = -edgeSpeed(EDGE_BAND - (r.bottom - p.y))
+  if (!dx && !dy) return
+  panX.value += dx
+  panY.value += dy
+  recalc()
+}
+
+function startEdgeScroll() {
+  if (edgeRAF) return
+  window.addEventListener('mousemove', trackPointer)
+  const tick = () => {
+    applyEdgeScroll();
+    edgeRAF = requestAnimationFrame(tick);
+  }
+  edgeRAF = requestAnimationFrame(tick)
+}
+
+function stopEdgeScroll() {
+  if (edgeRAF) cancelAnimationFrame(edgeRAF)
+  edgeRAF = null
+  lastPointer = null
+  window.removeEventListener('mousemove', trackPointer)
+}
+
+defineExpose({ reset, toPercent, deltaPercent, recalc, zoom, startEdgeScroll, stopEdgeScroll })
 </script>
 
 <style scoped>
