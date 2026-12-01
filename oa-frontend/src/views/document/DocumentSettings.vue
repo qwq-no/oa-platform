@@ -68,8 +68,7 @@
 
                 <el-col :span="12">
                   <div class="toolbar">
-<el-button size="small" type="primary" @click="addRow">新增字段</el-button>
-                    <el-button size="small" @click="addBoxRow">新增定位框</el-button>
+<el-button size="small" type="primary" @click="addBoxRow">新增字段</el-button>
                     <el-button size="small" :loading="detecting" @click="runDetect">自动识别</el-button>
                     <el-button size="small" type="success" :loading="saving" @click="save">保存</el-button>
                     <el-button size="small" :disabled="!canUndo" @click="undo">撤回</el-button>
@@ -633,8 +632,6 @@ const anchorsOnPage = computed(() =>
 )
 
 const selectedIndex = ref(-1)
-/** 结构锚点（单元格/段落）默认不画框：它们的位置由文档结构决定，画出来只会跟坐标框混淆 */
-const showStructural = ref(false)
 
 // ---------- 撤销：以"保存"为基准 ----------
 // 保存 = 落盘，之后栈清空，所以最多只能退回上一次保存时的样子；
@@ -785,25 +782,6 @@ function onBoxMouseDown(event, a) {
   }
 }
 
-/** 把结构锚点转成坐标框：按预览位置绘制，不再写回文档结构 */
-function convertToBox(row) {
-  markUndo()
-  row.bindType = 'BOX'
-  if (row.xPct == null || row.yPct == null) {
-    row.xPct = 40
-    row.yPct = 50
-    row.wPct = 22
-    row.hPct = 3
-  }
-  if (row.page == null) row.page = 1
-  row.t = null
-  row.r = null
-  row.c = null
-  row.charStart = null
-  row.charLen = null
-  ElMessage.success('已转为坐标框：按预览位置绘制到 PDF')
-}
-
 function startDrag(event, a) {
   selectRow(a.index)
   const row = rows.value[a.index]
@@ -936,54 +914,6 @@ function addBoxRow() {
 function resetView() {
   fieldsPreview.value?.reset()
 }
-function cellKey(cell) {
-  return `t${cell.t}r${cell.r}c${cell.c}`
-}
-
-function cellOptionLabel(cell) {
-  const text = (cell.text || '').replace(/\s+/g, ' ').slice(0, 16)
-  return `${text || '（空）'} · ${cellKey(cell)}`
-}
-
-function cellKeyOf(row) {
-  if (row.t == null || row.r == null || row.c == null) return undefined
-  return `t${row.t}r${row.r}c${row.c}`
-}
-
-function applyCell(row, key) {
-  const m = /^t(\d+)r(\d+)c(\d+)$/.exec(key || '')
-  if (!m) return
-  row.t = Number(m[1])
-  row.r = Number(m[2])
-  row.c = Number(m[3])
-}
-
-function addRow() {
-  markUndo()
-  rows.value.push({
-    fieldKey: '',
-    bindType: 'CELL',
-    t: 0,
-    r: rows.value.length,
-    c: 1,
-    charStart: 0,
-    charLen: 0,
-    xPct: 40,
-    yPct: 60,
-    wPct: 20,
-    hPct: 4,
-    lineRows: 1,
-    fontSize: 12,
-    align: 'LEFT',
-    color: '#000000',
-    bold: false,
-    leftText: '',
-    rightText: '',
-    literalText: '',
-    contentTemplate: '',
-  })
-}
-
 
 async function save() {
   const unassigned = rows.value.filter((r) => !r.fieldKey || !r.fieldKey.trim())

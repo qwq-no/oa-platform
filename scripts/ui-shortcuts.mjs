@@ -88,6 +88,18 @@ async function main() {
     console.log(`初始表格行数 ${before}`)
     check('页面加载出字段行', before > 0, `rows=${before}`)
 
+    // 0) 新增字段 → 行数 +1 → Ctrl+Z 撤回（顺带验证按钮只有一个、不是重复的）
+    const addBtns = await evalJs(`Array.from(document.querySelectorAll('.toolbar button'))
+      .filter(b => /新增/.test(b.textContent)).map(b => b.textContent.trim()).join('|')`)
+    check('只有一个新增按钮', addBtns === '新增字段', `按钮=${addBtns}`)
+    await evalJs(`Array.from(document.querySelectorAll('.toolbar button'))
+      .find(b => b.textContent.trim() === '新增字段').click()`)
+    await sleep(400)
+    check('新增字段加一行', (await rowCount()) === before + 1, `rows=${await rowCount()}`)
+    await key('z', { ctrlKey: true })
+    await sleep(400)
+    check('Ctrl+Z 撤回新增', (await rowCount()) === before, `rows=${await rowCount()}`)
+
     // 1) 选中一个框 → Delete 删掉
     await evalJs(`document.querySelector('.anchor-box').dispatchEvent(new MouseEvent('mousedown', {bubbles: true}))`)
     await sleep(200)
