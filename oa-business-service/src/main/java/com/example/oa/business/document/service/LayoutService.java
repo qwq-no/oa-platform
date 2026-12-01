@@ -5,6 +5,7 @@ import com.example.oa.business.document.entity.DocExtractTask;
 import com.example.oa.business.document.entity.DocFile;
 import com.example.oa.business.document.entity.DocLayoutField;
 import com.example.oa.business.document.entity.DocTemplate;
+import com.example.oa.business.document.extract.DirectionResolver;
 import com.example.oa.business.document.mapper.DocExtractTaskMapper;
 import com.example.oa.business.document.mapper.DocLayoutFieldMapper;
 import com.example.oa.business.document.render.DocxCellWriter;
@@ -64,6 +65,9 @@ public class LayoutService {
         for (DocLayoutField field : fields) {
             field.setId(null);
             field.setTemplateId(templateId);
+            if (field.getFieldKey() != null && !field.getFieldKey().isBlank()) {
+                field.setFieldKey(DirectionResolver.normalizeKey(field.getFieldKey()));
+            }
             field.setBindType(normalizeBindType(field.getBindType()));
             field.setSortNo(index++);
             // 位置才是真正的唯一键：同一位置只保留一条绑定，后写的覆盖先写的
@@ -271,7 +275,8 @@ public class LayoutService {
     private String compose(DocLayoutField field, Map<String, String> values) {
         String tpl = field.getContentTemplate();
         if (tpl == null || tpl.isBlank()) {
-            String value = field.getFieldKey() == null ? null : values.get(field.getFieldKey());
+            String value = field.getFieldKey() == null ? null
+                : values.get(DirectionResolver.normalizeKey(field.getFieldKey()));
             if (value == null || value.isBlank()) {
                 return "";
             }
@@ -282,11 +287,11 @@ public class LayoutService {
         if (field.getFieldKey() == null || field.getFieldKey().isBlank()) {
             return tpl;
         }
-        String token = "${" + field.getFieldKey() + "}";
+        String token = "${" + DirectionResolver.normalizeKey(field.getFieldKey()) + "}";
         if (!tpl.contains(token)) {
             return tpl;
         }
-        String value = values.get(field.getFieldKey());
+        String value = values.get(DirectionResolver.normalizeKey(field.getFieldKey()));
         if (value == null || value.isBlank()) {
             return "";
         }

@@ -238,7 +238,7 @@ public class ExtractService {
         Map<String, String> values = new LinkedHashMap<>();
         for (DocExtractResult row : rows) {
             if (DocExtractResult.MATCHED.equals(row.getStatus()) && row.getQuote() != null) {
-                values.put(row.getFieldKey(), row.getQuote());
+                values.put(DirectionResolver.normalizeKey(row.getFieldKey()), row.getQuote());
             }
         }
         return values;
@@ -390,7 +390,7 @@ public class ExtractService {
                 .eq(DocLayoutField::getTemplateId, template.getId()));
         for (DocLayoutField f : fields) {
             if (f.getFieldKey() != null && !f.getFieldKey().isBlank()) {
-                keys.add(f.getFieldKey());
+                keys.add(DirectionResolver.normalizeKey(f.getFieldKey()));
             }
         }
         return new ArrayList<>(keys);
@@ -400,7 +400,7 @@ public class ExtractService {
         List<DocFieldDict> list = fieldDictMapper.selectList(new LambdaQueryWrapper<DocFieldDict>()
                 .eq(DocFieldDict::getDocType, docType));
         Map<String, DocFieldDict> map = new LinkedHashMap<>();
-        list.forEach(d -> map.put(d.getFieldKey(), d));
+        list.forEach(d -> map.put(DirectionResolver.normalizeKey(d.getFieldKey()), d));
         return map;
     }
 

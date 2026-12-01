@@ -2,6 +2,7 @@ package com.example.oa.business.document.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.example.oa.business.document.entity.DocFieldDict;
+import com.example.oa.business.document.extract.DirectionResolver;
 import com.example.oa.business.document.mapper.DocFieldDictMapper;
 import com.example.oa.common.annotation.RequirePermission;
 import com.example.oa.common.exception.BusinessException;
@@ -55,7 +56,8 @@ public class DocFieldDictController {
     @RequirePermission("document:extract")
     public Result<DocFieldDict> save(@RequestBody Map<String, Object> body) {
         String docType = str(body.get("docType"));
-        String fieldKey = str(body.get("fieldKey"));
+        // 字段键一律小写：单证里 pol / POL 混写会变成两条互不相认的字典项
+        String fieldKey = DirectionResolver.normalizeKey(str(body.get("fieldKey")));
         if (docType == null || fieldKey == null) {
             throw new BusinessException("docType 和 fieldKey 不能为空");
         }
@@ -73,7 +75,7 @@ public class DocFieldDictController {
             dict.setLabel(str(body.get("label")));
         }
         if (body.get("synonyms") != null) {
-            dict.setSynonyms(toJson(toStringList(body.get("synonyms"))));
+            dict.setSynonyms(toJson(lowerAll(toStringList(body.get("synonyms")))));
         }
         if (body.get("valueType") != null) {
             dict.setValueType(str(body.get("valueType")));
@@ -107,7 +109,7 @@ public class DocFieldDictController {
             if (alias == null || alias.isBlank()) {
                 continue;
             }
-            dict.setSynonyms(appendSynonym(dict.getSynonyms(), alias.trim()));
+            dict.setSynonyms(appendSynonym(dict.getSynonyms(), DirectionResolver.normalizeKey(alias)));
         }
         dictMapper.updateById(dict);
         return Result.success(dict);
@@ -121,6 +123,17 @@ public class DocFieldDictController {
     }
 
     // ---------- 小工具 ----------
+
+    private List<String> lowerAll(List<String> list) {
+        Set<String> out = new LinkedHashSet<>();
+        for (String s : list) {
+            String key = DirectionResolver.normalizeKey(s);
+            if (!key.isEmpty()) {
+                out.add(key);
+            }
+        }
+        return new ArrayList<>(out);
+    }
 
     private String appendSynonym(String json, String alias) {
         List<String> list = new ArrayList<>(parseSynonymList(json));

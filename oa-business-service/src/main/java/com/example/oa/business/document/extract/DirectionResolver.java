@@ -126,5 +126,11 @@ public class DirectionResolver {
                 // 单证里大小写混用极常见（SHIPPER / Shipper / shipper），统一小写后再比对
                 .toLowerCase(java.util.Locale.ROOT);
     }
+    /**
+     * 字段键统一小写：单证里 SHIPPER / Shipper / shipper 混用极常见，
+     * 键名如果保留大小写，字典里就会出现 pol 和 POL 两条互不相认的数据。
+     */
+    public static String normalizeKey(String key) {
+        return key == null ? "" : key.replace("\u00A0", " ").trim().toLowerCase(java.util.Locale.ROOT);
+    }
 }
-
