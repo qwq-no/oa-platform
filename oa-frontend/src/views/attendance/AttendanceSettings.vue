@@ -83,7 +83,7 @@ onMounted(fetchList)
 </script>
 
 <template>
-  <div>
+  <div class="page-fill">
     <el-card>
       <template #header>
         <div class="card-header">
@@ -92,7 +92,7 @@ onMounted(fetchList)
         </div>
       </template>
 
-      <el-table :data="tableData" v-loading="loading" stripe>
+      <el-table :data="tableData" v-loading="loading" stripe height="100%">
         <el-table-column prop="label" label="标签" width="140" />
         <el-table-column label="类型" width="80">
           <template #default="{ row }">

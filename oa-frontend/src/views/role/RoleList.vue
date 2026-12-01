@@ -147,7 +147,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div>
+  <div class="page-fill">
     <el-card>
       <template #header>
         <div class="card-header">
@@ -156,7 +156,7 @@ onMounted(() => {
         </div>
       </template>
 
-      <el-table :data="tableData" v-loading="loading" stripe>
+      <el-table :data="tableData" v-loading="loading" stripe height="100%">
         <el-table-column prop="name" label="角色名称" width="160" />
         <el-table-column prop="description" label="描述" min-width="200" />
         <el-table-column prop="userCount" label="关联用户数" width="100" />

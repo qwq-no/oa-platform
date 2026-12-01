@@ -103,7 +103,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div>
+  <div class="page-fill">
     <!-- 正常部门 -->
     <el-card>
       <template #header>
@@ -115,6 +115,7 @@ onMounted(() => {
 
       <el-table
         :data="treeData" v-loading="loading" row-key="id"
+        height="100%"
         :default-expand-all="defaultExpandAll"
         :tree-props="{ children: 'children' }" stripe
       >

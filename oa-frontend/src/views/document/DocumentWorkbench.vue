@@ -1,5 +1,8 @@
 <template>
   <div class="doc-workbench">
+  <!-- 左右两栏：左=识别与校对，右=签章与用印；各自内部滚动，整页不滚 -->
+  <el-row :gutter="12" class="wb-row">
+    <el-col :span="13">
     <el-card shadow="never">
       <template #header>
         <div class="card-header">
@@ -68,7 +71,7 @@
           3. 校对（共 {{ result.items.length }} 个字段，未识别 {{ result.unrecognized.length }} 个）
         </el-divider>
 
-        <el-table :data="result.items" border size="small" empty-text="暂无字段">
+        <el-table :data="result.items" border size="small" max-height="340" empty-text="暂无字段">
           <el-table-column prop="label" label="字段" width="140" />
           <el-table-column label="值" min-width="220">
             <template #default="{ row }">
@@ -111,7 +114,9 @@
         </div>
       </template>
     </el-card>
+    </el-col>
 
+    <el-col :span="11">
     <el-card shadow="never" class="seal-card">
       <template #header>
         <div class="card-header">
@@ -120,8 +125,7 @@
         </div>
       </template>
 
-      <el-row :gutter="16">
-        <el-col :span="12">
+      <div class="seal-block">
           <div class="step-title">印章</div>
           <div class="seal-row">
             <el-select v-model="sealId" placeholder="选择印章" style="flex: 1" @change="onSealChange">
@@ -136,9 +140,9 @@
             <img :src="selectedSeal.preview" alt="印章预览" />
             <span class="hint">印章图按直径等比缩放</span>
           </div>
-        </el-col>
+      </div>
 
-        <el-col :span="12">
+      <div class="seal-block">
           <div class="step-title">盖章位置（点一下即可，可拖动微调）</div>
           <div
             v-if="previewUrl"
@@ -162,8 +166,7 @@
             <el-input-number v-model="pos.page" :min="1" :max="20" size="small" @change="loadPreview" />
             ｜ X {{ pos.xPct }}% · Y {{ pos.yPct }}% · 直径 {{ pos.diameterPct }}%
           </div>
-        </el-col>
-      </el-row>
+      </div>
 
       <div class="actions">
         <el-button @click="doToPdf" :loading="converting" :disabled="!result">1. 转 PDF</el-button>
@@ -177,7 +180,7 @@
 
       <!-- 我的用印申请 -->
       <el-divider content-position="left">我的用印申请</el-divider>
-      <el-table :data="myApplies" border size="small" empty-text="暂无申请">
+      <el-table :data="myApplies" border size="small" max-height="260" empty-text="暂无申请">
         <el-table-column prop="bizNo" label="单号" width="170" />
         <el-table-column prop="reason" label="事由" min-width="140" />
         <el-table-column prop="copies" label="份数" width="70" />
@@ -203,7 +206,7 @@
       <!-- 待审批（仅审批权限可见） -->
       <template v-if="canApprove">
         <el-divider content-position="left">待我审批</el-divider>
-        <el-table :data="pendingApplies" border size="small" empty-text="没有待审批的申请">
+        <el-table :data="pendingApplies" border size="small" max-height="260" empty-text="没有待审批的申请">
           <el-table-column prop="bizNo" label="单号" width="170" />
           <el-table-column prop="applicantId" label="申请人" width="100" />
           <el-table-column prop="reason" label="事由" min-width="140" />
@@ -252,6 +255,8 @@
         <span v-if="signedId"> → 已签名 #{{ signedId }}</span>
       </div>
     </el-card>
+    </el-col>
+  </el-row>
 
     <el-dialog v-model="cropDialog" title="裁剪印章并设定形状" width="920px" destroy-on-close>
       <div class="seal-name-row">
@@ -770,6 +775,28 @@ async function doVerify() {
 <style scoped>
 .doc-workbench {
   padding: 4px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.wb-row {
+  flex: 1;
+  min-height: 0;
+}
+.wb-row > .el-col {
+  height: 100%;
+}
+.wb-row > .el-col > .el-card {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.wb-row > .el-col > .el-card > :deep(.el-card__body) {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
 }
 .card-header {
   display: flex;

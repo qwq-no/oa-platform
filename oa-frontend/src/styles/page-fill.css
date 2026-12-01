@@ -1,0 +1,33 @@
+/* =============================================================
+   数据页满屏布局：页面本身不滚动，长列表在表格内部滚。
+   用法：页根节点加 class="page-fill"，主表格加 height="100%"。
+   ============================================================= */
+.page-fill {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* 页根直接是 el-card 时，让卡片吃满高度 */
+.page-fill > .el-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.page-fill > .el-card > .el-card__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 卡片里常有工具栏 + 表格：工具栏固定，表格占满剩余 */
+.page-fill .table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}

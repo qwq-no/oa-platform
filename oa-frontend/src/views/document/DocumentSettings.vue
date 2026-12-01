@@ -43,7 +43,7 @@
           <el-tabs v-model="tab">
             <el-tab-pane label="字段标注" name="fields" class="pane-fields">
               <el-row :gutter="16">
-                <el-col :span="12">
+                <el-col :span="9">
                   <div class="preview-side">
                   <PagePreview ref="fieldsPreview" :src="previewUrl">
                     <template v-for="a in anchorsOnPage" :key="a.key">
@@ -68,7 +68,7 @@
                   </div>
                 </el-col>
 
-                <el-col :span="12">
+                <el-col :span="15">
                   <div class="fields-side">
                   <div class="toolbar">
 <el-button size="small" type="primary" @click="addBoxRow">新增字段</el-button>
@@ -89,13 +89,13 @@
                     :row-class-name="rowClassName"
                     @row-click="onRowClick"
                   >
-                    <el-table-column label="字段键" width="120">
+                    <el-table-column label="字段键" width="105">
                       <template #default="{ row }">
                         <el-input v-model="row.fieldKey" size="small" placeholder="留空=常量" />
                       </template>
                     </el-table-column>
 
-                    <el-table-column label="位置（%）" width="240">
+                    <el-table-column label="位置（%）" width="220">
                       <template #default="{ row }">
                         <div class="box-inputs">
                           <el-input-number v-model="row.xPct" :min="0" :max="100" :controls="false" size="small" />
@@ -107,7 +107,7 @@
                       </template>
                     </el-table-column>
 
-                    <el-table-column label="内容（左右可加字，中间是值）" width="340">
+                    <el-table-column label="内容（左右可加字，中间是值）" min-width="200">
                       <template #default="{ row }">
                         <div class="content-cell">
                           <el-input v-model="row.leftText" size="small" placeholder="前置" />
@@ -116,41 +116,37 @@
                         </div>
                       </template>
                     </el-table-column>
-                    <el-table-column label="行数" width="76">
-                      <template #default="{ row }">
-                        <el-input-number
-                          v-model="row.lineRows"
-                          :min="1"
-                          :max="8"
-                          size="small"
-                          controls-position="right"
-                          @change="syncRows(row)"
-                        />
-                      </template>
-                    </el-table-column>
 
-                    <el-table-column label="字号" width="80">
+                    <!-- 字号/加粗/对齐/颜色偶尔才调，收进弹层，主表只留常用列 -->
+                    <el-table-column label="样式" width="72">
                       <template #default="{ row }">
-                        <el-input-number v-model="row.fontSize" :min="6" :max="36" size="small" controls-position="right" />
-                      </template>
-                    </el-table-column>
-                    <el-table-column label="B" width="46">
-                      <template #default="{ row }">
-                        <el-checkbox v-model="row.bold" :true-value="1" :false-value="0" />
-                      </template>
-                    </el-table-column>
-                    <el-table-column label="对齐" width="84">
-                      <template #default="{ row }">
-                        <el-select v-model="row.align" size="small">
-                          <el-option label="左" value="LEFT" />
-                          <el-option label="中" value="CENTER" />
-                          <el-option label="右" value="RIGHT" />
-                        </el-select>
-                      </template>
-                    </el-table-column>
-                    <el-table-column label="色" width="62">
-                      <template #default="{ row }">
-                        <el-color-picker v-model="row.color" size="small" />
+                        <el-popover trigger="click" :width="230" placement="left">
+                          <template #reference>
+                            <el-button size="small" link>字号 {{ row.fontSize || 10 }}</el-button>
+                          </template>
+                          <div class="style-panel">
+                            <div class="sp-row">
+                              <span>字号</span>
+                              <el-input-number v-model="row.fontSize" :min="6" :max="36" size="small" />
+                            </div>
+                            <div class="sp-row">
+                              <span>加粗</span>
+                              <el-checkbox v-model="row.bold" :true-value="1" :false-value="0" />
+                            </div>
+                            <div class="sp-row">
+                              <span>对齐</span>
+                              <el-select v-model="row.align" size="small">
+                                <el-option label="左" value="LEFT" />
+                                <el-option label="中" value="CENTER" />
+                                <el-option label="右" value="RIGHT" />
+                              </el-select>
+                            </div>
+                            <div class="sp-row">
+                              <span>颜色</span>
+                              <el-color-picker v-model="row.color" size="small" />
+                            </div>
+                          </div>
+                        </el-popover>
                       </template>
                     </el-table-column>
                     <el-table-column label="" width="52" fixed="right">
@@ -168,6 +164,7 @@
             <el-tab-pane label="印章位置" name="seal">
               <el-row :gutter="16">
                 <el-col :span="10">
+                  <div class="preview-side">
                   <PagePreview
                     ref="sealPreview"
                     :src="previewUrl"
@@ -184,6 +181,7 @@
                     />
                   </PagePreview>
                   <p class="hint">点一下定位，按住印章拖动微调；大小用右边的规格选，不用手拖。</p>
+                  </div>
                 </el-col>
 
                 <el-col :span="14">
@@ -1003,14 +1001,6 @@ function startMove(event) {
   window.addEventListener('mouseup', onUp)
 }
 
-/** 行数变化时把框高按"行数 × 字号"重算，框和渲染的行高才对得上 */
-function syncRows(row) {
-  const lines = Math.max(1, Number(row.lineRows) || 1)
-  const fs = Number(row.fontSize) || 12
-  // A4 高度 842pt，行高按 1.35 倍字号估
-  row.hPct = round2((lines * fs * 1.35) / 842 * 100)
-}
-
 function clamp(v, ...rest) {
   return Math.max(0, Math.min(100, Math.round(v)))
 }
@@ -1082,13 +1072,10 @@ async function saveSeal() {
 }
 .doc-settings :deep(.el-tab-pane) {
   height: 100%;
-  overflow: auto;
-}
-.pane-fields {
+  /* el-row 的 gutter 会留 -8px 外边距，用 auto 会多出一条横向滚动条 */
   overflow: hidden;
 }
-/* 字段页自己负责滚动（表格内部滚），不能再叠一层容器滚动条 */
-.doc-settings :deep(.el-tab-pane.pane-fields) {
+.pane-fields {
   overflow: hidden;
 }
 .pane-fields > .el-row {
@@ -1326,6 +1313,18 @@ async function saveSeal() {
 }
 .box-inputs :deep(.el-input__inner) {
   text-align: center;
+}
+/* 样式弹层 */
+.style-panel .sp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+}
+.style-panel .sp-row > span {
+  font-size: 13px;
+  color: #606266;
 }
 .seal-canvas {
   position: relative;
