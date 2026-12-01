@@ -36,7 +36,7 @@
             <el-option
               v-for="t in templates"
               :key="t.id"
-              :label="`${t.name}（${t.code}）`"
+              :label="`${t.name}（${t.code} · ${t.docType || 'CONTRACT'}）`"
               :value="t.id"
             />
           </el-select>
@@ -355,7 +355,8 @@ onMounted(async () => {
 })
 
 async function loadTemplates() {
-  const res = await listTemplates('CONTRACT')
+  // 不按 docType 过滤：托书/提单是 BL，合同是 CONTRACT，单据该用哪个模板由人挑
+  const res = await listTemplates()
   templates.value = res.data || []
 }
 

@@ -39,6 +39,8 @@ public class AnchorGeoLocator {
     private static final float MAX_WIDTH_RATIO = 0.28f;
     /** 宽度下限（pt），太窄的框没法看 */
     private static final float MIN_WIDTH = 24f;
+    /** 一格里至少要能放下一行字，矮于这个的不当值区 */
+    private static final float MIN_CELL_HEIGHT = 12f;
     /** 右侧留白（pt） */
     private static final float RIGHT_MARGIN = 24f;
 
@@ -71,12 +73,18 @@ public class AnchorGeoLocator {
                 List<TextLine> lines = groupLines(page.positions());
                 float pageArea = page.width() * page.height();
                 for (PdfTableGridExtractor.Cell cell : page.cells()) {
-                    if (cell.w() < 16 || cell.h() < 8 || cell.w() * cell.h() > pageArea * 0.25f) {
+                    // 太薄/太窄的格子是表格线描重留下的碎片（常见 1~11pt），
+                    // 它们塞不下一行字，画成红线只会落在表头里
+                    if (cell.w() < 16 || cell.h() < MIN_CELL_HEIGHT
+                            || cell.w() * cell.h() > pageArea * 0.25f) {
                         continue;
                     }
+                    // 空格才当值区。格子里有预印文字（KGS/CBM 这类单位）时不再瞎猜，
+                    // 宁可少一个框，也不能给出一个落在表头里的错框
                     if (!isCellEmpty(cell, page.positions())) {
                         continue;
                     }
+                    PdfTableGridExtractor.Cell zone = cell;
                     String label = labelFor(cell, lines);
                     if (label == null || label.isBlank()) {
                         continue;
@@ -86,12 +94,12 @@ public class AnchorGeoLocator {
                     field.setBindType(DocLayoutField.BIND_BOX);
                     field.setPage(page.pageNumber());
                     float inset = 1.5f;
-                    field.setPosX(pct(cell.x() + inset, page.width()));
-                    field.setPosY(pct(cell.y() + inset, page.height()));
-                    field.setPosW(pct(Math.max(12f, cell.w() - inset * 2), page.width()));
-                    field.setPosH(pct(Math.max(8f, cell.h() - inset * 2), page.height()));
+                    field.setPosX(pct(zone.x() + inset, page.width()));
+                    field.setPosY(pct(zone.y() + inset, page.height()));
+                    field.setPosW(pct(Math.max(12f, zone.w() - inset * 2), page.width()));
+                    field.setPosH(pct(Math.max(8f, zone.h() - inset * 2), page.height()));
                     float perLine = 9f * 1.35f;
-                    field.setLineRows(Math.max(1, (int) Math.floor((cell.h() - 3f) / perLine)));
+                    field.setLineRows(Math.max(1, (int) Math.floor((zone.h() - 3f) / perLine)));
                     field.setFontSize(BigDecimal.valueOf(10));
                     field.setBold(0);
                     field.setAlign("LEFT");
@@ -447,7 +455,7 @@ public class AnchorGeoLocator {
         // 同行右侧最近的格子
         PdfTableGridExtractor.Cell rightCell = null;
         for (PdfTableGridExtractor.Cell c : usable) {
-            if (c.x() < labelEndX - 2) {
+            if (c.x() < labelEndX - 2 || !fitsLine(c, lineHeight)) {
                 continue;
             }
             boolean sameRow = baseline >= c.y() - 2 && baseline <= c.y() + c.h() + 2;
@@ -490,11 +498,19 @@ public class AnchorGeoLocator {
 
         // 纵向形态：标签在上、值在下。
         // 只对"标签格本身只有一两行高"生效，否则会从大容器格一路找到页面底部。
-        boolean headerLike = labelCell != null && labelCell.h() <= lineHeight * 3f;
+        boolean headerLike = labelCell != null && labelCell.h() <= lineHeight * 3.5f;
         if (headerLike) {
-            PdfTableGridExtractor.Cell below = findEmptyCellBelow(usable, labelCell, textCenters);
-            if (below != null) {
-                return below;
+            // 先找正下方干净的格子；表头与数据行之间的薄片格不算
+            PdfTableGridExtractor.Cell empty = findCellBelow(usable, labelCell, textCenters, lineHeight, true, true);
+            if (empty != null) {
+                return empty;
+            }
+            // 数值行常常预印了单位（KGS、CBM、N/M），整行判非空；
+            // 但这类文字只占中间一小段，左边还留着能写数的空白
+            PdfTableGridExtractor.Cell typed = findCellBelow(usable, labelCell, textCenters, lineHeight, false, false);
+            if (typed != null) {
+                PdfTableGridExtractor.Cell free = freeLeftPart(typed, textCenters);
+                return free != null ? free : typed;
             }
         }
 
@@ -518,15 +534,28 @@ public class AnchorGeoLocator {
         return true;
     }
 
-    /** 标签格正下方、横向基本对齐、且为空的格子 */
-    private PdfTableGridExtractor.Cell findEmptyCellBelow(List<PdfTableGridExtractor.Cell> cells,
-                                                          PdfTableGridExtractor.Cell labelCell,
-                                                          List<float[]> textCenters) {
+    /**
+     * 标签格正下方、横向基本对齐的格子。
+     *
+     * @param requireEmpty 只要空格
+     * @param healthyOnly  只认高度像正常一行的格子（排除线描重留下的 10pt 薄片）
+     */
+    private PdfTableGridExtractor.Cell findCellBelow(List<PdfTableGridExtractor.Cell> cells,
+                                                      PdfTableGridExtractor.Cell labelCell,
+                                                      List<float[]> textCenters,
+                                                      float lineHeight,
+                                                      boolean requireEmpty,
+                                                      boolean healthyOnly) {
         PdfTableGridExtractor.Cell best = null;
+        PdfTableGridExtractor.Cell healthy = null;
         float labelBottom = labelCell.y() + labelCell.h();
+        float healthyMin = Math.max(12f, lineHeight * 1.3f);
         for (PdfTableGridExtractor.Cell c : cells) {
             // 必须是紧挨着的下一格，隔太远说明不是"标签下方的值区"
             if (c.y() < labelBottom - 4 || c.y() - labelBottom > labelCell.h() * 3f + 6) {
+                continue;
+            }
+            if (!fitsLine(c, lineHeight)) {
                 continue;
             }
             // 横向要基本对齐（允许少量误差）
@@ -534,14 +563,49 @@ public class AnchorGeoLocator {
             if (overlap < labelCell.w() * 0.6f) {
                 continue;
             }
-            if (!isEmptyCell(c, textCenters)) {
+            if (requireEmpty && !isEmptyCell(c, textCenters)) {
                 continue;
             }
             if (best == null || c.y() < best.y()) {
                 best = c;
             }
+            // 表头和数据行之间常夹着一条 10pt 左右的"薄片"（线描重留下的缝），
+            // 它比正常行矮一截，优先挑高度正常的那一格
+            if (c.h() >= healthyMin && (healthy == null || c.y() < healthy.y())) {
+                healthy = c;
+            }
         }
-        return best;
+        if (healthyOnly) {
+            return healthy;
+        }
+        return healthy != null ? healthy : best;
+    }
+
+    /** 值格至少要能放下一行字：同一根线描两遍会产生 1~2pt 的薄片格，选中就画到表头里了 */
+    private boolean fitsLine(PdfTableGridExtractor.Cell c, float lineHeight) {
+        return c.h() >= Math.max(10f, lineHeight * 1.15f);
+    }
+
+    /**
+     * 格子里已经印了字（如 KGS）时，取文字左边空出来的那块。
+     * 宽度不够就返回 null，由调用方决定退路。
+     */
+    private PdfTableGridExtractor.Cell freeLeftPart(PdfTableGridExtractor.Cell cell, List<float[]> textCenters) {
+        float textLeft = Float.MAX_VALUE;
+        for (float[] t : textCenters) {
+            if (!cell.contains(t[0], t[1])) {
+                continue;
+            }
+            textLeft = Math.min(textLeft, t[0]);
+        }
+        if (textLeft == Float.MAX_VALUE) {
+            return null;
+        }
+        float width = textLeft - GAP - (cell.x() + 1.5f);
+        if (width < MIN_WIDTH) {
+            return null;
+        }
+        return new PdfTableGridExtractor.Cell(cell.x() + 1.5f, cell.y(), width, cell.h());
     }
 
     /** 标签右侧到右边界作为值区域；转成百分比 */
@@ -550,14 +614,28 @@ public class AnchorGeoLocator {
         if (hit.valueCell() != null && hit.valueCell().w() > 12 && hit.valueCell().h() > 6) {
             PdfTableGridExtractor.Cell c = hit.valueCell();
             float inset = 1.5f;
+            float top = c.y() + inset;
+            float height = c.h() - inset * 2;
+            // 标签和值在同一个格子里时（Shipper、Notify Party 这种大格），
+            // 框不能从格子顶端开始，否则值会盖住标签那一行
+            boolean labelInside = c.contains(hit.labelStartX(), hit.labelTop() + 2f);
+            float labelBottom = hit.labelTop() + hit.lineHeight();
+            if (labelInside && top < labelBottom) {
+                float shifted = labelBottom + 1f;
+                float left = c.y() + c.h() - inset - shifted;
+                if (left >= Math.max(10f, hit.lineHeight())) {
+                    top = shifted;
+                    height = left;
+                }
+            }
             field.setPage(hit.pageNumber());
             field.setPosX(pct(c.x() + inset, hit.pageWidth()));
-            field.setPosY(pct(c.y() + inset, hit.pageHeight()));
+            field.setPosY(pct(top, hit.pageHeight()));
             field.setPosW(pct(Math.max(12f, c.w() - inset * 2), hit.pageWidth()));
-            field.setPosH(pct(Math.max(8f, c.h() - inset * 2), hit.pageHeight()));
+            field.setPosH(pct(Math.max(8f, height), hit.pageHeight()));
             // 行数按格子高度给足：框有多大就能写多少行，值长了自动换行
             float perLine = Math.max(9f, hit.lineHeight() * 1.35f);
-            field.setLineRows(Math.max(1, (int) Math.floor((c.h() - 3f) / perLine)));
+            field.setLineRows(Math.max(1, (int) Math.floor((height - 3f) / perLine)));
             return;
         }
         float x = hit.labelEndX() + GAP;
