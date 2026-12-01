@@ -72,9 +72,10 @@
                     <el-button size="small" @click="addBoxRow">新增定位框</el-button>
                     <el-button size="small" :loading="detecting" @click="runDetect">自动识别</el-button>
                     <el-button size="small" type="success" :loading="saving" @click="save">保存</el-button>
+                    <el-button size="small" :disabled="!canUndo" @click="undo">撤回</el-button>
                     <el-button size="small" @click="openDict">字段字典</el-button>
                     <el-button size="small" @click="resetView">重置视图</el-button>
-                    <span class="hint">坐标框可拖动/缩放</span>
+                    <span class="hint">Ctrl+S 保存 · Ctrl+Z 撤回（最多退到上次保存）· Delete 删选中</span>
                   </div>
 
                   <el-table
@@ -151,7 +152,7 @@
                     </el-table-column>
                     <el-table-column label="" width="52">
                       <template #default="{ $index }">
-                        <el-button link type="danger" size="small" @click="rows.splice($index, 1)">删</el-button>
+                        <el-button link type="danger" size="small" @click="deleteAt($index)">删</el-button>
                       </template>
                     </el-table-column>
                   </el-table>
@@ -280,7 +281,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import PagePreview from '@/components/PagePreview.vue'
 import { ElMessage } from 'element-plus'
 import {
@@ -400,7 +401,12 @@ const sealStyle = computed(() => ({
 }))
 
 onMounted(async () => {
+  window.addEventListener('keydown', onKeydown)
   await Promise.all([loadTemplates(), loadSeals()])
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeydown)
 })
 
 async function loadTemplates() {
@@ -441,6 +447,9 @@ async function loadAll() {
     const [g, f] = await Promise.all([getTemplateGrid(current.value.id), getLayoutFields(current.value.id)])
     grid.value = g.data || []
     rows.value = (f.data || []).map((r) => splitContent({ ...r, bold: r.bold === 1 }))
+    // 重新载入 = 回到已保存的状态，撤销栈清空
+    undoStack.value = []
+    selectedIndex.value = -1
     await loadPreview()
     await loadSealPos()
     // 新模板还没有绑定时，先用规则跑一遍，给出默认字段
@@ -471,6 +480,7 @@ async function runDetect(silent = false) {
       if (!silent) ElMessage.warning('没识别到字段，请手工新增')
       return
     }
+    markUndo()
     rows.value = detected
     if (!silent) ElMessage.success('识别到 ' + detected.length + ' 个字段，确认后请点保存')
   } catch (e) {
@@ -626,6 +636,82 @@ const selectedIndex = ref(-1)
 /** 结构锚点（单元格/段落）默认不画框：它们的位置由文档结构决定，画出来只会跟坐标框混淆 */
 const showStructural = ref(false)
 
+// ---------- 撤销：以"保存"为基准 ----------
+// 保存 = 落盘，之后栈清空，所以最多只能退回上一次保存时的样子；
+// 不做重做，撤回去就回不来了（用户明确要求"不能撤回撤回"）。
+const undoStack = ref([])
+const UNDO_LIMIT = 50
+
+function snapshotRows() {
+  return JSON.parse(JSON.stringify(rows.value))
+}
+
+/** 改动发生之前调用一次，压入改动前的快照 */
+function markUndo() {
+  undoStack.value.push(snapshotRows())
+  if (undoStack.value.length > UNDO_LIMIT) {
+    undoStack.value.shift()
+  }
+}
+
+const canUndo = computed(() => undoStack.value.length > 0)
+
+function undo() {
+  if (!undoStack.value.length) {
+    ElMessage.info('没有可撤回的操作：已经退回到上次保存的状态')
+    return
+  }
+  rows.value = undoStack.value.pop()
+  if (selectedIndex.value >= rows.value.length) {
+    selectedIndex.value = rows.value.length - 1
+  }
+}
+
+/** 删除一条；后面的序号自动继承（序号按数组顺序生成） */
+function deleteAt(index) {
+  if (index < 0 || index >= rows.value.length) return
+  markUndo()
+  const [removed] = rows.value.splice(index, 1)
+  selectedIndex.value = rows.value.length ? Math.min(index, rows.value.length - 1) : -1
+  ElMessage.success(`已删除「${removed.fieldKey || removed.label || '未命名字段'}」`)
+}
+
+function deleteSelected() {
+  if (selectedIndex.value < 0) {
+    ElMessage.info('先点一个框或一行，再按 Delete')
+    return
+  }
+  deleteAt(selectedIndex.value)
+}
+
+/** 焦点在输入框里时交给浏览器自己处理，别抢 Ctrl+Z 和退格 */
+function isTypingTarget(target) {
+  if (!target) return false
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable
+}
+
+function onKeydown(e) {
+  const ctrl = e.ctrlKey || e.metaKey
+  const key = (e.key || '').toLowerCase()
+  if (ctrl && key === 's') {
+    e.preventDefault()
+    if (!saving.value) save()
+    return
+  }
+  if (ctrl && key === 'z' && !e.shiftKey) {
+    if (isTypingTarget(e.target)) return
+    e.preventDefault()
+    undo()
+    return
+  }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && !isTypingTarget(e.target)) {
+    if (selectedIndex.value < 0) return
+    e.preventDefault()
+    deleteSelected()
+  }
+}
+
 function anchorStyle(a) {
   return {
     left: a.xPct + '%',
@@ -701,6 +787,7 @@ function onBoxMouseDown(event, a) {
 
 /** 把结构锚点转成坐标框：按预览位置绘制，不再写回文档结构 */
 function convertToBox(row) {
+  markUndo()
   row.bindType = 'BOX'
   if (row.xPct == null || row.yPct == null) {
     row.xPct = 40
@@ -729,9 +816,15 @@ function startDrag(event, a) {
   const w = Number(row.wPct) || 10
   const h = Number(row.hPct) || 2
 
+  // 真动了才记快照：只点一下不该占一格撤销
+  let marked = false
   const onMove = (e) => {
     const to = preview && preview.toPercent(e)
     if (!to) return
+    if (!marked) {
+      markUndo()
+      marked = true
+    }
     const d = { dxPct: to.xPct - from.xPct, dyPct: to.yPct - from.yPct }
     const dx = d.dxPct
     const dy = d.dyPct
@@ -760,9 +853,14 @@ function startResize(event, a, dir = 'se') {
   const MIN_W = 2
   const MIN_H = 1
 
+  let marked = false
   const onMove = (e) => {
     const to = preview && preview.toPercent(e)
     if (!to) return
+    if (!marked) {
+      markUndo()
+      marked = true
+    }
     const d = { dxPct: to.xPct - from.xPct, dyPct: to.yPct - from.yPct }
     let x = ox
     let y = oy
@@ -807,6 +905,7 @@ function round2(v) {
 
 /** 自由版式才需要坐标框：新增一条空框，拖到位置上再指定字段 */
 function addBoxRow() {
+  markUndo()
   rows.value.push({
     fieldKey: '',
     label: '',
@@ -860,6 +959,7 @@ function applyCell(row, key) {
 }
 
 function addRow() {
+  markUndo()
   rows.value.push({
     fieldKey: '',
     bindType: 'CELL',
@@ -910,6 +1010,8 @@ async function save() {
       lineRows: r.lineRows || 1,
     }))
     await saveLayoutFields(current.value.id, payload)
+    // 保存即基准：撤不回到这次保存之前
+    undoStack.value = []
     ElMessage.success('绑定已保存')
     await loadAll()
   } catch (e) {
