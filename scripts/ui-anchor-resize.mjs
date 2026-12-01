@@ -1,0 +1,119 @@
+#!/usr/bin/env node
+/**
+ * 锚点框命中测试：在框的右边缘拖、在中心拖，看宽度/位置是否按预期变化。
+ *   node scripts/ui-anchor-resize.mjs
+ * 退出码 0 = 边缘改宽、中心移动都正确。
+ */
+import { spawn } from 'node:child_process'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const WEB = 'http://localhost:5173'
+const API = 'http://localhost:8080/api'
+const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+const PORT = 9225
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+async function login() {
+  const r = await fetch(`${API}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'EMP0001', password: '123456' }),
+  })
+  const b = await r.json()
+  if (!b?.data?.accessToken) throw new Error('登录失败')
+  return b.data
+}
+
+async function main() {
+  const auth = await login()
+  const profile = await mkdtemp(join(tmpdir(), 'oa-anchor-'))
+  const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${PORT}`,
+    `--user-data-dir=${profile}`, '--no-first-run', '--disable-gpu',
+    '--window-size=1600,1000', 'about:blank'], { stdio: 'ignore' })
+  let ws
+  const errors = []
+  try {
+    for (let i = 0; i < 40; i++) {
+      try { if ((await fetch(`http://127.0.0.1:${PORT}/json/version`)).ok) break } catch { }
+      await sleep(250)
+    }
+    const targets = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()
+    ws = new WebSocket(targets.find((t) => t.type === 'page').webSocketDebuggerUrl)
+    let id = 0
+    const pending = new Map()
+    ws.addEventListener('message', (ev) => {
+      const m = JSON.parse(ev.data)
+      if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id) }
+      if (m.method === 'Runtime.exceptionThrown') {
+        errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text)
+      }
+    })
+    await new Promise((r) => ws.addEventListener('open', r, { once: true }))
+    const send = (method, params = {}) => new Promise((res) => {
+      const mid = ++id
+      pending.set(mid, res)
+      ws.send(JSON.stringify({ id: mid, method, params }))
+    })
+    const evalJs = async (expression) => {
+      const r = await send('Runtime.evaluate', { expression, returnByValue: true })
+      return r?.result?.result?.value
+    }
+
+    await send('Runtime.enable')
+    await send('Page.enable')
+    await send('Page.navigate', { url: WEB })
+    await sleep(1200)
+    await evalJs(`localStorage.setItem('accessToken', ${JSON.stringify(auth.accessToken)});
+      localStorage.setItem('user', ${JSON.stringify(JSON.stringify(auth.user || {}))});`)
+    await send('Page.navigate', { url: WEB + '/document/settings' })
+    await sleep(3500)
+
+    const box = JSON.parse(await evalJs(`(() => {
+      const el = document.querySelector('.anchor-box');
+      if (!el) return 'null';
+      const r = el.getBoundingClientRect();
+      return JSON.stringify({ left: r.left, top: r.top, width: r.width, height: r.height,
+        w: el.style.width, x: el.style.left });
+    })()`))
+    if (!box) throw new Error('页面上没有锚点框（模板可能没绑定）')
+    console.log('起始: ' + JSON.stringify({ w: box.w, x: box.x, px: Math.round(box.width) + '×' + Math.round(box.height) }))
+
+    const drag = async (fromX, fromY, dx, dy) => {
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: fromX, y: fromY })
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: fromX, y: fromY, button: 'left', clickCount: 1 })
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: fromX + dx / 2, y: fromY + dy / 2, button: 'left' })
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: fromX + dx, y: fromY + dy, button: 'left' })
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: fromX + dx, y: fromY + dy, button: 'left', clickCount: 1 })
+      await sleep(300)
+    }
+    const read = async () => JSON.parse(await evalJs(`(() => {
+      const el = document.querySelector('.anchor-box');
+      return JSON.stringify({ w: el.style.width, x: el.style.left }); })()`))
+
+    // 1) 右边缘：只该改宽
+    await drag(box.left + box.width - 1, box.top + box.height / 2, 40, 0)
+    const afterEdge = await read()
+    console.log('拖右边缘后: ' + JSON.stringify(afterEdge))
+
+    // 2) 中心：只该移动（左值变化）
+    const box2 = JSON.parse(await evalJs(`(() => {
+      const el = document.querySelector('.anchor-box');
+      const r = el.getBoundingClientRect();
+      return JSON.stringify({ left: r.left, top: r.top, width: r.width, height: r.height }); })()`))
+    await drag(box2.left + box2.width / 2, box2.top + box2.height / 2, 30, 0)
+    const afterCenter = await read()
+    console.log('拖中心后: ' + JSON.stringify(afterCenter))
+
+    const edgeChangedWidth = parseFloat(afterEdge.w) > parseFloat(box.w)
+    const centerMoved = parseFloat(afterCenter.x) > parseFloat(afterEdge.x)
+    console.log('判定: 边缘改宽=' + edgeChangedWidth + ' / 中心移动=' + centerMoved)
+    process.exitCode = edgeChangedWidth && centerMoved && !errors.length ? 0 : 1
+  } finally {
+    ws?.close()
+    chrome.kill()
+  }
+}
+
+main().catch((e) => { console.error(e.message); process.exitCode = 1 })

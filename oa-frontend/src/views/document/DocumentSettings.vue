@@ -53,18 +53,11 @@
                         :style="anchorStyle(a)"
                         :title="boxTitle(a)"
                         @mousedown.stop.prevent="onBoxMouseDown($event, a)"
+                        @mousemove="onBoxHover($event)"
                         @click.stop="selectRow(a.index)"
                       >
                         <span class="anchor-no">{{ a.no }}</span>
-                        <!-- 无可见手柄：四条边拖单方向，四个角拖双向，中间拖动即移动 -->
-                        <span class="zone z-n" @mousedown.stop.prevent="startResize($event, a, 'n')" />
-                        <span class="zone z-s" @mousedown.stop.prevent="startResize($event, a, 's')" />
-                        <span class="zone z-w" @mousedown.stop.prevent="startResize($event, a, 'w')" />
-                        <span class="zone z-e" @mousedown.stop.prevent="startResize($event, a, 'e')" />
-                        <span class="zone z-nw" @mousedown.stop.prevent="startResize($event, a, 'nw')" />
-                        <span class="zone z-ne" @mousedown.stop.prevent="startResize($event, a, 'ne')" />
-                        <span class="zone z-sw" @mousedown.stop.prevent="startResize($event, a, 'sw')" />
-                        <span class="zone z-se" @mousedown.stop.prevent="startResize($event, a, 'se')" />
+                        <!-- 命中区在 JS 里按像素算：靠边=改大小，中间=移动 -->
                       </div>
                     </template>
                   </PagePreview>
@@ -603,13 +596,46 @@ function onRowClick(row) {
   selectedIndex.value = rows.value.indexOf(row)
 }
 
-/** 所有框都能拖；结构锚点拖了只影响预览定位，要按坐标绘制得先"转坐标框" */
+/** 边缘判定：像素阈值，且不超过框的 1/3，保证小框中间还留得住"移动" */
+const EDGE_PX = 6
+
+function edgeDir(rect, clientX, clientY) {
+  const px = clientX - rect.left
+  const py = clientY - rect.top
+  const ex = Math.min(EDGE_PX, rect.width / 3)
+  const ey = Math.min(EDGE_PX, rect.height / 3)
+  let dir = ''
+  if (py <= ey) dir += 'n'
+  else if (py >= rect.height - ey) dir += 's'
+  if (px <= ex) dir += 'w'
+  else if (px >= rect.width - ex) dir += 'e'
+  return dir
+}
+
+const CURSORS = {
+  n: 'ns-resize', s: 'ns-resize', w: 'ew-resize', e: 'ew-resize',
+  nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize',
+}
+
+/** 悬停时按位置换光标，代替可见手柄 */
+function onBoxHover(event) {
+  const el = event.currentTarget
+  const dir = edgeDir(el.getBoundingClientRect(), event.clientX, event.clientY)
+  el.style.cursor = CURSORS[dir] || 'move'
+}
+
+/** 靠边=改大小（单边/角），中间=整体移动 */
 function onBoxMouseDown(event, a) {
   if (a.bindType !== 'BOX' && !structureWarningShown) {
     structureWarningShown = true
     ElMessage.warning('这是结构锚点：拖动只移动预览框，生成位置仍由文档结构决定')
   }
-  startDrag(event, a)
+  const dir = edgeDir(event.currentTarget.getBoundingClientRect(), event.clientX, event.clientY)
+  if (dir) {
+    startResize(event, a, dir)
+  } else {
+    startDrag(event, a)
+  }
 }
 
 /** 把结构锚点转成坐标框：按预览位置绘制，不再写回文档结构 */
@@ -986,45 +1012,7 @@ async function saveSeal() {
 .anchor-box.inactive.active {
   border-color: #409eff;
 }
-/* 无可见手柄：边与角都是透明的命中区，靠光标提示可以拖 */
-.zone {
-  position: absolute;
-  z-index: 4;
-}
-.z-n,
-.z-s {
-  left: 18%;
-  right: 18%;
-  height: 28%;
-  cursor: ns-resize;
-}
-.z-n {
-  top: 0;
-}
-.z-s {
-  bottom: 0;
-}
-.z-w,
-.z-e {
-  top: 18%;
-  bottom: 18%;
-  width: 28%;
-  cursor: ew-resize;
-}
-.z-w {
-  left: 0;
-}
-.z-e {
-  right: 0;
-}
-.z-nw,
-.z-ne,
-.z-sw,
-.z-se {
-  width: 30%;
-  height: 30%;
-  z-index: 5;
-}
+/* 命中区由 JS 按像素算，这里不再需要 DOM 层 */
 .z-nw {
   left: 0;
   top: 0;
