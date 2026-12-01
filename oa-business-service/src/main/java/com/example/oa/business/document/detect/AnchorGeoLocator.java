@@ -258,20 +258,9 @@ public class AnchorGeoLocator {
                 labelCell = c;
             }
         }
-        // 标签在自己格子的左边、右边还有空间：这个格子本身就是填写区，
-        // 但只在"这一行"里取：高度按行高，右边界不超过同行下一个字
-        if (labelCell != null && labelCell.x() + labelCell.w() - labelEndX > 40) {
-            float right = Math.min(labelCell.x() + labelCell.w(), page.width() * 0.45f + labelEndX);
-            if (nextTextX != Float.MAX_VALUE) {
-                right = Math.min(right, nextTextX - GAP);
-            }
-            float width = Math.max(MIN_WIDTH, right - labelEndX - GAP);
-            float h = Math.max(lineHeight * 1.6f, 10f);
-            float top = baseline - lineHeight;
-            return new PdfTableGridExtractor.Cell(labelEndX + GAP, top, width, h);
-        }
-        // 否则找同行右侧最近的格子（高度要跟标签所在行有交叠）
-        PdfTableGridExtractor.Cell best = null;
+
+        // 同行右侧最近的格子
+        PdfTableGridExtractor.Cell rightCell = null;
         for (PdfTableGridExtractor.Cell c : usable) {
             if (c.x() < labelEndX - 2) {
                 continue;
@@ -280,7 +269,90 @@ public class AnchorGeoLocator {
             if (!sameRow) {
                 continue;
             }
-            if (best == null || c.x() < best.x()) {
+            if (rightCell == null || c.x() < rightCell.x()) {
+                rightCell = c;
+            }
+        }
+
+        // 标签右侧同一行还有没有别的文字：有就说明值在本格（"电话：021-xxx"）
+        boolean textInSameCell = nextTextX != Float.MAX_VALUE
+                && (labelCell == null || nextTextX < labelCell.x() + labelCell.w() - 2);
+
+        if (textInSameCell) {
+            float right = nextTextX - GAP;
+            float width = Math.max(MIN_WIDTH, right - labelEndX - GAP);
+            float h = Math.max(lineHeight * 1.6f, 10f);
+            return new PdfTableGridExtractor.Cell(labelEndX + GAP, baseline - lineHeight, width, h);
+        }
+
+        // 判空：格子里没有文字中心点就是空的（值应该填在这种格子里）
+        List<float[]> textCenters = new ArrayList<>();
+        for (TextPosition tp : page.positions()) {
+            if (tp.getUnicode() != null && !tp.getUnicode().isBlank()) {
+                textCenters.add(new float[]{tp.getXDirAdj() + tp.getWidthDirAdj() / 2, tp.getYDirAdj()});
+            }
+        }
+
+        // 表格的常规形态是"标签列 | 值列"：优先用右边那个空格子
+        if (rightCell != null && labelCell != null
+                && rightCell.x() >= labelCell.x() + labelCell.w() - 6
+                && isEmptyCell(rightCell, textCenters)) {
+            return rightCell;
+        }
+        if (rightCell != null && labelCell == null) {
+            return rightCell;
+        }
+
+        // 纵向形态：标签在上、值在下。
+        // 只对"标签格本身只有一两行高"生效，否则会从大容器格一路找到页面底部。
+        boolean headerLike = labelCell != null && labelCell.h() <= lineHeight * 3f;
+        if (headerLike) {
+            PdfTableGridExtractor.Cell below = findEmptyCellBelow(usable, labelCell, textCenters);
+            if (below != null) {
+                return below;
+            }
+        }
+
+        // 没有右邻/下邻空格：退回"本格子剩下的部分"，并且只在当前这一行里取
+        if (labelCell != null && labelCell.x() + labelCell.w() - labelEndX > 40) {
+            float right = Math.min(labelCell.x() + labelCell.w(), page.width() * 0.45f + labelEndX);
+            float width = Math.max(MIN_WIDTH, right - labelEndX - GAP);
+            float h = Math.max(lineHeight * 1.6f, 10f);
+            return new PdfTableGridExtractor.Cell(labelEndX + GAP, baseline - lineHeight, width, h);
+        }
+        return rightCell;
+    }
+
+    /** 格子里有没有文字中心点 */
+    private boolean isEmptyCell(PdfTableGridExtractor.Cell cell, List<float[]> textCenters) {
+        for (float[] t : textCenters) {
+            if (cell.contains(t[0], t[1])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 标签格正下方、横向基本对齐、且为空的格子 */
+    private PdfTableGridExtractor.Cell findEmptyCellBelow(List<PdfTableGridExtractor.Cell> cells,
+                                                          PdfTableGridExtractor.Cell labelCell,
+                                                          List<float[]> textCenters) {
+        PdfTableGridExtractor.Cell best = null;
+        float labelBottom = labelCell.y() + labelCell.h();
+        for (PdfTableGridExtractor.Cell c : cells) {
+            // 必须是紧挨着的下一格，隔太远说明不是"标签下方的值区"
+            if (c.y() < labelBottom - 4 || c.y() - labelBottom > labelCell.h() * 3f + 6) {
+                continue;
+            }
+            // 横向要基本对齐（允许少量误差）
+            float overlap = Math.min(labelCell.x() + labelCell.w(), c.x() + c.w()) - Math.max(labelCell.x(), c.x());
+            if (overlap < labelCell.w() * 0.6f) {
+                continue;
+            }
+            if (!isEmptyCell(c, textCenters)) {
+                continue;
+            }
+            if (best == null || c.y() < best.y()) {
                 best = c;
             }
         }
