@@ -32,6 +32,10 @@ public class PdfTableGridExtractor {
     private static final float SNAP = 1.5f;
     /** 太短的线段当装饰（下划线、页眉横线），不算表格 */
     private static final float MIN_LEN = 8f;
+    /** 栅格化精度：每 pt 几个像素 */
+    private static final int RASTER = 2;
+    /** 小于这个像素数的空白区域当噪声（约 4pt² ） */
+    private static final int MIN_CELL_PIXELS = RASTER * RASTER * 16;
 
     public record Cell(float x, float y, float w, float h) {
         public boolean contains(float px, float py) {
@@ -62,7 +66,7 @@ public class PdfTableGridExtractor {
             }
             List<float[]> h = mergeHorizontal(hRaw);
             List<float[]> v = mergeVertical(vRaw);
-            List<Cell> cells = buildCells(h, v);
+            List<Cell> cells = buildCells(h, v, page.getMediaBox().getWidth(), page.getMediaBox().getHeight());
 
             List<TextPosition> positions = new ArrayList<>();
             PDFTextStripper stripper = new PDFTextStripper() {
@@ -239,10 +243,121 @@ public class PdfTableGridExtractor {
     }
 
     /**
-     * 由横竖线求单元格：取相邻两条横线与相邻两条竖线，
-     * 四条边都真实存在（线覆盖到交点）才算一个格子。
+     * 由横竖线求单元格：把线栅格化成位图，再对空白做连通域分析。
+     * <p>
+     * 比"求相邻横竖线交点"稳：合并单元格、表套表都能自然处理——
+     * 只要一块空白被线围住，它就是一个格子，不要求它恰好落在某个行列交叉上。
+     *
+     * @param h 横线 [x1, x2, y]（y 已换成顶部原点）
+     * @param v 竖线 [y1, y2, x]
      */
-    static List<Cell> buildCells(List<float[]> h, List<float[]> v) {
+    static List<Cell> buildCells(List<float[]> h, List<float[]> v, float pageW, float pageH) {
+        List<Cell> cells = new ArrayList<>();
+        if (h.isEmpty() || v.isEmpty()) {
+            return cells;
+        }
+        int w = Math.max(2, Math.round(pageW * RASTER));
+        int rows = Math.max(2, Math.round(pageH * RASTER));
+        boolean[][] wall = new boolean[rows][w];
+
+        for (float[] s : h) {
+            int y = Math.round(s[2] * RASTER);
+            int x1 = Math.max(0, Math.round(s[0] * RASTER));
+            int x2 = Math.min(w - 1, Math.round(s[1] * RASTER));
+            for (int x = x1; x <= x2; x++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    int yy = y + dy;
+                    if (yy >= 0 && yy < rows) {
+                        wall[yy][x] = true;
+                    }
+                }
+            }
+        }
+        for (float[] s : v) {
+            int x = Math.round(s[2] * RASTER);
+            int y1 = Math.max(0, Math.round(s[0] * RASTER));
+            int y2 = Math.min(rows - 1, Math.round(s[1] * RASTER));
+            for (int y = y1; y <= y2; y++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    int xx = x + dx;
+                    if (xx >= 0 && xx < w) {
+                        wall[y][xx] = true;
+                    }
+                }
+            }
+        }
+
+        boolean[][] seen = new boolean[rows][w];
+        // 先从页面外侧灌一遍，把"表格外"的空白标记掉
+        flood(wall, seen, 0, 0, null);
+
+        for (int y = 0; y < rows; y++) {
+            for (int x = 0; x < w; x++) {
+                if (wall[y][x] || seen[y][x]) {
+                    continue;
+                }
+                List<int[]> pixels = new ArrayList<>();
+                flood(wall, seen, x, y, pixels);
+                if (pixels.size() < MIN_CELL_PIXELS) {
+                    continue;
+                }
+                int minX = Integer.MAX_VALUE;
+                int maxX = 0;
+                int minY = Integer.MAX_VALUE;
+                int maxY = 0;
+                for (int[] pt : pixels) {
+                    minX = Math.min(minX, pt[0]);
+                    maxX = Math.max(maxX, pt[0]);
+                    minY = Math.min(minY, pt[1]);
+                    maxY = Math.max(maxY, pt[1]);
+                }
+                cells.add(new Cell(minX / RASTER, minY / RASTER,
+                        (maxX - minX) / RASTER, (maxY - minY) / RASTER));
+            }
+        }
+        return cells;
+    }
+
+    /** 四连通泛洪；out 为 null 时只做标记不收集 */
+    private static void flood(boolean[][] wall, boolean[][] seen, int sx, int sy, List<int[]> out) {
+        int rows = wall.length;
+        int w = wall[0].length;
+        if (sx < 0 || sy < 0 || sx >= w || sy >= rows || wall[sy][sx] || seen[sy][sx]) {
+            return;
+        }
+        java.util.ArrayDeque<int[]> queue = new java.util.ArrayDeque<>();
+        queue.add(new int[]{sx, sy});
+        seen[sy][sx] = true;
+        while (!queue.isEmpty()) {
+            int[] p = queue.poll();
+            if (out != null) {
+                out.add(p);
+            }
+            int nx = p[0] + 1;
+            if (nx < w && !wall[p[1]][nx] && !seen[p[1]][nx]) {
+                seen[p[1]][nx] = true;
+                queue.add(new int[]{nx, p[1]});
+            }
+            nx = p[0] - 1;
+            if (nx >= 0 && !wall[p[1]][nx] && !seen[p[1]][nx]) {
+                seen[p[1]][nx] = true;
+                queue.add(new int[]{nx, p[1]});
+            }
+            int ny = p[1] + 1;
+            if (ny < rows && !wall[ny][p[0]] && !seen[ny][p[0]]) {
+                seen[ny][p[0]] = true;
+                queue.add(new int[]{p[0], ny});
+            }
+            ny = p[1] - 1;
+            if (ny >= 0 && !wall[ny][p[0]] && !seen[ny][p[0]]) {
+                seen[ny][p[0]] = true;
+                queue.add(new int[]{p[0], ny});
+            }
+        }
+    }
+
+    /** 旧实现：要求四条边都完整覆盖，合并单元格会漏。保留以便对比。 */
+    static List<Cell> buildCellsStrict(List<float[]> h, List<float[]> v) {
         List<Cell> cells = new ArrayList<>();
         if (h.size() < 2 || v.size() < 2) {
             return cells;

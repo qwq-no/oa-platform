@@ -89,16 +89,22 @@ public class AnchorGeoLocator {
     }
 
     private record PageText(int pageNumber, float width, float height,
-                            List<TextPosition> positions, String text) {
+                            List<TextPosition> positions, String text,
+                            List<PdfTableGridExtractor.Cell> cells) {
     }
 
     private record Hit(int pageNumber, float pageWidth, float pageHeight,
                        float labelStartX, float labelEndX, float labelTop, float lineHeight,
-                       float nextTextX) {
+                       float nextTextX, PdfTableGridExtractor.Cell valueCell) {
     }
 
     private List<PageText> extractPages(PDDocument doc) throws Exception {
         List<PageText> pages = new ArrayList<>();
+        // 先把每页的表格格子算出来：后面按"标签所在格 / 右边那个格"精确取值区域
+        Map<Integer, List<PdfTableGridExtractor.Cell>> cellsByPage = new LinkedHashMap<>();
+        for (PdfTableGridExtractor.PageGrid grid : new PdfTableGridExtractor().analyze(doc)) {
+            cellsByPage.put(grid.page(), grid.cells());
+        }
         for (int i = 0; i < doc.getNumberOfPages(); i++) {
             List<TextPosition> collected = new ArrayList<>();
             PDFTextStripper stripper = new PDFTextStripper() {
@@ -119,7 +125,7 @@ public class AnchorGeoLocator {
             PDPage page = doc.getPage(i);
             PDRectangle box = page.getMediaBox();
             pages.add(new PageText(i + 1, box.getWidth(), box.getHeight(), collected,
-                    sb.toString()));
+                    sb.toString(), cellsByPage.getOrDefault(i + 1, List.of())));
         }
         return pages;
     }
@@ -216,12 +222,84 @@ public class AnchorGeoLocator {
                 break;
             }
         }
+        // 有表格线时优先用"标签格右边那个空格子的精确矩形"
+        PdfTableGridExtractor.Cell valueCell = findValueCell(page, labelStartX, labelEndX, baseline, height, nearestRight);
         return new Hit(page.pageNumber(), page.width(), page.height(),
-                labelStartX, labelEndX, top, height, nearestRight);
+                labelStartX, labelEndX, top, height, nearestRight, valueCell);
+    }
+
+    /**
+     * 找值区域所在的单元格：标签中心落在哪个格子，就往右找一个同行的空/相邻格子。
+     * 找不到就返回 null，由调用方退回"按文字间距估"的老办法。
+     */
+    private PdfTableGridExtractor.Cell findValueCell(PageText page, float labelStartX, float labelEndX,
+                                                      float baseline, float lineHeight, float nextTextX) {
+        List<PdfTableGridExtractor.Cell> cells = page.cells();
+        if (cells == null || cells.isEmpty()) {
+            return null;
+        }
+        // 页面外框本身也会被识别成一个"大格子"，这种不能当值区域
+        float pageArea = page.width() * page.height();
+        List<PdfTableGridExtractor.Cell> usable = new ArrayList<>();
+        for (PdfTableGridExtractor.Cell c : cells) {
+            if (c.w() * c.h() < pageArea * 0.25f) {
+                usable.add(c);
+            }
+        }
+        if (usable.isEmpty()) {
+            return null;
+        }
+
+        float cx = (labelStartX + labelEndX) / 2;
+        // 标签可能同时落在嵌套的几层格子里，取面积最小的那个才是"它自己的格"
+        PdfTableGridExtractor.Cell labelCell = null;
+        for (PdfTableGridExtractor.Cell c : usable) {
+            if (c.contains(cx, baseline) && (labelCell == null || c.w() * c.h() < labelCell.w() * labelCell.h())) {
+                labelCell = c;
+            }
+        }
+        // 标签在自己格子的左边、右边还有空间：这个格子本身就是填写区，
+        // 但只在"这一行"里取：高度按行高，右边界不超过同行下一个字
+        if (labelCell != null && labelCell.x() + labelCell.w() - labelEndX > 40) {
+            float right = Math.min(labelCell.x() + labelCell.w(), page.width() * 0.45f + labelEndX);
+            if (nextTextX != Float.MAX_VALUE) {
+                right = Math.min(right, nextTextX - GAP);
+            }
+            float width = Math.max(MIN_WIDTH, right - labelEndX - GAP);
+            float h = Math.max(lineHeight * 1.6f, 10f);
+            float top = baseline - lineHeight;
+            return new PdfTableGridExtractor.Cell(labelEndX + GAP, top, width, h);
+        }
+        // 否则找同行右侧最近的格子（高度要跟标签所在行有交叠）
+        PdfTableGridExtractor.Cell best = null;
+        for (PdfTableGridExtractor.Cell c : usable) {
+            if (c.x() < labelEndX - 2) {
+                continue;
+            }
+            boolean sameRow = baseline >= c.y() - 2 && baseline <= c.y() + c.h() + 2;
+            if (!sameRow) {
+                continue;
+            }
+            if (best == null || c.x() < best.x()) {
+                best = c;
+            }
+        }
+        return best;
     }
 
     /** 标签右侧到右边界作为值区域；转成百分比 */
     private void applyRect(DocLayoutField field, Hit hit) {
+        // 有单元格就用单元格的精确矩形，边界直接贴表格线
+        if (hit.valueCell() != null && hit.valueCell().w() > 12 && hit.valueCell().h() > 6) {
+            PdfTableGridExtractor.Cell c = hit.valueCell();
+            float inset = 1.5f;
+            field.setPage(hit.pageNumber());
+            field.setPosX(pct(c.x() + inset, hit.pageWidth()));
+            field.setPosY(pct(c.y() + inset, hit.pageHeight()));
+            field.setPosW(pct(Math.max(12f, c.w() - inset * 2), hit.pageWidth()));
+            field.setPosH(pct(Math.max(8f, c.h() - inset * 2), hit.pageHeight()));
+            return;
+        }
         float x = hit.labelEndX() + GAP;
         // 优先量到同行下一个字之前，量不到才退回到右边界
         float limit = hit.nextTextX() != Float.MAX_VALUE
