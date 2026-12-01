@@ -109,7 +109,7 @@ public class TemplateDetectService {
                     continue;
                 }
                 // 用字典给字段键兜底
-                String key = labelToKey.get(DirectionResolver.normalizeLabel(f.getLabel()));
+                String key = keyOf(labelToKey, f.getLabel());
                 f.setFieldKey(key);
                 f.setContentTemplate(key == null ? null : "${" + key + "}");
                 result.add(f);
@@ -160,7 +160,7 @@ public class TemplateDetectService {
         for (BlankAnchorScanner.Candidate anchor : anchorScanner.scan(doc)) {
             String label = anchor.hasLabel() ? anchor.label() : null;
             String key = label == null ? null
-                    : labelToKey.get(DirectionResolver.normalizeLabel(label));
+                    : keyOf(labelToKey, label);
 
             DocLayoutField field = new DocLayoutField();
             field.setFieldKey(key);
@@ -236,7 +236,7 @@ public class TemplateDetectService {
             if (valueCell == null || !isBlankCell(valueCell.getText())) {
                 continue;
             }
-            String key = labelToKey.get(label);
+            String key = keyOf(labelToKey, label);
             // 字典查不到也保留：位置上确实要填东西，让用户在设置页指定字段，
             // 比"整张表只识别出两三个"好（现在主流程是坐标框，字段名可以后补）
             DocLayoutField field = build(table.getIndex(), valueCell, key, cell.getText(),
@@ -382,6 +382,95 @@ public class TemplateDetectService {
     }
 
     /** 字段字典：标签/同义词 → 字段键 */
+    /**
+     * 标签 → 字段键。先精确匹配；不中再去掉空格/标点做包含匹配。
+     * <p>
+     * 几何识别会把多行表头拼在一起（"GrossWeight 毛重（公斤）"），
+     * 或者把空格吃掉（"NotifyParty"），精确匹配会漏掉一大半。
+     */
+    private String keyOf(Map<String, String> index, String label) {
+        if (label == null || label.isBlank()) {
+            return null;
+        }
+        String normalized = DirectionResolver.normalizeLabel(label);
+        String exact = index.get(normalized);
+        if (exact != null) {
+            return exact;
+        }
+        // 括号里的内容多半是中文注解（"GrossWeight 毛重（公斤）"），去掉再比
+        String compact = compact(stripBrackets(normalized));
+        if (compact.isEmpty()) {
+            return null;
+        }
+        String bestKey = null;
+        int bestLen = 0;
+        for (Map.Entry<String, String> entry : index.entrySet()) {
+            String key = compact(stripBrackets(entry.getKey()));
+            if (key.length() >= 2 && compact.contains(key) && key.length() > bestLen) {
+                bestLen = key.length();
+                bestKey = entry.getValue();
+            }
+        }
+        if (bestKey != null) {
+            return bestKey;
+        }
+        // 标签被截断的情况（"TotalNumberofContainersor"）：字典键以它开头也算
+        if (compact.length() >= 12) {
+            for (Map.Entry<String, String> entry : index.entrySet()) {
+                String key = compact(stripBrackets(entry.getKey()));
+                if (key.startsWith(compact) || compact.startsWith(key)) {
+                    return entry.getValue();
+                }
+            }
+        }
+        // 模板里常有拼写错误（Freigent / Freight），允许 1~2 个字符的差异
+        int bestDistance = Integer.MAX_VALUE;
+        for (Map.Entry<String, String> entry : index.entrySet()) {
+            String key = compact(stripBrackets(entry.getKey()));
+            if (key.length() < 6) {
+                continue;
+            }
+            for (String piece : compact.split("(?=[A-Z])|(?<=[A-Z])")) {
+                if (piece.length() < 6) {
+                    continue;
+                }
+                int distance = editDistance(piece, key);
+                if (distance <= 2 && distance < bestDistance) {
+                    bestDistance = distance;
+                    bestKey = entry.getValue();
+                }
+            }
+        }
+        return bestKey;
+    }
+
+    /** 去掉括号及其内容 */
+    private String stripBrackets(String text) {
+        return text.replaceAll("[(（\\[【][^)）\\]】]*[)）\\]】]", " ");
+    }
+
+    private int editDistance(String a, String b) {
+        int[] prev = new int[b.length() + 1];
+        int[] cur = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) {
+            prev[j] = j;
+        }
+        for (int i = 1; i <= a.length(); i++) {
+            cur[0] = i;
+            for (int j = 1; j <= b.length(); j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                cur[j] = Math.min(Math.min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+            }
+            int[] tmp = prev;
+            prev = cur;
+            cur = tmp;
+        }
+        return prev[b.length()];
+    }
+
+    private String compact(String text) {
+        return text.replaceAll("[\\s\\-_.·:：/()（）\\[\\]【】]+", "");
+    }
     private Map<String, String> loadLabelIndex(String docType) {
         Map<String, String> index = new LinkedHashMap<>();
         if (docType == null) {
