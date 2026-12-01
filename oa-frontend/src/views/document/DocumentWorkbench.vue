@@ -253,7 +253,11 @@
       </div>
     </el-card>
 
-    <el-dialog v-model="cropDialog" title="裁剪印章并设定规格" width="920px" destroy-on-close>
+    <el-dialog v-model="cropDialog" title="裁剪印章并设定形状" width="920px" destroy-on-close>
+      <div class="seal-name-row">
+        <span class="label">印章名称</span>
+        <el-input v-model="newSealName" size="small" placeholder="例如：公司公章" style="width: 240px" />
+      </div>
       <SealCropper
         v-if="cropSrc"
         :src="cropSrc"
@@ -497,21 +501,29 @@ function onSealChange() {
   verifyResult.value = null
 }
 
-/** 选好图先裁剪定规格，再上传——裁剪框决定"长什么样"，形状/尺寸决定"多大" */
+/**
+ * 选好图直接开裁剪弹窗——名称在弹窗里填。
+ * 之前这里先校验名称，没填就直接 return，用户会以为"点了没反应"。
+ */
 function onSealFileChange(file) {
-  if (!newSealName.value) {
-    ElMessage.warning('先填印章名称')
-    return
-  }
+  if (!file || !file.raw) return
   if (cropSrc.value) URL.revokeObjectURL(cropSrc.value)
+  // 名称没填就用文件名兜底，省一步输入
+  if (!newSealName.value) {
+    newSealName.value = (file.name || '印章').replace(/\.png$/i, '')
+  }
   cropSrc.value = URL.createObjectURL(file.raw)
   cropDialog.value = true
 }
 
 async function onSealCropConfirm(payload) {
+  if (!newSealName.value || !newSealName.value.trim()) {
+    ElMessage.warning('填一下印章名称')
+    return
+  }
   sealUploading.value = true
   try {
-    const res = await createSeal(payload.blob, newSealName.value, payload)
+    const res = await createSeal(payload.blob, newSealName.value.trim(), { shape: payload.shape })
     ElMessage.success('印章已保存')
     newSealName.value = ''
     cropDialog.value = false
@@ -776,6 +788,16 @@ async function doVerify() {
   align-items: center;
   gap: 8px;
   margin-top: 8px;
+}
+.seal-name-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.seal-name-row .label {
+  font-size: 13px;
+  color: #606266;
 }
 .actions {
   display: flex;

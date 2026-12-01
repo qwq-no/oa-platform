@@ -121,7 +121,8 @@ export function saveBlob(blob, fileName) {
 
 export function createSeal(file, name, { shape, widthMm, heightMm } = {}) {
   const form = new FormData()
-  form.append('file', file)
+  // 裁剪结果是 Blob（没有文件名），必须显式给个 .png，否则后端校验后缀会拦
+  form.append('file', file, file.name || 'seal.png')
   form.append('name', name)
   if (shape) form.append('shape', shape)
   if (widthMm) form.append('widthMm', widthMm)

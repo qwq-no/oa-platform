@@ -33,13 +33,13 @@
           <span class="hint">{{ naturalSize.w }} × {{ naturalSize.h }} px（短边 {{ shortEdge }} px）</span>
         </el-form-item>
         <el-form-item label="宽 px">
-          <el-input-number v-model="cropPx.w" :min="8" :max="naturalSize.w" :step="10" @change="onSizeChange" />
+          <el-input-number v-model="cropPx.w" :min="8" :max="Math.max(8, naturalSize.w)" :step="10" @change="onSizeChange" />
         </el-form-item>
         <el-form-item v-if="shape === 'RECT'" label="高 px">
-          <el-input-number v-model="cropPx.h" :min="8" :max="naturalSize.h" :step="10" @change="onSizeChange" />
+          <el-input-number v-model="cropPx.h" :min="8" :max="Math.max(8, naturalSize.h)" :step="10" @change="onSizeChange" />
         </el-form-item>
         <el-form-item label="占短边">
-          <el-button v-for="p in [50, 60, 80, 100]" :key="p" size="small" @click="applyPercent(p)">{{ p }}%</el-button>
+          <el-button v-for="p in [50, 60, 80, 100]" class="pct-btn" :key="p" size="small" @click="applyPercent(p)">{{ p }}%</el-button>
         </el-form-item>
 
         <el-form-item label="裁剪结果">
@@ -79,7 +79,7 @@ const shape = ref('CIRCLE')
 const cropping = ref(false)
 const previewUrl = ref('')
 const classifyHint = ref('')
-const naturalSize = ref({ w: 1, h: 1 })
+const naturalSize = ref({ w: 1000, h: 1000 })
 
 /**
  * 裁剪框（百分比，用于 CSS 定位）。
@@ -400,12 +400,19 @@ onMounted(onImageLoad)
   cursor: nwse-resize;
 }
 .right {
-  width: 280px;
+  width: 320px;
+  flex: none;
 }
-.preview-row {
+.preview-col {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.percent-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .crop-preview {
   border: 1px dashed #dcdfe6;
@@ -415,6 +422,9 @@ onMounted(onImageLoad)
   font-size: 12px;
   color: #909399;
   line-height: 1.5;
+}
+.pct-btn {
+  margin-left: 0 !important;
 }
 .hint {
   font-size: 12px;
