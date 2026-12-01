@@ -47,6 +47,8 @@ public class PdfLayoutRenderer {
         private String color;
         /** 可容纳行数，默认 1 */
         private int rows = 1;
+        /** 先用白底盖住底稿原有内容（底稿印了单位或旧值时用） */
+        private boolean cover;
     }
 
     public byte[] render(byte[] pdf, List<FieldBox> boxes) {
@@ -111,6 +113,14 @@ public class PdfLayoutRenderer {
         Color color = parseColor(box.getColor());
         try (PDPageContentStream cs = new PDPageContentStream(
                 doc, page, PDPageContentStream.AppendMode.APPEND, true, true)) {
+            // 先盖后写：底稿里预印的单位/旧值会被白底挡掉
+            if (box.isCover()) {
+                cs.setNonStrokingColor(Color.WHITE);
+                // 稍微外扩一点，避免字边缘露出来
+                float pad = 1f;
+                cs.addRect(x - pad, y - pad, w + pad * 2, h + pad * 2);
+                cs.fill();
+            }
             cs.setFont(font, size);
             cs.setNonStrokingColor(color);
             for (int i = 0; i < lines.size(); i++) {

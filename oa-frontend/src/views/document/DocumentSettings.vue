@@ -132,7 +132,14 @@
                     </el-table-column>
                     <el-table-column label="B" width="46">
                       <template #default="{ row }">
-                        <el-checkbox v-model="row.bold" />
+                        <el-checkbox v-model="row.bold" :true-value="1" :false-value="0" />
+                      </template>
+                    </el-table-column>
+                    <el-table-column label="盖" width="52">
+                      <template #default="{ row }">
+                        <el-tooltip content="生成时先用白底盖住底稿原有内容（单位、旧值）" placement="top">
+                          <el-checkbox v-model="row.coverBg" :true-value="1" :false-value="0" />
+                        </el-tooltip>
                       </template>
                     </el-table-column>
                     <el-table-column label="对齐" width="84">
@@ -896,6 +903,7 @@ async function save() {
       ...r,
       contentTemplate: joinContent(r),
       bold: r.bold ? 1 : 0,
+      coverBg: r.coverBg ? 1 : 0,
       // 坐标对所有锚点都保留：CELL/TEXT 不靠它写回，但预览上要画框
       xPct: r.xPct,
       yPct: r.yPct,

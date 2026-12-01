@@ -255,6 +255,7 @@ public class LayoutService {
                     .align(f.getAlign())
                     .color(f.getColor())
                     .rows(f.getLineRows() == null ? 1 : f.getLineRows())
+                    .cover(f.getCoverBg() != null && f.getCoverBg() == 1)
                     .build());
         }
         if (!boxes.isEmpty()) {
