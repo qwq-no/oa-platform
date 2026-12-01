@@ -41,9 +41,10 @@
           </template>
 
           <el-tabs v-model="tab">
-            <el-tab-pane label="字段标注" name="fields">
+            <el-tab-pane label="字段标注" name="fields" class="pane-fields">
               <el-row :gutter="16">
                 <el-col :span="12">
+                  <div class="preview-side">
                   <PagePreview ref="fieldsPreview" :src="previewUrl">
                     <template v-for="a in anchorsOnPage" :key="a.key">
                       <div
@@ -64,9 +65,11 @@
                   <p class="hint">
                     滚轮缩放，按住拖动平移（不会把图拖出可视区）；红框 = 坐标框（可拖可缩放，按它绘制）
                   </p>
+                  </div>
                 </el-col>
 
                 <el-col :span="12">
+                  <div class="fields-side">
                   <div class="toolbar">
 <el-button size="small" type="primary" @click="addBoxRow">新增字段</el-button>
                     <el-button size="small" :loading="detecting" @click="runDetect">自动识别</el-button>
@@ -77,11 +80,12 @@
                     <span class="hint">Ctrl+S 保存 · Ctrl+Z 撤回（最多退到上次保存）· Delete 删选中</span>
                   </div>
 
+                  <div class="table-wrap">
                   <el-table
                     :data="rows"
                     border
                     size="small"
-                    max-height="430"
+                    height="100%"
                     :row-class-name="rowClassName"
                     @row-click="onRowClick"
                   >
@@ -91,13 +95,13 @@
                       </template>
                     </el-table-column>
 
-                    <el-table-column label="位置（%）" width="260">
+                    <el-table-column label="位置（%）" width="240">
                       <template #default="{ row }">
                         <div class="box-inputs">
-                          <el-input-number v-model="row.xPct" :min="0" :max="100" size="small" controls-position="right" />
-                          <el-input-number v-model="row.yPct" :min="0" :max="100" size="small" controls-position="right" />
-                          <el-input-number v-model="row.wPct" :min="1" :max="100" size="small" controls-position="right" />
-                          <el-input-number v-model="row.hPct" :min="1" :max="100" size="small" controls-position="right" />
+                          <el-input-number v-model="row.xPct" :min="0" :max="100" :controls="false" size="small" />
+                          <el-input-number v-model="row.yPct" :min="0" :max="100" :controls="false" size="small" />
+                          <el-input-number v-model="row.wPct" :min="1" :max="100" :controls="false" size="small" />
+                          <el-input-number v-model="row.hPct" :min="1" :max="100" :controls="false" size="small" />
                         </div>
                         <div class="pos-mini">x / y / 宽 / 高</div>
                       </template>
@@ -149,12 +153,14 @@
                         <el-color-picker v-model="row.color" size="small" />
                       </template>
                     </el-table-column>
-                    <el-table-column label="" width="52">
+                    <el-table-column label="" width="52" fixed="right">
                       <template #default="{ $index }">
                         <el-button link type="danger" size="small" @click="deleteAt($index)">删</el-button>
                       </template>
                     </el-table-column>
                   </el-table>
+                  </div>
+                  </div>
                 </el-col>
               </el-row>
             </el-tab-pane>
@@ -1038,6 +1044,92 @@ async function saveSeal() {
 <style scoped>
 .doc-settings {
   padding: 4px;
+  /* 撑满 el-main（el-main 自带 overflow:auto），页面本身不再滚动 */
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+/* 三栏都跟着可视高度走：左模板列表、中预览、右表格各自内部滚动 */
+.doc-settings > .el-row {
+  flex: 1;
+  min-height: 0;
+}
+.doc-settings > .el-row > .el-col {
+  height: 100%;
+}
+.doc-settings > .el-row > .el-col > .el-card {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.doc-settings > .el-row > .el-col > .el-card > :deep(.el-card__body) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.doc-settings :deep(.el-tabs) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.doc-settings :deep(.el-tabs__content) {
+  flex: 1;
+  min-height: 0;
+}
+.doc-settings :deep(.el-tab-pane) {
+  height: 100%;
+  overflow: auto;
+}
+.pane-fields {
+  overflow: hidden;
+}
+/* 字段页自己负责滚动（表格内部滚），不能再叠一层容器滚动条 */
+.doc-settings :deep(.el-tab-pane.pane-fields) {
+  overflow: hidden;
+}
+.pane-fields > .el-row {
+  height: 100%;
+}
+.pane-fields > .el-row > .el-col {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.preview-side {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* 预览组件自己带 max-height:72vh，这里改成吃满剩余空间 */
+.preview-side :deep(.pp-box) {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+.preview-side .hint {
+  flex: none;
+  margin: 6px 0 0;
+}
+.fields-side {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.fields-side .toolbar {
+  flex: none;
+}
+/* 表格在框里滚，表头固定，不再把整页撑长 */
+.table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 .head {
   display: flex;
@@ -1046,7 +1138,9 @@ async function saveSeal() {
   gap: 8px;
 }
 .tpl-items {
-  max-height: 520px;
+  flex: 1;
+  min-height: 0;
+  max-height: none;
   overflow: auto;
 }
 .tpl-item {
@@ -1220,11 +1314,18 @@ async function saveSeal() {
 }
 .box-inputs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(4, 1fr);
   gap: 4px;
 }
 .box-inputs :deep(.el-input-number) {
   width: 100%;
+}
+/* 四列挤在一起，去掉默认内边距，5 位小数才不会被截成 55.6 */
+.box-inputs :deep(.el-input__wrapper) {
+  padding: 0 4px;
+}
+.box-inputs :deep(.el-input__inner) {
+  text-align: center;
 }
 .seal-canvas {
   position: relative;
