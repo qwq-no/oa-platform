@@ -56,9 +56,15 @@
                         @click.stop="selectRow(a.index)"
                       >
                         <span class="anchor-no">{{ a.no }}</span>
-                        <span class="handle handle-r" @mousedown.stop.prevent="startResize($event, a, 'w')" />
-                        <span class="handle handle-b" @mousedown.stop.prevent="startResize($event, a, 'h')" />
-                        <span class="handle handle-rb" @mousedown.stop.prevent="startResize($event, a, 'both')" />
+                        <!-- 无可见手柄：四条边拖单方向，四个角拖双向，中间拖动即移动 -->
+                        <span class="zone z-n" @mousedown.stop.prevent="startResize($event, a, 'n')" />
+                        <span class="zone z-s" @mousedown.stop.prevent="startResize($event, a, 's')" />
+                        <span class="zone z-w" @mousedown.stop.prevent="startResize($event, a, 'w')" />
+                        <span class="zone z-e" @mousedown.stop.prevent="startResize($event, a, 'e')" />
+                        <span class="zone z-nw" @mousedown.stop.prevent="startResize($event, a, 'nw')" />
+                        <span class="zone z-ne" @mousedown.stop.prevent="startResize($event, a, 'ne')" />
+                        <span class="zone z-sw" @mousedown.stop.prevent="startResize($event, a, 'sw')" />
+                        <span class="zone z-se" @mousedown.stop.prevent="startResize($event, a, 'se')" />
                       </div>
                     </template>
                   </PagePreview>
@@ -650,7 +656,7 @@ function startDrag(event, a) {
   window.addEventListener('mouseup', onUp)
 }
 
-function startResize(event, a, mode = 'both') {
+function startResize(event, a, dir = 'se') {
   selectRow(a.index)
   const row = rows.value[a.index]
   const preview = fieldsPreview.value
@@ -658,19 +664,35 @@ function startResize(event, a, mode = 'both') {
   const sy = event.clientY
   const ow = Number(row.wPct) || 10
   const oh = Number(row.hPct) || 2
-  const x = Number(row.xPct) || 0
-  const y = Number(row.yPct) || 0
+  const ox = Number(row.xPct) || 0
+  const oy = Number(row.yPct) || 0
+  const MIN_W = 2
+  const MIN_H = 1
 
   const onMove = (e) => {
     const d = preview ? preview.deltaPercent(e.clientX - sx, e.clientY - sy) : { dxPct: 0, dyPct: 0 }
-    const dw = d.dxPct
-    const dh = d.dyPct
-    if (mode === 'w' || mode === 'both') {
-      row.wPct = clampRange(round2(ow + dw), 2, Math.max(2, 100 - x))
+    let x = ox
+    let y = oy
+    let w = ow
+    let h = oh
+    // 东边：只改宽；西边：改宽并把左边推出去
+    if (dir.includes('e')) {
+      w = clampRange(round2(ow + d.dxPct), MIN_W, 100 - ox)
+    } else if (dir.includes('w')) {
+      w = clampRange(round2(ow - d.dxPct), MIN_W, ox + ow)
+      x = round2(ox + ow - w)
     }
-    if (mode === 'h' || mode === 'both') {
-      row.hPct = clampRange(round2(oh + dh), 1, Math.max(1, 100 - y))
+    // 南边：只改高；北边：改高并把上边推出去
+    if (dir.includes('s')) {
+      h = clampRange(round2(oh + d.dyPct), MIN_H, 100 - oy)
+    } else if (dir.includes('n')) {
+      h = clampRange(round2(oh - d.dyPct), MIN_H, oy + oh)
+      y = round2(oy + oh - h)
     }
+    row.xPct = x
+    row.yPct = y
+    row.wPct = w
+    row.hPct = h
   }
   const onUp = () => {
     window.removeEventListener('mousemove', onMove)
@@ -964,36 +986,68 @@ async function saveSeal() {
 .anchor-box.inactive.active {
   border-color: #409eff;
 }
-/* 三个手柄：右边=调长度，下边=调高度，右下角=同时调 */
-.handle {
+/* 无可见手柄：边与角都是透明的命中区，靠光标提示可以拖 */
+.zone {
   position: absolute;
-  background: #409eff;
-  border: 1px solid #fff;
-  border-radius: 2px;
-  z-index: 9;
+  z-index: 4;
 }
-.handle-r {
-  right: -5px;
-  top: 50%;
-  width: 10px;
-  height: 14px;
-  margin-top: -7px;
-  cursor: ew-resize;
-}
-.handle-b {
-  left: 50%;
-  bottom: -5px;
-  width: 14px;
-  height: 10px;
-  margin-left: -7px;
+.z-n,
+.z-s {
+  left: 18%;
+  right: 18%;
+  height: 28%;
   cursor: ns-resize;
 }
-.handle-rb {
-  right: -6px;
-  bottom: -6px;
-  width: 12px;
-  height: 12px;
+.z-n {
+  top: 0;
+}
+.z-s {
+  bottom: 0;
+}
+.z-w,
+.z-e {
+  top: 18%;
+  bottom: 18%;
+  width: 28%;
+  cursor: ew-resize;
+}
+.z-w {
+  left: 0;
+}
+.z-e {
+  right: 0;
+}
+.z-nw,
+.z-ne,
+.z-sw,
+.z-se {
+  width: 30%;
+  height: 30%;
+  z-index: 5;
+}
+.z-nw {
+  left: 0;
+  top: 0;
   cursor: nwse-resize;
+}
+.z-ne {
+  right: 0;
+  top: 0;
+  cursor: nesw-resize;
+}
+.z-sw {
+  left: 0;
+  bottom: 0;
+  cursor: nesw-resize;
+}
+.z-se {
+  right: 0;
+  bottom: 0;
+  cursor: nwse-resize;
+}
+/* 悬停时给个淡淡的提示，平时不抢眼 */
+.anchor-box:hover {
+  border-color: #409eff;
 }
 .anchor-no {
   position: absolute;
