@@ -4,7 +4,7 @@
       <div class="stage" ref="stage" @mousedown.self="startMoveCrop">
         <img ref="img" :src="src" class="stage-img" draggable="false" @load="onImageLoad" />
         <!-- 裁剪框：box-shadow 把框外压暗，不需要四块遮罩 -->
-        <div class="crop" :style="cropStyle" @mousedown.stop.prevent="startMoveCrop">
+        <div class="crop" :class="{ circle: shape === 'CIRCLE' }" :style="cropStyle" @mousedown.stop.prevent="startMoveCrop">
           <span class="grid v1" /><span class="grid v2" />
           <span class="grid h1" /><span class="grid h2" />
           <span
@@ -252,7 +252,16 @@ function drawCropped(canvas) {
   const sh = (crop.value.h / 100) * nh
   canvas.width = Math.max(1, Math.round(sw))
   canvas.height = Math.max(1, Math.round(sh))
-  canvas.getContext('2d').drawImage(el, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height)
+  const ctx = canvas.getContext('2d')
+  ctx.drawImage(el, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height)
+  // 圆形章：把方框四角抹成透明，否则盖到纸上会带一块背景
+  if (shape.value === 'CIRCLE') {
+    ctx.globalCompositeOperation = 'destination-in'
+    ctx.beginPath()
+    ctx.arc(canvas.width / 2, canvas.height / 2, Math.min(canvas.width, canvas.height) / 2, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.globalCompositeOperation = 'source-over'
+  }
 }
 
 function updatePreview() {
@@ -341,6 +350,29 @@ onMounted(onImageLoad)
   box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
   cursor: move;
   box-sizing: border-box;
+}
+.crop.circle {
+  border-radius: 50%;
+}
+.crop.circle .grid {
+  display: none;
+}
+/* 圆形章：手柄放到圆周 45° 位置，而不是方框角上 */
+.crop.circle .corner-nw {
+  left: 14.65%;
+  top: 14.65%;
+}
+.crop.circle .corner-ne {
+  right: 14.65%;
+  top: 14.65%;
+}
+.crop.circle .corner-sw {
+  left: 14.65%;
+  bottom: 14.65%;
+}
+.crop.circle .corner-se {
+  right: 14.65%;
+  bottom: 14.65%;
 }
 .grid {
   position: absolute;
