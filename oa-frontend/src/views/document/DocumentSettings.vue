@@ -120,7 +120,7 @@
                     <!-- 字号/加粗/对齐/颜色偶尔才调，收进弹层，主表只留常用列 -->
                     <el-table-column label="样式" width="72">
                       <template #default="{ row }">
-                        <el-popover trigger="click" :width="230" placement="left">
+                        <el-popover trigger="click" :width="250" placement="left">
                           <template #reference>
                             <el-button size="small" link>字号 {{ row.fontSize || 10 }}</el-button>
                           </template>
@@ -1314,17 +1314,35 @@ async function saveSeal() {
 .box-inputs :deep(.el-input__inner) {
   text-align: center;
 }
-/* 样式弹层 */
+/* 样式弹层：标签定宽、控件占满剩余，行距一致 */
+.style-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 .style-panel .sp-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 4px 0;
+  gap: 12px;
+  padding: 6px 0;
 }
 .style-panel .sp-row > span {
+  flex: 0 0 40px;
   font-size: 13px;
   color: #606266;
+  white-space: nowrap;
+}
+.style-panel .sp-row > :deep(.el-input-number),
+.style-panel .sp-row > :deep(.el-select) {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+.style-panel :deep(.el-input-number .el-input__inner) {
+  text-align: center;
+}
+.style-panel :deep(.el-checkbox) {
+  margin-right: 0;
 }
 .seal-canvas {
   position: relative;
