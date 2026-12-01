@@ -72,6 +72,7 @@
                     <el-button size="small" @click="addBoxRow">新增定位框</el-button>
                     <el-button size="small" :loading="detecting" @click="runDetect">自动识别</el-button>
                     <el-button size="small" type="success" :loading="saving" @click="save">保存</el-button>
+                    <el-button size="small" @click="openDict">字段字典</el-button>
                     <el-button size="small" @click="resetView">重置视图</el-button>
                     <span class="hint">坐标框可拖动/缩放</span>
                   </div>
@@ -243,6 +244,38 @@
         </el-card>
       </el-col>
     </el-row>
+    <el-dialog v-model="dictDialog" title="字段字典（别名只有你知道，按需补充）" width="860px" destroy-on-close>
+      <div class="dict-toolbar">
+        <span class="hint">这里维护"标签 → 字段键"的对应关系；识别时按标签自动匹配，匹配不上才需要手工补别名。</span>
+        <el-button size="small" type="primary" @click="addDictRow">新增字段</el-button>
+      </div>
+      <el-table :data="dictRows" border size="small" max-height="440">
+        <el-table-column label="字段键" width="150">
+          <template #default="{ row }">
+            <el-input v-model="row.fieldKey" size="small" placeholder="如 vessel" />
+          </template>
+        </el-table-column>
+        <el-table-column label="显示名" width="140">
+          <template #default="{ row }">
+            <el-input v-model="row.label" size="small" placeholder="如 船名" />
+          </template>
+        </el-table-column>
+        <el-table-column label="别名（逗号分隔，模板上出现的写法都写上）">
+          <template #default="{ row }">
+            <el-input v-model="row.aliasText" size="small" placeholder="Ocean Vessel, 船名, Vessel" />
+          </template>
+        </el-table-column>
+        <el-table-column label="" width="60">
+          <template #default="{ $index }">
+            <el-button link type="danger" size="small" @click="dictRows.splice($index, 1)">删</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button size="small" @click="dictDialog = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="dictSaving" @click="saveDict">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -260,6 +293,8 @@ import {
   listSeals,
   listTemplates,
   saveLayoutFields,
+  listFieldDict,
+  saveFieldDict,
   saveSealPosition,
   sealImage,
 } from '@/api/document'
@@ -511,6 +546,72 @@ function joinContent(row) {
   return (row.leftText || '') + tokenOf(row) + (row.rightText || '')
 }
 
+// ---------- 字段字典 ----------
+
+const dictDialog = ref(false)
+const dictRows = ref([])
+const dictSaving = ref(false)
+
+async function openDict() {
+  if (!current.value) return
+  dictDialog.value = true
+  dictRows.value = []
+  try {
+    const res = await listFieldDict(current.value.docType || 'BL')
+    dictRows.value = (res.data || []).map((d) => ({
+      id: d.id,
+      fieldKey: d.fieldKey,
+      label: d.label,
+      aliasText: parseAlias(d.synonyms).join(', '),
+    }))
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '读取字典失败')
+  }
+}
+
+function parseAlias(json) {
+  if (!json) return []
+  try {
+    const list = JSON.parse(json)
+    return Array.isArray(list) ? list : []
+  } catch {
+    return String(json).split(/[,，;；]/).map((s) => s.trim()).filter(Boolean)
+  }
+}
+
+function addDictRow() {
+  dictRows.value.push({ id: null, fieldKey: '', label: '', aliasText: '' })
+}
+
+async function saveDict() {
+  const docType = current.value?.docType || 'BL'
+  const rows = dictRows.value.filter((r) => r.fieldKey && r.fieldKey.trim())
+  if (rows.length === 0) {
+    ElMessage.warning('至少填一个字段键')
+    return
+  }
+  dictSaving.value = true
+  try {
+    for (const row of rows) {
+      const aliases = row.aliasText
+        .split(/[,，;；]/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      await saveFieldDict({
+        docType,
+        fieldKey: row.fieldKey.trim(),
+        label: row.label || row.fieldKey,
+        synonyms: aliases,
+      })
+    }
+    ElMessage.success('字典已保存，重新识别即可生效')
+    dictDialog.value = false
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '保存失败')
+  } finally {
+    dictSaving.value = false
+  }
+}
 // ---------- 预览（缩放/平移交给 PagePreview 组件） ----------
 
 /** 当前预览页（第 1 页）上要画的锚点：有纸面坐标的才算 */
@@ -1034,6 +1135,13 @@ async function saveSeal() {
 }
 .ph.big {
   height: 380px;
+}
+.dict-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
 }
 .toolbar {
   display: flex;

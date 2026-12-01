@@ -179,4 +179,20 @@ export function rejectApply(id, reason) {
   return request.post(`/document/seal-applies/${id}/reject`, null, { params: { reason } })
 }
 
+// ---------- 字段字典（别名由用户维护）----------
 
+export function listFieldDict(docType) {
+  return request.get('/document/field-dict', { params: { docType } })
+}
+
+export function saveFieldDict(payload) {
+  return request.post('/document/field-dict', payload)
+}
+
+export function addFieldAlias(id, alias) {
+  return request.post(`/document/field-dict/${id}/aliases`, { alias })
+}
+
+export function deleteFieldDict(id) {
+  return request.delete(`/document/field-dict/${id}`)
+}
