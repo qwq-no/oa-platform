@@ -150,6 +150,14 @@ public class DocxCellWriter {
                 XWPFParagraph paragraph = cell.getParagraphs().isEmpty()
                         ? cell.addParagraph()
                         : cell.getParagraphs().get(cell.getParagraphs().size() - 1);
+                if (item.getAlign() != null) {
+                    try {
+                        paragraph.setAlignment(org.apache.poi.xwpf.usermodel.ParagraphAlignment
+                                .valueOf(item.getAlign().toUpperCase()));
+                    } catch (IllegalArgumentException ignored) {
+                        // 非法对齐名忽略，保持原样
+                    }
+                }
                 XWPFRun run = paragraph.createRun();
                 run.setText(item.getText());
                 run.setBold(item.isBold());
