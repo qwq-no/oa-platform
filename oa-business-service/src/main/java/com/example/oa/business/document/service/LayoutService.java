@@ -273,7 +273,9 @@ public class LayoutService {
                 List<GridTable> tables = gridParser.parse(new ByteArrayInputStream(docx));
                 for (DocLayoutField f : pending) {
                     String text = compose(f, values);
-                    CellTarget target = resolveTargetCell(tables, f.getLabel());
+                    CellTarget target = resolveTargetCell(tables, f.getLabel(), f.getPosX() == null ? null
+                            : (f.getPosX().doubleValue() + (f.getPosW() == null ? 0 : f.getPosW().doubleValue()) / 2) / 100d,
+                    docx);
                     if (target == null || target.sameCell()) {
                         // 没有独立的值格（或标签与值同格 / 正文段落式表单）：
                         // 统一交给"标签段落追加"，标签后面换行写值
@@ -371,7 +373,7 @@ public class LayoutService {
      * </ul>
      * 找不到就返回 null，由调用方退回浮动文本框。
      */
-    private CellTarget resolveTargetCell(List<GridTable> tables, String label) {
+    private CellTarget resolveTargetCell(List<GridTable> tables, String label, Double xFrac, byte[] docx) {
         if (label == null || label.isBlank()) {
             return null;
         }
@@ -401,8 +403,22 @@ public class LayoutService {
                 if (below != null && below != cell && isBlankCell(below)) {
                     return new CellTarget(table.getIndex(), below.getRow(), below.getCol(), false);
                 }
-                // 表头横跨多列时（Kind of packages 那种），值在下一行剩下的空格里
+                // 表头横跨多列时（Kind of packages 那种），用框的横向位置判断落在哪一列
                 int span = Math.max(1, cell.getSpan());
+                if (span > 1 && xFrac != null) {
+                    for (DocxCellWriter.ColumnSpan cs : cellWriter.columnSpans(docx, table.getIndex(), cell.getRow())) {
+                        if (xFrac < cs.xStart() || xFrac >= cs.xEnd()) {
+                            continue;
+                        }
+                        if (cs.colStart() < cell.getCol() || cs.colStart() >= cell.getCol() + span) {
+                            continue;
+                        }
+                        GridCell hit = table.covering(cell.getRow() + 1, cs.colStart());
+                        if (hit != null && hit != cell && isBlankCell(hit)) {
+                            return new CellTarget(table.getIndex(), hit.getRow(), hit.getCol(), false);
+                        }
+                    }
+                }
                 for (int cc = cell.getCol(); cc < cell.getCol() + span; cc++) {
                     GridCell cand = table.covering(cell.getRow() + 1, cc);
                     if (cand != null && cand != cell && isBlankCell(cand)) {

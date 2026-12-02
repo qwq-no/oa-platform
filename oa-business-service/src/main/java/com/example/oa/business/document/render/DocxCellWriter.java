@@ -197,6 +197,75 @@ public class DocxCellWriter {
         return null;
     }
 
+    /** 一行里某个单元格的列区间 + 横向占比（0~1） */
+    public record ColumnSpan(int colStart, int colEnd, double xStart, double xEnd) {
+    }
+
+    /**
+     * 算一张表某一行的列区间与横向占比：按 {@code tcW} 累加。
+     * <p>
+     * 用途：用户画的框有横向位置，可以在"标签跨多列"时判断值该落到哪一列，
+     * 不用笼统地塞回标签格。
+     */
+    public java.util.List<ColumnSpan> columnSpans(byte[] docx, int tableIndex, int rowIndex) {
+        java.util.List<ColumnSpan> out = new java.util.ArrayList<>();
+        try (XWPFDocument doc = new XWPFDocument(new ByteArrayInputStream(docx))) {
+            java.util.List<XWPFTable> tables = doc.getTables();
+            if (tableIndex < 0 || tableIndex >= tables.size()) {
+                return out;
+            }
+            java.util.List<XWPFTableRow> rows = tables.get(tableIndex).getRows();
+            if (rowIndex < 0 || rowIndex >= rows.size()) {
+                return out;
+            }
+            java.util.List<XWPFTableCell> cells = rows.get(rowIndex).getTableCells();
+            java.util.List<Long> widths = new java.util.ArrayList<>();
+            java.util.List<Integer> spans = new java.util.ArrayList<>();
+            long total = 0;
+            for (XWPFTableCell cell : cells) {
+                long w = cellWidth(cell);
+                int span = gridSpan(cell.getCTTc().getTcPr());
+                widths.add(w);
+                spans.add(span);
+                total += w;
+            }
+            if (total <= 0) {
+                return out;
+            }
+            double cursor = 0;
+            int col = 0;
+            for (int i = 0; i < cells.size(); i++) {
+                double frac = (double) widths.get(i) / total;
+                int span = spans.get(i);
+                out.add(new ColumnSpan(col, col + span, cursor, cursor + frac));
+                cursor += frac;
+                col += span;
+            }
+        } catch (Exception e) {
+            log.warn("算列宽失败: {}", e.getMessage());
+        }
+        return out;
+    }
+
+    /** 单元格宽度（twip）；取不到给默认值，保证比例还能算 */
+    private long cellWidth(XWPFTableCell cell) {
+        try {
+            var pr = cell.getCTTc().getTcPr();
+            if (pr != null && pr.getTcW() != null) {
+                Object w = pr.getTcW().getW();
+                if (w != null) {
+                    long v = Long.parseLong(String.valueOf(w).trim());
+                    if (v > 0) {
+                        return v;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // 取不到按默认
+        }
+        return 1200;
+    }
+
     public byte[] write(byte[] docx, List<CellText> items) {
         try (XWPFDocument doc = new XWPFDocument(new ByteArrayInputStream(docx));
              ByteArrayOutputStream out = new ByteArrayOutputStream()) {
