@@ -196,3 +196,22 @@ export function addFieldAlias(id, alias) {
 export function deleteFieldDict(id) {
   return request.delete(`/document/field-dict/${id}`)
 }
+
+// ---------- 印章方案（一个模板多套印章组合） ----------
+
+export function listSealSchemes(templateId) {
+  return request.get('/document/seal-schemes', { params: { templateId } })
+}
+
+export function saveSealScheme(payload) {
+  return request.post('/document/seal-schemes', payload)
+}
+
+export function deleteSealScheme(id) {
+  return request.delete(`/document/seal-schemes/${id}`)
+}
+
+/** 按方案盖章：一次把所有章盖完 */
+export function stampByScheme(fileId, schemeId) {
+  return request.post('/document/stamp-scheme', null, { params: { fileId, schemeId } })
+}

@@ -186,13 +186,29 @@
 
                 <el-col :span="14">
                   <el-form label-width="90px" size="small">
+                    <el-form-item label="印章方案">
+                      <el-select v-model="schemeId" placeholder="选择方案" style="width: 190px" @change="onSchemeChange">
+                        <el-option
+                          v-for="s in schemes"
+                          :key="s.id"
+                          :label="`${s.name}（${(s.items || []).length} 个章）`"
+                          :value="s.id"
+                        />
+                      </el-select>
+                      <el-button size="small" style="margin-left: 8px" @click="newScheme">新建</el-button>
+                      <el-button size="small" :disabled="!schemeId" @click="removeScheme">删除</el-button>
+                    </el-form-item>
+                    <el-form-item label="方案名">
+                      <el-input v-model="schemeName" size="small" placeholder="例如：单章·右下" style="width: 220px" />
+                    </el-form-item>
                     <el-form-item label="印章">
-                      <el-select v-model="sealId" placeholder="选择印章" style="width: 220px">
+                      <el-select v-model="sealId" placeholder="选择印章" style="width: 190px">
                         <el-option v-for="s in seals" :key="s.id" :label="s.name" :value="s.id" />
                       </el-select>
+                      <el-button size="small" style="margin-left: 8px" @click="addSealToScheme">加入本方案</el-button>
                     </el-form-item>
                     <el-form-item label="规格">
-                      <el-select v-model="sealSizeMm" style="width: 220px" @change="onSealSizeChange">
+                      <el-select v-model="sealSizeMm" style="width: 190px" @change="onSealSizeChange">
                         <el-option
                           v-for="opt in SEAL_SIZES"
                           :key="opt.mm"
@@ -201,16 +217,15 @@
                         />
                         <el-option label="自定义" :value="0" />
                       </el-select>
-                    </el-form-item>
-                    <el-form-item label="直径 mm">
                       <el-input-number
                         v-model="sealSizeMmCustom"
                         :min="10"
                         :max="80"
                         :step="1"
+                        size="small"
+                        style="margin-left: 8px; width: 120px"
                         @change="applySealDiameter"
                       />
-                      <span class="hint" style="margin-left: 8px">A4 宽 210mm，换算成 {{ sealPos.diameterPct }}%</span>
                     </el-form-item>
                     <el-form-item label="位置 %">
                       <div class="seal-xy">
@@ -240,7 +255,26 @@
                       </div>
                     </el-form-item>
                   </el-form>
-                  <el-button type="primary" size="small" :loading="savingSeal" @click="saveSeal">保存印章位置</el-button>
+
+                  <el-table :data="schemeItems" size="small" border max-height="200" style="margin-bottom: 8px">
+                    <el-table-column label="印章" width="130">
+                      <template #default="{ row }">{{ sealName(row.sealId) }}</template>
+                    </el-table-column>
+                    <el-table-column label="页" width="56" prop="page" />
+                    <el-table-column label="位置（%）" width="150">
+                      <template #default="{ row }">{{ row.xPct }} , {{ row.yPct }}</template>
+                    </el-table-column>
+                    <el-table-column label="直径" width="80">
+                      <template #default="{ row }">{{ row.diameterMm || '—' }} mm</template>
+                    </el-table-column>
+                    <el-table-column label="" width="56">
+                      <template #default="{ $index }">
+                        <el-button link type="danger" size="small" @click="schemeItems.splice($index, 1)">删</el-button>
+                      </template>
+                    </el-table-column>
+                  </el-table>
+                  <el-button type="primary" size="small" :loading="savingSeal" @click="saveSeal">保存方案</el-button>
+                  <span class="hint" style="margin-left: 8px">方案只在设置页配；生成页选方案即可，不再调位置</span>
                 </el-col>
               </el-row>
             </el-tab-pane>
@@ -299,7 +333,9 @@ import {
   saveLayoutFields,
   listFieldDict,
   saveFieldDict,
-  saveSealPosition,
+  listSealSchemes,
+  saveSealScheme,
+  deleteSealScheme,
   sealImage,
 } from '@/api/document'
 
@@ -455,6 +491,7 @@ async function loadAll() {
     selectedIndex.value = -1
     await loadPreview()
     await loadSealPos()
+    await loadSchemes()
     // 新模板还没有绑定时，先用规则跑一遍，给出默认字段
     if (rows.value.length === 0 && grid.value.length > 0) {
       await runDetect(true)
@@ -1009,24 +1046,100 @@ function clamp(v, ...rest) {
   return Math.max(0, Math.min(100, Math.round(v)))
 }
 
-async function saveSeal() {
+// ---------- 印章方案（一个模板多套印章组合） ----------
+const schemes = ref([])
+const schemeId = ref(null)
+const schemeName = ref('')
+const schemeItems = ref([])
+
+async function loadSchemes() {
+  if (!current.value) return
+  const res = await listSealSchemes(current.value.id)
+  schemes.value = res.data || []
+  if (schemes.value.length === 0) {
+    schemeId.value = null
+    schemeName.value = ''
+    schemeItems.value = []
+    return
+  }
+  const keep = schemes.value.find((s) => s.id === schemeId.value) || schemes.value[0]
+  schemeId.value = keep.id
+  schemeName.value = keep.name
+  schemeItems.value = (keep.items || []).map((i) => ({ ...i }))
+}
+
+function newScheme() {
+  schemeId.value = null
+  schemeName.value = ''
+  schemeItems.value = []
+  ElMessage.info('填方案名、选印章和位置，再点「加入本方案」')
+}
+
+function onSchemeChange() {
+  loadSchemes()
+}
+
+function sealName(id) {
+  return seals.value.find((s) => s.id === id)?.name || ('印章 ' + id)
+}
+
+function addSealToScheme() {
   if (!sealId.value) {
-    ElMessage.warning('先选择印章')
+    ElMessage.warning('先选印章')
+    return
+  }
+  schemeItems.value.push({
+    sealId: sealId.value,
+    page: 1,
+    xPct: sealPos.value.xPct,
+    yPct: sealPos.value.yPct,
+    diameterPct: sealPos.value.diameterPct,
+    diameterMm: sealSizeMmCustom.value,
+    opacity: 0.9,
+  })
+}
+
+async function removeScheme() {
+  if (!schemeId.value) return
+  try {
+    await deleteSealScheme(schemeId.value)
+    ElMessage.success('方案已删除')
+    schemeId.value = null
+    await loadSchemes()
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '删除失败')
+  }
+}
+
+async function saveSeal() {
+  if (!current.value) return
+  if (!schemeName.value.trim()) {
+    ElMessage.warning('先填方案名')
+    return
+  }
+  if (schemeItems.value.length === 0) {
+    ElMessage.warning('这套方案还没有印章')
     return
   }
   savingSeal.value = true
   try {
-    await saveSealPosition({
+    const res = await saveSealScheme({
       templateId: current.value.id,
-      sealId: sealId.value,
-      page: 1,
-      xPct: sealPos.value.xPct,
-      yPct: sealPos.value.yPct,
-      diameterPct: sealPos.value.diameterPct,
-      diameterMm: sealSizeMmCustom.value,
-      opacity: 0.9,
+      id: schemeId.value,
+      name: schemeName.value.trim(),
+      items: schemeItems.value.map((i) => ({
+        sealId: i.sealId,
+        page: i.page || 1,
+        xPct: i.xPct,
+        yPct: i.yPct,
+        diameterPct: i.diameterPct,
+        diameterMm: i.diameterMm,
+        opacity: i.opacity ?? 0.9,
+      })),
     })
-    ElMessage.success('印章位置已保存')
+    schemeId.value = res.data.id
+    ElMessage.success('方案已保存')
+    await loadSchemes()
   } catch (e) {
     ElMessage.error(e?.response?.data?.msg || '保存失败')
   } finally {
