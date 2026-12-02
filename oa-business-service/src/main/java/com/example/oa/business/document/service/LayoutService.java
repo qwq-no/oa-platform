@@ -6,6 +6,9 @@ import com.example.oa.business.document.entity.DocFile;
 import com.example.oa.business.document.entity.DocLayoutField;
 import com.example.oa.business.document.entity.DocTemplate;
 import com.example.oa.business.document.extract.DirectionResolver;
+import com.example.oa.business.document.extract.DocGridParser;
+import com.example.oa.business.document.extract.model.GridCell;
+import com.example.oa.business.document.extract.model.GridTable;
 import com.example.oa.business.document.mapper.DocExtractTaskMapper;
 import com.example.oa.business.document.mapper.DocLayoutFieldMapper;
 import com.example.oa.business.document.render.DocxCellWriter;
@@ -44,6 +47,7 @@ public class LayoutService {
     private final FileStorageService fileStorageService;
     private final DocxCellWriter cellWriter;
     private final DocxTextWriter textWriter;
+    private final DocGridParser gridParser;
     private final DocxBoxWriter boxWriter;
     private final PdfLayoutRenderer pdfLayoutRenderer;
     private final PdfConvertService pdfConvertService;
@@ -235,8 +239,10 @@ public class LayoutService {
         String baseName = (template.getName() == null ? "layout" : template.getName())
                 + "-" + taskId + "-" + stamp;
         if ("docx".equals(fmt)) {
-            // 坐标框：docx 没有百分比定位，写成相对页面的浮动文本框，位置与 PDF 一致
-            List<DocxBoxWriter.BoxText> docxBoxes = new ArrayList<>();
+            // 写值优先级：① 标签段落末尾（"订舱操作：" 后面）② 标签下方/右侧的单元格 ③ 浮动文本框。
+            // 前两种交给 Word 排版，WPS / Word / LibreOffice 打开都不会偏。
+            List<DocLayoutField> pending = new ArrayList<>();
+            List<DocxCellWriter.LabelText> labelItems = new ArrayList<>();
             for (DocLayoutField f : fields) {
                 if (!DocLayoutField.BIND_BOX.equals(f.getBindType()) || f.getPosX() == null
                         || f.getPosY() == null || f.getPosW() == null || f.getPosH() == null) {
@@ -246,17 +252,53 @@ public class LayoutService {
                 if (text.isBlank()) {
                     continue;
                 }
-                docxBoxes.add(new DocxBoxWriter.BoxText(
-                        f.getPage() == null ? 1 : f.getPage(),
-                        f.getPosX().floatValue(), f.getPosY().floatValue(),
-                        f.getPosW().floatValue(), f.getPosH().floatValue(),
-                        text,
-                        f.getFontSize() == null ? 11f : f.getFontSize().floatValue(),
-                        Integer.valueOf(1).equals(f.getBold()),
-                        f.getAlign(), f.getColor(), f.getFontFamily()));
+                pending.add(f);
+                labelItems.add(new DocxCellWriter.LabelText(f.getLabel(), text,
+                        f.getFontFamily(),
+                        f.getFontSize() == null ? null : f.getFontSize().floatValue(),
+                        Integer.valueOf(1).equals(f.getBold()), f.getColor()));
             }
-            if (!docxBoxes.isEmpty()) {
-                docx = boxWriter.write(docx, docxBoxes);
+
+            if (!labelItems.isEmpty()) {
+                DocxCellWriter.AppendResult appended = cellWriter.appendAfterLabel(docx, labelItems);
+                docx = appended.docx();
+                pending.removeIf(f -> appended.handled().contains(f.getLabel()));
+            }
+
+            List<DocxCellWriter.CellText> cellItems = new ArrayList<>();
+            List<DocxBoxWriter.BoxText> leftovers = new ArrayList<>();
+            if (!pending.isEmpty()) {
+                List<GridTable> tables = gridParser.parse(new ByteArrayInputStream(docx));
+                for (DocLayoutField f : pending) {
+                    String text = compose(f, values);
+                    CellTarget target = resolveTargetCell(tables, f.getLabel());
+                    if (target != null) {
+                        cellItems.add(DocxCellWriter.CellText.builder()
+                                .t(target.t()).r(target.r()).c(target.c())
+                                .text(text)
+                                .fontFamily(f.getFontFamily())
+                                .fontSize(f.getFontSize() == null ? null : f.getFontSize().floatValue())
+                                .bold(Integer.valueOf(1).equals(f.getBold()))
+                                .align(f.getAlign())
+                                .color(f.getColor())
+                                .build());
+                        continue;
+                    }
+                    leftovers.add(new DocxBoxWriter.BoxText(
+                            f.getPage() == null ? 1 : f.getPage(),
+                            f.getPosX().floatValue(), f.getPosY().floatValue(),
+                            f.getPosW().floatValue(), f.getPosH().floatValue(),
+                            text,
+                            f.getFontSize() == null ? 11f : f.getFontSize().floatValue(),
+                            Integer.valueOf(1).equals(f.getBold()),
+                            f.getAlign(), f.getColor(), f.getFontFamily()));
+                }
+            }
+            if (!cellItems.isEmpty()) {
+                docx = cellWriter.append(docx, cellItems);
+            }
+            if (!leftovers.isEmpty()) {
+                docx = boxWriter.write(docx, leftovers);
             }
             return fileStorageService.store(docx, baseName + ".docx",
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "generated");
@@ -292,6 +334,52 @@ public class LayoutService {
         }
 
         return fileStorageService.store(pdf, baseName + ".pdf", "application/pdf", "generated");
+    }
+
+    /** 目标单元格：表序号 + 逻辑行列 */
+    private record CellTarget(int t, int r, int c) {
+    }
+
+    /**
+     * 给锚点找一个能直接写值的表格单元格。
+     * <ul>
+     *   <li>标签格本身以"："结尾（如 {@code 订舱操作：}）→ 值接在同一格后面；</li>
+     *   <li>否则（表头式标签，如 {@code Carrier (船东)}）→ 写到同列下一行的空格。</li>
+     * </ul>
+     * 找不到就返回 null，由调用方退回浮动文本框。
+     */
+    private CellTarget resolveTargetCell(List<GridTable> tables, String label) {
+        if (label == null || label.isBlank()) {
+            return null;
+        }
+        String want = DirectionResolver.normalizeLabel(label);
+        if (want.isEmpty()) {
+            return null;
+        }
+        for (GridTable table : tables) {
+            for (GridCell cell : table.getCells()) {
+                String raw = cell.getText() == null ? "" : cell.getText();
+                String normalized = DirectionResolver.normalizeLabel(raw);
+                if (normalized.isEmpty() || !normalized.contains(want)) {
+                    continue;
+                }
+                // 只认"这一格就是这个标签"的情况：右侧那块大单元格里挤着好几个标签，
+                // 往里追加会把值拼成一串
+                if (normalized.length() > want.length() + 4) {
+                    continue;
+                }
+                String trimmed = raw.trim();
+                if (trimmed.endsWith("：") || trimmed.endsWith(":")) {
+                    return new CellTarget(table.getIndex(), cell.getRow(), cell.getCol());
+                }
+                GridCell below = table.at(cell.getRow() + 1, cell.getCol());
+                if (below != null && (below.getText() == null || below.getText().isBlank())) {
+                    return new CellTarget(table.getIndex(), below.getRow(), below.getCol());
+                }
+                return null;
+            }
+        }
+        return null;
     }
 
     /**

@@ -44,6 +44,124 @@ public class DocxCellWriter {
         private String color;
     }
 
+    /** 在"标签段落"末尾追加值：标签在同一个段落里、且以冒号结尾时用 */
+    public record LabelText(String label, String text, String fontFamily, Float fontSize,
+                            boolean bold, String color) {
+    }
+
+    /**
+     * 把值接到"某某："这类标签后面，位置由 Word 排版决定。
+     * <p>
+     * 只处理段落里以冒号结尾的标签（{@code 订舱操作：} → {@code 订舱操作：20}）；
+     * 表头那种"标签在上一行、空格在下一行"的情况交给单元格/文本框处理。
+     */
+    public record AppendResult(byte[] docx, java.util.Set<String> handled) {
+    }
+
+    public AppendResult appendAfterLabel(byte[] docx, List<LabelText> items) {
+        try (XWPFDocument doc = new XWPFDocument(new ByteArrayInputStream(docx));
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            java.util.Set<String> handled = new java.util.HashSet<>();
+            for (LabelText item : items) {
+                String want = com.example.oa.business.document.extract.DirectionResolver
+                        .normalizeLabel(item.label());
+                if (want.isEmpty()) {
+                    continue;
+                }
+                XWPFParagraph hit = null;
+                for (XWPFTable table : doc.getTables()) {
+                    for (XWPFTableRow row : table.getRows()) {
+                        for (XWPFTableCell cell : row.getTableCells()) {
+                            for (XWPFParagraph p : cell.getParagraphs()) {
+                                String text = p.getText() == null ? "" : p.getText().trim();
+                                if (!(text.endsWith("：") || text.endsWith(":"))) {
+                                    continue;
+                                }
+                                String normalized = com.example.oa.business.document.extract.DirectionResolver
+                                        .normalizeLabel(text);
+                                if (normalized.contains(want)) {
+                                    hit = p;
+                                    break;
+                                }
+                            }
+                            if (hit != null) break;
+                        }
+                        if (hit != null) break;
+                    }
+                    if (hit != null) break;
+                }
+                if (hit == null) {
+                    log.warn("没找到以冒号结尾的标签段落: {}", item.label());
+                    continue;
+                }
+                XWPFRun run = hit.createRun();
+                run.setText(item.text());
+                run.setBold(item.bold());
+                if (item.fontFamily() != null && !item.fontFamily().isBlank()) {
+                    run.setFontFamily(item.fontFamily());
+                }
+                if (item.fontSize() != null && item.fontSize() > 0) {
+                    run.setFontSize(Math.round(item.fontSize()));
+                }
+                if (item.color() != null && !item.color().isBlank()) {
+                    run.setColor(item.color().replace("#", ""));
+                }
+                handled.add(item.label());
+            }
+            doc.write(out);
+            return new AppendResult(out.toByteArray(), handled);
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error("追加标签值失败", e);
+            throw new BusinessException("写入文档失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 追加写：保留单元格原有文字，把值接在后面（"订舱操作：" → "订舱操作：20"）。
+     * <p>
+     * 和 {@link #write} 的区别是不清空原内容，所以标签的字体字号都还在，
+     * 排版完全交给 Word，比浮动文本框稳（WPS / Word / LibreOffice 表现一致）。
+     */
+    public byte[] append(byte[] docx, List<CellText> items) {
+        try (XWPFDocument doc = new XWPFDocument(new ByteArrayInputStream(docx));
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            for (CellText item : items) {
+                if (item.getText() == null || item.getText().isBlank()) {
+                    continue;
+                }
+                XWPFTableCell cell = locate(doc, item.getT(), item.getR(), item.getC());
+                if (cell == null) {
+                    log.warn("单元格不存在，跳过 t={} r={} c={}", item.getT(), item.getR(), item.getC());
+                    continue;
+                }
+                XWPFParagraph paragraph = cell.getParagraphs().isEmpty()
+                        ? cell.addParagraph()
+                        : cell.getParagraphs().get(cell.getParagraphs().size() - 1);
+                XWPFRun run = paragraph.createRun();
+                run.setText(item.getText());
+                run.setBold(item.isBold());
+                if (item.getFontFamily() != null && !item.getFontFamily().isBlank()) {
+                    run.setFontFamily(item.getFontFamily());
+                }
+                if (item.getFontSize() != null && item.getFontSize() > 0) {
+                    run.setFontSize(Math.round(item.getFontSize()));
+                }
+                if (item.getColor() != null && !item.getColor().isBlank()) {
+                    run.setColor(item.getColor().replace("#", ""));
+                }
+            }
+            doc.write(out);
+            return out.toByteArray();
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            log.error("追加写入单元格失败", e);
+            throw new BusinessException("写入文档失败: " + e.getMessage());
+        }
+    }
+
     public byte[] write(byte[] docx, List<CellText> items) {
         try (XWPFDocument doc = new XWPFDocument(new ByteArrayInputStream(docx));
              ByteArrayOutputStream out = new ByteArrayOutputStream()) {

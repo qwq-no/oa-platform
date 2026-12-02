@@ -89,8 +89,7 @@ class LayoutTextAnchorTest {
             PdfConvertService pdfConvert = mock(PdfConvertService.class);
 
             LayoutService service = new LayoutService(layoutMapper, taskMapper, templateService, extractService,
-                    fileStorage, new DocxCellWriter(), new DocxTextWriter(), new DocxBoxWriter(),
-                    new PdfLayoutRenderer(null), pdfConvert, new RenderService(taskMapper, templateService,
+                    fileStorage, new DocxCellWriter(), new DocxTextWriter(), new DocGridParser(), new DocxBoxWriter(), new PdfLayoutRenderer(null), pdfConvert, new RenderService(taskMapper, templateService,
                     extractService, fileStorage, pdfConvert));
 
             DocExtractTask task = new DocExtractTask();
