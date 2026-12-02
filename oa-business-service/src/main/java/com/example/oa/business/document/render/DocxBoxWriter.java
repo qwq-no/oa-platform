@@ -70,12 +70,21 @@ public class DocxBoxWriter {
                     continue;
                 }
                 long cx = Math.max(120_000L, Math.round(pageWEmu * (double) box.wPct() / 100d));
-                // 框高小于一行字时文字会被裁掉，按字号给一个最小高度（1pt = 12700 EMU）
                 float size = box.fontSize() <= 0 ? 11f : box.fontSize();
-                long minCy = Math.round(size * 1.8f * 12700L);
-                long cy = Math.max(minCy, Math.round(pageHEmu * (double) box.hPct() / 100d));
+                // 原始框高（可能只有一行字的一半），后面按它算基线
+                long rawH = Math.round(pageHEmu * (double) box.hPct() / 100d);
+                long minCy = Math.round(size * 1.25f * 12700L);
+                long cy = Math.max(minCy, rawH);
                 long x = Math.round(pageWEmu * (double) box.xPct() / 100d);
                 long y = Math.round(pageHEmu * (double) box.yPct() / 100d);
+
+                // 一行高的小框：标签在单元格里居中排，值的基线要落在框高 60% 处才对得齐。
+                // 文本框从框顶开始排字，实测首行基线在 1.07×字号处（含行距），据此上移。
+                boolean thin = rawH <= Math.round(size * 1.6f * 12700L);
+                if (thin) {
+                    double deltaEmu = (1.07d * size - 0.6d * (rawH / 12700d)) * 12700d;
+                    y = Math.max(0L, Math.round(y - deltaEmu));
+                }
                 XWPFRun run = host.createRun();
                 addTextBox(run, boxId, x, y, cx, cy, box);
                 boxId++;
@@ -117,7 +126,8 @@ public class DocxBoxWriter {
     private void addTextBox(XWPFRun run, int id, long x, long y, long cx, long cy, BoxText box) throws Exception {
         // 整段 <w:r> 一起解析再塞回 run：只塞 <w:drawing> 的话 POI 会再包一层，
         // 变成 <w:drawing><w:drawing>，LibreOffice/Word 会直接丢掉这个图形
-        String runXml = "<w:r " + NS + "><w:drawing>" + drawingXml(id, x, y, cx, cy, box) + "</w:drawing></w:r>";
+        String runXml = "<w:r " + NS + "><w:drawing>"
+                + drawingXml(id, x, y, cx, cy, box) + "</w:drawing></w:r>";
         CTR parsed = CTR.Factory.parse(runXml);
         run.getCTR().set(parsed);
     }

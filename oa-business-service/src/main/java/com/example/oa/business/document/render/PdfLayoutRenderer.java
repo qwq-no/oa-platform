@@ -104,9 +104,15 @@ public class PdfLayoutRenderer {
         }
 
         float lineHeight = size * 1.25f;
-        // 垂直居中
         float blockHeight = lineHeight * lines.size();
-        float firstBaseline = y + (h - blockHeight) / 2 + size;
+        // 一行高的小框：标签在单元格里是居中排的，值跟着框高的 60% 落基线才对得齐；
+        // 高格子（Shipper 那种大块）从顶部开始写，和 docx 规则一致
+        float firstBaseline;
+        if (h <= size * 1.6f) {
+            firstBaseline = y + h * 0.4f;
+        } else {
+            firstBaseline = y + h - size;
+        }
 
         Color color = parseColor(box.getColor());
         try (PDPageContentStream cs = new PDPageContentStream(
