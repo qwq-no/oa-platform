@@ -46,7 +46,7 @@ public class DocxCellWriter {
 
     /** 在"标签段落"末尾追加值：标签在同一个段落里、且以冒号结尾时用 */
     public record LabelText(String label, String text, String fontFamily, Float fontSize,
-                            boolean bold, String color) {
+                            boolean bold, String color, boolean newLine) {
     }
 
     /**
@@ -74,7 +74,9 @@ public class DocxCellWriter {
                         for (XWPFTableCell cell : row.getTableCells()) {
                             for (XWPFParagraph p : cell.getParagraphs()) {
                                 String text = p.getText() == null ? "" : p.getText().trim();
-                                if (!(text.endsWith("：") || text.endsWith(":"))) {
+                                boolean colon = text.endsWith("：") || text.endsWith(":");
+                                // newLine=true 找"表头式"段落（不带冒号），false 找"标签："段落
+                                if (item.newLine() == colon) {
                                     continue;
                                 }
                                 String normalized = com.example.oa.business.document.extract.DirectionResolver
@@ -95,6 +97,10 @@ public class DocxCellWriter {
                     continue;
                 }
                 XWPFRun run = hit.createRun();
+                if (item.newLine()) {
+                    // 标签和值在同一个合并单元格里：换一行写，仍然是 Word 原生排版
+                    run.addBreak();
+                }
                 run.setText(item.text());
                 run.setBold(item.bold());
                 if (item.fontFamily() != null && !item.fontFamily().isBlank()) {

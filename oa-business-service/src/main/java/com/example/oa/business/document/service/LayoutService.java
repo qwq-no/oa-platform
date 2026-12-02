@@ -256,7 +256,7 @@ public class LayoutService {
                 labelItems.add(new DocxCellWriter.LabelText(f.getLabel(), text,
                         f.getFontFamily(),
                         f.getFontSize() == null ? null : f.getFontSize().floatValue(),
-                        Integer.valueOf(1).equals(f.getBold()), f.getColor()));
+                        Integer.valueOf(1).equals(f.getBold()), f.getColor(), false));
             }
 
             if (!labelItems.isEmpty()) {
@@ -266,12 +266,21 @@ public class LayoutService {
             }
 
             List<DocxCellWriter.CellText> cellItems = new ArrayList<>();
+            List<DocxCellWriter.LabelText> newLineItems = new ArrayList<>();
             List<DocxBoxWriter.BoxText> leftovers = new ArrayList<>();
             if (!pending.isEmpty()) {
                 List<GridTable> tables = gridParser.parse(new ByteArrayInputStream(docx));
                 for (DocLayoutField f : pending) {
                     String text = compose(f, values);
                     CellTarget target = resolveTargetCell(tables, f.getLabel());
+                    if (target != null && target.sameCell()) {
+                        // 标签和值同一个合并格：在标签后面换行写
+                        newLineItems.add(new DocxCellWriter.LabelText(f.getLabel(), text,
+                                f.getFontFamily(),
+                                f.getFontSize() == null ? null : f.getFontSize().floatValue(),
+                                Integer.valueOf(1).equals(f.getBold()), f.getColor(), true));
+                        continue;
+                    }
                     if (target != null) {
                         cellItems.add(DocxCellWriter.CellText.builder()
                                 .t(target.t()).r(target.r()).c(target.c())
@@ -293,6 +302,9 @@ public class LayoutService {
                             Integer.valueOf(1).equals(f.getBold()),
                             f.getAlign(), f.getColor(), f.getFontFamily()));
                 }
+            }
+            if (!newLineItems.isEmpty()) {
+                docx = cellWriter.appendAfterLabel(docx, newLineItems).docx();
             }
             if (!cellItems.isEmpty()) {
                 docx = cellWriter.append(docx, cellItems);
@@ -337,7 +349,7 @@ public class LayoutService {
     }
 
     /** 目标单元格：表序号 + 逻辑行列 */
-    private record CellTarget(int t, int r, int c) {
+    private record CellTarget(int t, int r, int c, boolean sameCell) {
     }
 
     /**
@@ -370,11 +382,18 @@ public class LayoutService {
                 }
                 String trimmed = raw.trim();
                 if (trimmed.endsWith("：") || trimmed.endsWith(":")) {
-                    return new CellTarget(table.getIndex(), cell.getRow(), cell.getCol());
+                    return new CellTarget(table.getIndex(), cell.getRow(), cell.getCol(), false);
                 }
-                GridCell below = table.at(cell.getRow() + 1, cell.getCol());
-                if (below != null && (below.getText() == null || below.getText().isBlank())) {
-                    return new CellTarget(table.getIndex(), below.getRow(), below.getCol());
+                // 表头式标签：值是"同列下一行"的那个空格。
+                // 用 covering 而不是 at：下一行经常是合并单元格，起点不在这一列上。
+                GridCell below = table.covering(cell.getRow() + 1, cell.getCol());
+                if (below != null && below != cell
+                        && (below.getText() == null || below.getText().isBlank())) {
+                    return new CellTarget(table.getIndex(), below.getRow(), below.getCol(), false);
+                }
+                // 标签和值在同一个合并格里（Shipper 这种大块）：在标签后面换行写
+                if (below == cell) {
+                    return new CellTarget(table.getIndex(), cell.getRow(), cell.getCol(), true);
                 }
                 return null;
             }
