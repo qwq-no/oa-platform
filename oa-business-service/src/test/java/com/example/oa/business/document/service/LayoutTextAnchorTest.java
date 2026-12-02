@@ -8,6 +8,7 @@ import com.example.oa.business.document.entity.DocTemplate;
 import com.example.oa.business.document.extract.DocGridParser;
 import com.example.oa.business.document.mapper.DocExtractTaskMapper;
 import com.example.oa.business.document.mapper.DocLayoutFieldMapper;
+import com.example.oa.business.document.render.DocxBoxWriter;
 import com.example.oa.business.document.render.DocxCellWriter;
 import com.example.oa.business.document.render.DocxTextWriter;
 import com.example.oa.business.document.render.PdfLayoutRenderer;
@@ -88,7 +89,7 @@ class LayoutTextAnchorTest {
             PdfConvertService pdfConvert = mock(PdfConvertService.class);
 
             LayoutService service = new LayoutService(layoutMapper, taskMapper, templateService, extractService,
-                    fileStorage, new DocxCellWriter(), new DocxTextWriter(),
+                    fileStorage, new DocxCellWriter(), new DocxTextWriter(), new DocxBoxWriter(),
                     new PdfLayoutRenderer(null), pdfConvert, new RenderService(taskMapper, templateService,
                     extractService, fileStorage, pdfConvert));
 

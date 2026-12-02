@@ -9,6 +9,7 @@ import com.example.oa.business.document.extract.DirectionResolver;
 import com.example.oa.business.document.mapper.DocExtractTaskMapper;
 import com.example.oa.business.document.mapper.DocLayoutFieldMapper;
 import com.example.oa.business.document.render.DocxCellWriter;
+import com.example.oa.business.document.render.DocxBoxWriter;
 import com.example.oa.business.document.render.DocxTextWriter;
 import com.example.oa.business.document.render.PdfLayoutRenderer;
 import com.example.oa.common.exception.BusinessException;
@@ -43,6 +44,7 @@ public class LayoutService {
     private final FileStorageService fileStorageService;
     private final DocxCellWriter cellWriter;
     private final DocxTextWriter textWriter;
+    private final DocxBoxWriter boxWriter;
     private final PdfLayoutRenderer pdfLayoutRenderer;
     private final PdfConvertService pdfConvertService;
     private final RenderService renderService;
@@ -228,6 +230,29 @@ public class LayoutService {
 
         String baseName = (template.getName() == null ? "layout" : template.getName()) + "-" + taskId;
         if ("docx".equals(fmt)) {
+            // 坐标框：docx 没有百分比定位，写成相对页面的浮动文本框，位置与 PDF 一致
+            List<DocxBoxWriter.BoxText> docxBoxes = new ArrayList<>();
+            for (DocLayoutField f : fields) {
+                if (!DocLayoutField.BIND_BOX.equals(f.getBindType()) || f.getPosX() == null
+                        || f.getPosY() == null || f.getPosW() == null || f.getPosH() == null) {
+                    continue;
+                }
+                String text = compose(f, values);
+                if (text.isBlank()) {
+                    continue;
+                }
+                docxBoxes.add(new DocxBoxWriter.BoxText(
+                        f.getPage() == null ? 1 : f.getPage(),
+                        f.getPosX().floatValue(), f.getPosY().floatValue(),
+                        f.getPosW().floatValue(), f.getPosH().floatValue(),
+                        text,
+                        f.getFontSize() == null ? 11f : f.getFontSize().floatValue(),
+                        Integer.valueOf(1).equals(f.getBold()),
+                        f.getAlign(), f.getColor(), f.getFontFamily()));
+            }
+            if (!docxBoxes.isEmpty()) {
+                docx = boxWriter.write(docx, docxBoxes);
+            }
             return fileStorageService.store(docx, baseName + ".docx",
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "generated");
         }

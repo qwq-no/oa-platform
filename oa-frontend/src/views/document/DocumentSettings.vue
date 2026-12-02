@@ -532,22 +532,26 @@ function tokenOf(row) {
 /** 内容模板 → 左文字 / 右文字（或常量） */
 function splitContent(row) {
   const tpl = row.contentTemplate || ''
-  const token = tokenOf(row)
-  if (!row.fieldKey || !token) {
+  if (!row.fieldKey) {
     row.literalText = tpl
     row.leftText = ''
     row.rightText = ''
     return row
   }
-  if (tpl.includes(token)) {
-    const [left, ...rest] = tpl.split(token)
-    row.leftText = left
-    row.rightText = rest.join(token)
-  } else {
+  // 占位符的大小写可能与当前字段键不一致（历史数据存过 ${bookingNo}，字段键已统一小写），
+  // 按不区分大小写匹配，否则会被当成"后置文字"再拼一遍，存成 ${a}${A}
+  const escaped = row.fieldKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const pattern = new RegExp('\\$\\{\\s*' + escaped + '\\s*\\}', 'i')
+  const hit = pattern.exec(tpl)
+  if (!hit) {
     // 老数据或手误：整体当作后置文字，仍保证占位符存在
     row.leftText = ''
     row.rightText = tpl
+    return row
   }
+  row.leftText = tpl.slice(0, hit.index)
+  // 同一字段的占位符只留一个，多出来的直接丢掉
+  row.rightText = tpl.slice(hit.index + hit[0].length).replace(new RegExp(pattern.source, 'gi'), '')
   return row
 }
 
