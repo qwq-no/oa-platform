@@ -126,7 +126,21 @@
       </template>
 
       <div class="seal-block">
-          <div class="step-title">印章</div>
+          <div class="step-title">印章方案（在「文档设置」里配好）</div>
+          <div class="seal-row">
+            <el-select v-model="schemeId" placeholder="选择印章方案" style="flex: 1">
+              <el-option
+                v-for="s in schemes"
+                :key="s.id"
+                :label="`${s.name}（${(s.items || []).length} 个章）`"
+                :value="s.id"
+              />
+            </el-select>
+          </div>
+          <div class="hint" style="margin: 4px 0 10px">
+            {{ schemes.length ? '选好方案后点「2. 直接盖章」，位置和章一次盖完' : '当前模板还没有印章方案，请先去「文档设置 → 印章位置」配置' }}
+          </div>
+          <div class="step-title">印章素材</div>
           <div class="seal-row">
             <el-select v-model="sealId" placeholder="选择印章" style="flex: 1" @change="onSealChange">
               <el-option v-for="s in seals" :key="s.id" :label="s.name" :value="s.id" />
@@ -290,6 +304,8 @@ import {
   listMyApplies,
   listPendingApplies,
   listSeals,
+  listSealSchemes,
+  stampByScheme,
   listTemplates,
   rejectApply,
   render,
@@ -317,6 +333,8 @@ const textHash = ref('')
 // 签章链路状态
 const seals = ref([])
 const sealId = ref(null)
+const schemes = ref([])
+const schemeId = ref(null)
 const newSealName = ref('')
 const sealUploading = ref(false)
 const cropDialog = ref(false)
@@ -377,6 +395,7 @@ function onTemplateFileChange(file) {
 function onTemplateChange() {
   result.value = null
   generated.value = null
+  loadSchemes()
 }
 
 async function submitTemplate() {
@@ -564,25 +583,38 @@ async function doToPdf() {
 }
 
 async function doStamp() {
+  if (!schemeId.value) {
+    ElMessage.warning('先选一个印章方案（在「文档设置 → 印章位置」里配）')
+    return
+  }
   stamping.value = true
   try {
-    const res = await stamp({
-      fileId: pdfFile.value.id,
-      sealId: sealId.value,
-      page: pos.value.page,
-      xPct: pos.value.xPct,
-      yPct: pos.value.yPct,
-      diameterPct: pos.value.diameterPct,
-      opacity: 0.9,
-    })
+    const res = await stampByScheme(pdfFile.value.id, schemeId.value)
     stampedFile.value = res.data.file
     signedId.value = null
     verifyResult.value = null
-    ElMessage.success(res.data.applyBizNo ? `盖章完成（${res.data.applyBizNo}）` : '盖章完成')
+    ElMessage.success('盖章完成（' + res.data.fileName + '）')
   } catch (e) {
     ElMessage.error(e?.response?.data?.msg || '盖章失败')
   } finally {
     stamping.value = false
+  }
+}
+
+/** 方案跟着模板走：换模板就重新拉一遍 */
+async function loadSchemes() {
+  if (!templateId.value) {
+    schemes.value = []
+    schemeId.value = null
+    return
+  }
+  try {
+    const res = await listSealSchemes(templateId.value)
+    schemes.value = res.data || []
+    schemeId.value = schemes.value.length ? schemes.value[0].id : null
+  } catch {
+    schemes.value = []
+    schemeId.value = null
   }
 }
 
