@@ -69,31 +69,32 @@ public class DocxCellWriter {
                     continue;
                 }
                 XWPFParagraph hit = null;
-                // 先找表格里的段落，再找正文段落：段落式表单（没有表格）也能落到原生文字
-                java.util.List<XWPFParagraph> candidates = new java.util.ArrayList<>();
-                for (XWPFTable table : doc.getTables()) {
-                    for (XWPFTableRow row : table.getRows()) {
-                        for (XWPFTableCell cell : row.getTableCells()) {
-                            candidates.addAll(cell.getParagraphs());
+                if (item.newLine()) {
+                    // 表头型：整格文字匹配后写在该格"最后一段"，
+                    // 这样多行表头（"Kind of packages..." / "(包装类型与货名)"）的值落在标签块下方
+                    hit = lastParagraphOfCellContaining(doc, want);
+                } else {
+                    // "标签：" 型：找以冒号结尾、且包含该标签的段落，值接在同一行后面
+                    java.util.List<XWPFParagraph> candidates = new java.util.ArrayList<>();
+                    for (XWPFTable table : doc.getTables()) {
+                        for (XWPFTableRow row : table.getRows()) {
+                            for (XWPFTableCell cell : row.getTableCells()) {
+                                candidates.addAll(cell.getParagraphs());
+                            }
                         }
                     }
-                }
-                candidates.addAll(doc.getParagraphs());
-                for (XWPFParagraph p : candidates) {
-                    String text = p.getText() == null ? "" : p.getText().trim();
-                    if (text.isEmpty()) {
-                        continue;
-                    }
-                    boolean colon = text.endsWith("：") || text.endsWith(":");
-                    // newLine=true 找"表头式"段落（不带冒号），false 找"标签："段落
-                    if (item.newLine() == colon) {
-                        continue;
-                    }
-                    String normalized = com.example.oa.business.document.extract.DirectionResolver
-                            .compactLabel(text);
-                    if (normalized.contains(want)) {
-                        hit = p;
-                        break;
+                    candidates.addAll(doc.getParagraphs());
+                    for (XWPFParagraph p : candidates) {
+                        String text = p.getText() == null ? "" : p.getText().trim();
+                        if (text.isEmpty() || !(text.endsWith("：") || text.endsWith(":"))) {
+                            continue;
+                        }
+                        String normalized = com.example.oa.business.document.extract.DirectionResolver
+                                .compactLabel(text);
+                        if (normalized.contains(want)) {
+                            hit = p;
+                            break;
+                        }
                     }
                 }
                 if (hit == null) {
@@ -170,6 +171,30 @@ public class DocxCellWriter {
             log.error("追加写入单元格失败", e);
             throw new BusinessException("写入文档失败: " + e.getMessage());
         }
+    }
+
+    /** 整格文字（多段拼接）能匹配上标签时，返回该格最后一段 */
+    private XWPFParagraph lastParagraphOfCellContaining(XWPFDocument doc, String want) {
+        for (XWPFTable table : doc.getTables()) {
+            for (XWPFTableRow row : table.getRows()) {
+                for (XWPFTableCell cell : row.getTableCells()) {
+                    String cellText = cell.getText();
+                    if (cellText == null || cellText.isBlank()) {
+                        continue;
+                    }
+                    String compact = com.example.oa.business.document.extract.DirectionResolver
+                            .compactLabel(cellText);
+                    if (!compact.contains(want)) {
+                        continue;
+                    }
+                    java.util.List<XWPFParagraph> ps = cell.getParagraphs();
+                    if (!ps.isEmpty()) {
+                        return ps.get(ps.size() - 1);
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     public byte[] write(byte[] docx, List<CellText> items) {

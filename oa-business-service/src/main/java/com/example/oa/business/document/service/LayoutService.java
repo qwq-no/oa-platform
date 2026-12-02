@@ -313,9 +313,6 @@ public class LayoutService {
                             f.getAlign(), f.getColor(), f.getFontFamily()));
                 }
             }
-            if (!newLineItems.isEmpty()) {
-                docx = cellWriter.appendAfterLabel(docx, newLineItems).docx();
-            }
             if (!cellItems.isEmpty()) {
                 docx = cellWriter.append(docx, cellItems);
             }
@@ -358,6 +355,10 @@ public class LayoutService {
         return fileStorageService.store(pdf, baseName + ".pdf", "application/pdf", "generated");
     }
 
+    private boolean isBlankCell(GridCell cell) {
+        return cell.getText() == null || cell.getText().isBlank();
+    }
+
     /** 目标单元格：表序号 + 逻辑行列 */
     private record CellTarget(int t, int r, int c, boolean sameCell) {
     }
@@ -397,9 +398,16 @@ public class LayoutService {
                 // 表头式标签：值是"同列下一行"的那个空格。
                 // 用 covering 而不是 at：下一行经常是合并单元格，起点不在这一列上。
                 GridCell below = table.covering(cell.getRow() + 1, cell.getCol());
-                if (below != null && below != cell
-                        && (below.getText() == null || below.getText().isBlank())) {
+                if (below != null && below != cell && isBlankCell(below)) {
                     return new CellTarget(table.getIndex(), below.getRow(), below.getCol(), false);
+                }
+                // 表头横跨多列时（Kind of packages 那种），值在下一行剩下的空格里
+                int span = Math.max(1, cell.getSpan());
+                for (int cc = cell.getCol(); cc < cell.getCol() + span; cc++) {
+                    GridCell cand = table.covering(cell.getRow() + 1, cc);
+                    if (cand != null && cand != cell && isBlankCell(cand)) {
+                        return new CellTarget(table.getIndex(), cand.getRow(), cand.getCol(), false);
+                    }
                 }
                 // 标签和值在同一个合并格里（Shipper 这种大块）：在标签后面换行写
                 if (below == cell) {
