@@ -397,6 +397,22 @@ public class LayoutService {
                 if (trimmed.endsWith("：") || trimmed.endsWith(":")) {
                     return new CellTarget(table.getIndex(), cell.getRow(), cell.getCol(), false);
                 }
+                // 先看"同一行、框横向位置"落到的那个格：
+                // PACKAGES 这类锚点是空白格反推出来的，标签取的是左边那格的文字，
+                // 值应该写回它自己那一格，而不是标签格的下一行
+                if (xFrac != null) {
+                    for (DocxCellWriter.ColumnSpan cs
+                            : cellWriter.columnSpans(docx, table.getIndex(), cell.getRow())) {
+                        if (xFrac < cs.xStart() || xFrac >= cs.xEnd() || cs.colStart() == cell.getCol()) {
+                            continue;
+                        }
+                        GridCell same = table.covering(cell.getRow(), cs.colStart());
+                        if (same != null && same != cell && isBlankCell(same)) {
+                            return new CellTarget(table.getIndex(), same.getRow(), same.getCol(), false);
+                        }
+                    }
+                }
+
                 // 表头式标签：值是"同列下一行"的那个空格。
                 // 用 covering 而不是 at：下一行经常是合并单元格，起点不在这一列上。
                 GridCell below = table.covering(cell.getRow() + 1, cell.getCol());
@@ -406,7 +422,9 @@ public class LayoutService {
                 // 表头横跨多列时（Kind of packages 那种），用框的横向位置判断落在哪一列
                 int span = Math.max(1, cell.getSpan());
                 if (span > 1 && xFrac != null) {
-                    for (DocxCellWriter.ColumnSpan cs : cellWriter.columnSpans(docx, table.getIndex(), cell.getRow())) {
+                    java.util.List<DocxCellWriter.ColumnSpan> list =
+                            cellWriter.columnSpans(docx, table.getIndex(), cell.getRow());
+                    for (DocxCellWriter.ColumnSpan cs : list) {
                         if (xFrac < cs.xStart() || xFrac >= cs.xEnd()) {
                             continue;
                         }
