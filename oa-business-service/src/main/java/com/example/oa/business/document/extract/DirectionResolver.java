@@ -108,8 +108,18 @@ public class DirectionResolver {
         return (double) labels / firstCol.size();
     }
 
-    public static String normalizeLabel(String text) {
-        if (text == null) {
+    /**
+     * 用于"标签 ↔ docx 单元格文字"的宽松比对：
+     * 先按 {@link #normalizeLabel} 处理，再抹掉空白与常见分隔符。
+     * <p>
+     * 因为 PDF 抽出来的标签经常丢空格（{@code Ocean Vessel} → {@code OceanVessel}），
+     * 而 docx 单元格里是带空格的原文，直接 contains 永远匹配不上。
+     */
+    public static String compactLabel(String text) {
+        return normalizeLabel(text).replaceAll("[\\s\\-_.·:：/\\\\()（）\\[\\]【】,，]", "");
+    }
+
+    public static String normalizeLabel(String text) {        if (text == null) {
             return "";
         }
         String s = text.replace("\u00A0", " ");

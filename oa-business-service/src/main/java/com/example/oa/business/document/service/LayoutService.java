@@ -374,14 +374,14 @@ public class LayoutService {
         if (label == null || label.isBlank()) {
             return null;
         }
-        String want = DirectionResolver.normalizeLabel(label);
+        String want = DirectionResolver.compactLabel(label);
         if (want.isEmpty()) {
             return null;
         }
         for (GridTable table : tables) {
             for (GridCell cell : table.getCells()) {
                 String raw = cell.getText() == null ? "" : cell.getText();
-                String normalized = DirectionResolver.normalizeLabel(raw);
+                String normalized = DirectionResolver.compactLabel(raw);
                 if (normalized.isEmpty() || !normalized.contains(want)) {
                     continue;
                 }

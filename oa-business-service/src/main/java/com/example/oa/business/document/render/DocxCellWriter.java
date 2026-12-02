@@ -64,7 +64,7 @@ public class DocxCellWriter {
             java.util.Set<String> handled = new java.util.HashSet<>();
             for (LabelText item : items) {
                 String want = com.example.oa.business.document.extract.DirectionResolver
-                        .normalizeLabel(item.label());
+                        .compactLabel(item.label());
                 if (want.isEmpty()) {
                     continue;
                 }
@@ -90,7 +90,7 @@ public class DocxCellWriter {
                         continue;
                     }
                     String normalized = com.example.oa.business.document.extract.DirectionResolver
-                            .normalizeLabel(text);
+                            .compactLabel(text);
                     if (normalized.contains(want)) {
                         hit = p;
                         break;
