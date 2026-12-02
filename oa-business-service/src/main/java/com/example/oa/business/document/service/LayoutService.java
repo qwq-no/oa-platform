@@ -228,7 +228,12 @@ public class LayoutService {
             docx = RenderService.renderToBytes(new ByteArrayInputStream(docx), values);
         }
 
-        String baseName = (template.getName() == null ? "layout" : template.getName()) + "-" + taskId;
+        // 同一个任务可以反复生成（改了值再生成），只带 taskId 会重名，
+        // 下载时几份文件分不清，所以带上生成时间
+        String stamp = java.time.LocalDateTime.now()
+                .format(java.time.format.DateTimeFormatter.ofPattern("MMdd-HHmmss"));
+        String baseName = (template.getName() == null ? "layout" : template.getName())
+                + "-" + taskId + "-" + stamp;
         if ("docx".equals(fmt)) {
             // 坐标框：docx 没有百分比定位，写成相对页面的浮动文本框，位置与 PDF 一致
             List<DocxBoxWriter.BoxText> docxBoxes = new ArrayList<>();

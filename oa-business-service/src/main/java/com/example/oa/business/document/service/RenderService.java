@@ -59,7 +59,11 @@ public class RenderService {
             docx = renderToBytes(in, values);
         }
 
-        String baseName = (template.getName() == null ? "generated" : template.getName()) + "-" + taskId;
+        // 同一任务多次生成要能区分（内容可能不同），文件名带生成时间
+        String stamp = java.time.LocalDateTime.now()
+                .format(java.time.format.DateTimeFormatter.ofPattern("MMdd-HHmmss"));
+        String baseName = (template.getName() == null ? "generated" : template.getName())
+                + "-" + taskId + "-" + stamp;
         if ("pdf".equals(fmt)) {
             byte[] pdf = pdfConvertService.docxToPdf(docx, baseName + ".docx");
             return fileStorageService.store(pdf, baseName + ".pdf", "application/pdf", "generated");
