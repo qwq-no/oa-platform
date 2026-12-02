@@ -69,31 +69,35 @@ public class DocxCellWriter {
                     continue;
                 }
                 XWPFParagraph hit = null;
+                // 先找表格里的段落，再找正文段落：段落式表单（没有表格）也能落到原生文字
+                java.util.List<XWPFParagraph> candidates = new java.util.ArrayList<>();
                 for (XWPFTable table : doc.getTables()) {
                     for (XWPFTableRow row : table.getRows()) {
                         for (XWPFTableCell cell : row.getTableCells()) {
-                            for (XWPFParagraph p : cell.getParagraphs()) {
-                                String text = p.getText() == null ? "" : p.getText().trim();
-                                boolean colon = text.endsWith("：") || text.endsWith(":");
-                                // newLine=true 找"表头式"段落（不带冒号），false 找"标签："段落
-                                if (item.newLine() == colon) {
-                                    continue;
-                                }
-                                String normalized = com.example.oa.business.document.extract.DirectionResolver
-                                        .normalizeLabel(text);
-                                if (normalized.contains(want)) {
-                                    hit = p;
-                                    break;
-                                }
-                            }
-                            if (hit != null) break;
+                            candidates.addAll(cell.getParagraphs());
                         }
-                        if (hit != null) break;
                     }
-                    if (hit != null) break;
+                }
+                candidates.addAll(doc.getParagraphs());
+                for (XWPFParagraph p : candidates) {
+                    String text = p.getText() == null ? "" : p.getText().trim();
+                    if (text.isEmpty()) {
+                        continue;
+                    }
+                    boolean colon = text.endsWith("：") || text.endsWith(":");
+                    // newLine=true 找"表头式"段落（不带冒号），false 找"标签："段落
+                    if (item.newLine() == colon) {
+                        continue;
+                    }
+                    String normalized = com.example.oa.business.document.extract.DirectionResolver
+                            .normalizeLabel(text);
+                    if (normalized.contains(want)) {
+                        hit = p;
+                        break;
+                    }
                 }
                 if (hit == null) {
-                    log.warn("没找到以冒号结尾的标签段落: {}", item.label());
+                    log.warn("没找到可追加的标签段落: {}", item.label());
                     continue;
                 }
                 XWPFRun run = hit.createRun();

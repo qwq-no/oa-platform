@@ -267,37 +267,47 @@ public class LayoutService {
 
             List<DocxCellWriter.CellText> cellItems = new ArrayList<>();
             List<DocxCellWriter.LabelText> newLineItems = new ArrayList<>();
+            List<DocLayoutField> newLineFields = new ArrayList<>();
             List<DocxBoxWriter.BoxText> leftovers = new ArrayList<>();
             if (!pending.isEmpty()) {
                 List<GridTable> tables = gridParser.parse(new ByteArrayInputStream(docx));
                 for (DocLayoutField f : pending) {
                     String text = compose(f, values);
                     CellTarget target = resolveTargetCell(tables, f.getLabel());
-                    if (target != null && target.sameCell()) {
-                        // 标签和值同一个合并格：在标签后面换行写
+                    if (target == null || target.sameCell()) {
+                        // 没有独立的值格（或标签与值同格 / 正文段落式表单）：
+                        // 统一交给"标签段落追加"，标签后面换行写值
                         newLineItems.add(new DocxCellWriter.LabelText(f.getLabel(), text,
                                 f.getFontFamily(),
                                 f.getFontSize() == null ? null : f.getFontSize().floatValue(),
                                 Integer.valueOf(1).equals(f.getBold()), f.getColor(), true));
+                        newLineFields.add(f);
                         continue;
                     }
-                    if (target != null) {
-                        cellItems.add(DocxCellWriter.CellText.builder()
-                                .t(target.t()).r(target.r()).c(target.c())
-                                .text(text)
-                                .fontFamily(f.getFontFamily())
-                                .fontSize(f.getFontSize() == null ? null : f.getFontSize().floatValue())
-                                .bold(Integer.valueOf(1).equals(f.getBold()))
-                                .align(f.getAlign())
-                                .color(f.getColor())
-                                .build());
+                    cellItems.add(DocxCellWriter.CellText.builder()
+                            .t(target.t()).r(target.r()).c(target.c())
+                            .text(text)
+                            .fontFamily(f.getFontFamily())
+                            .fontSize(f.getFontSize() == null ? null : f.getFontSize().floatValue())
+                            .bold(Integer.valueOf(1).equals(f.getBold()))
+                            .align(f.getAlign())
+                            .color(f.getColor())
+                            .build());
+                }
+            }
+            if (!newLineItems.isEmpty()) {
+                DocxCellWriter.AppendResult appended = cellWriter.appendAfterLabel(docx, newLineItems);
+                docx = appended.docx();
+                // 连段落里都找不到这个标签，只能退回文本框
+                for (DocLayoutField f : newLineFields) {
+                    if (appended.handled().contains(f.getLabel())) {
                         continue;
                     }
                     leftovers.add(new DocxBoxWriter.BoxText(
                             f.getPage() == null ? 1 : f.getPage(),
                             f.getPosX().floatValue(), f.getPosY().floatValue(),
                             f.getPosW().floatValue(), f.getPosH().floatValue(),
-                            text,
+                            compose(f, values),
                             f.getFontSize() == null ? 11f : f.getFontSize().floatValue(),
                             Integer.valueOf(1).equals(f.getBold()),
                             f.getAlign(), f.getColor(), f.getFontFamily()));
