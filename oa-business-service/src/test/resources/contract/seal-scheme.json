@@ -1,0 +1,17 @@
+{
+  "id": 1,
+  "templateId": 12,
+  "name": "snapshot",
+  "items": [
+    {
+      "sealId": 1,
+      "page": 1,
+      "xPct": 10.000,
+      "yPct": 10.000,
+      "diameterPct": 20.000,
+      "diameterMm": 42.0,
+      "opacity": 0.9,
+      "ridge": 0
+    }
+  ]
+}
