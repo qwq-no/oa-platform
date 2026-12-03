@@ -53,6 +53,9 @@ nacos-logs/
 .codegraph/
 reports/
 
+### 内部协作工作区（计划/开发/台账，不入库；对外交接在 docs/协作交接/）###
+docs/协作/
+
 ### Env files ###
 .env
 .env.local
