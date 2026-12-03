@@ -188,6 +188,7 @@
                   <p class="hint">
                     点画布上的章选中，按住拖动微调；点空白把选中的章移到那里。「右下」按 A4 20mm 边距放。
                   </p>
+                  <p v-if="ridgeHint" class="hint ridge-hint">{{ ridgeHint }}</p>
                   </div>
                 </el-col>
 
@@ -293,6 +294,11 @@
                     <el-table-column label="直径" width="96">
                       <template #default="{ row }">{{ row.diameterMm || '—' }} mm · {{ row.diameterPct }}%</template>
                     </el-table-column>
+                    <el-table-column label="骑缝" width="72">
+                      <template #default="{ row }">
+                        <el-switch v-model="row.ridge" size="small" />
+                      </template>
+                    </el-table-column>
                     <el-table-column label="" width="56">
                       <template #default="{ $index }">
                         <el-button link type="danger" size="small" @click.stop="removeItem($index)">删</el-button>
@@ -347,7 +353,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import PagePreview from '@/components/PagePreview.vue'
 import { ElMessage } from 'element-plus'
-import { PAGE_H_MM, PAGE_W_MM, dyOf as dyOfItem, findOverlaps } from '@/utils/sealGeometry'
+import { PAGE_H_MM, PAGE_W_MM, dyOf as dyOfItem, findOverlaps, isRidge } from '@/utils/sealGeometry'
 import {
   createTemplate,
   detectLayoutFields,
@@ -513,10 +519,13 @@ function moveToBottomRight() {
 }
 
 function itemStyle(item) {
+  const d = Number(item.diameterPct) || 0
+  // 骑缝：画布只示意贴右缘的可见半块（左半）；真实盖章由后端裁两半
+  const ridge = isRidge(item)
   return {
-    left: (Number(item.xPct) || 0) + '%',
+    left: (ridge ? 100 - d / 2 : Number(item.xPct) || 0) + '%',
     top: (Number(item.yPct) || 0) + '%',
-    width: (Number(item.diameterPct) || 0) + '%',
+    width: (ridge ? d / 2 : d) + '%',
     opacity: item.opacity ?? 0.9,
   }
 }
@@ -544,6 +553,14 @@ function overlapMessage(o) {
   const page = Number(schemeItems.value[o.aIndex]?.page) || 1
   return `第 ${page} 页的「${o.names[0]}」和「${o.names[1]}」重叠了，挪开其中一个`
 }
+
+/** 选中骑缝条目时的说明：画布只画右缘半块，实际落在相邻两页 */
+const ridgeHint = computed(() => {
+  const item = selectedItem.value
+  if (!item || !isRidge(item)) return ''
+  const page = Number(item.page) || 1
+  return `骑缝：第 ${page} 页右缘 + 第 ${page + 1} 页左缘各一半`
+})
 
 /** 量一下印章图片的高/宽，条章不能按 1:1 画 */
 function measureAspect(src) {
@@ -1164,6 +1181,8 @@ function normalizeItem(raw) {
     yPct: Number.isFinite(yPct) ? yPct : 0,
     diameterPct,
     diameterMm: diameterMm || Math.round((diameterPct / 100) * A4_WIDTH_MM),
+    // 后端返回 1/0，前端统一成布尔，开关和 payload 都用这一份
+    ridge: isRidge(raw),
   }
 }
 
@@ -1215,6 +1234,7 @@ function addSealToScheme() {
     diameterPct: mmToPct(mm),
     diameterMm: Math.round(mm),
     opacity: 0.9,
+    ridge: false,
   })
   // 加入后直接选中，右侧表单立刻能改它
   selectItem(schemeItems.value.length - 1)
@@ -1276,6 +1296,7 @@ async function saveSeal() {
         diameterPct: i.diameterPct,
         diameterMm: i.diameterMm,
         opacity: i.opacity ?? 0.9,
+        ridge: isRidge(i),
       })),
     })
     schemeId.value = res.data.id
@@ -1636,6 +1657,9 @@ async function saveSeal() {
 /* 重叠：红色虚线描边；和 .active 同时出现时靠蓝色投影区分"选中" */
 .seal-on-page.overlap {
   outline-color: #f56c6c;
+}
+.ridge-hint {
+  color: #e6a23c;
 }
 </style>
 

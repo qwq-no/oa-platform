@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * 印章方案画布：多章同时可见 + 点选联动 + X 输入框 + 「右下」预设 + 重叠实时提示。
+ * 印章方案画布：多章同时可见 + 点选联动 + X 输入框 + 「右下」预设 + 重叠提示 + 骑缝开关。
  *   node scripts/ui-seal-scheme.mjs
- * 退出码 0 = 全部断言通过；截图落 docs/evidence/B05/。
+ * 退出码 0 = 全部断言通过；截图落 docs/evidence/B06/。
  */
 import { spawn } from 'node:child_process'
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
@@ -14,7 +14,7 @@ const WEB = 'http://localhost:5173'
 const API = 'http://localhost:8080/api'
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 const PORT = 9229
-const EVIDENCE = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'evidence', 'B05')
+const EVIDENCE = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'evidence', 'B06')
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 let failed = 0
@@ -88,7 +88,7 @@ async function main() {
       const r = await send('Page.captureScreenshot', { format: 'png' })
       const buf = Buffer.from(r.result.data, 'base64')
       await writeFile(join(EVIDENCE, name), buf)
-      console.log(`  截图: docs/evidence/B05/${name}`)
+      console.log(`  截图: docs/evidence/B06/${name}`)
     }
     const clickAt = async (x, y) => {
       await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
@@ -186,14 +186,14 @@ async function main() {
     check('重叠时点「保存方案」→ 提示且未落库', !!overlapMsg && !blockedSave,
       `msg=${overlapMsg || JSON.stringify(msgs)} saved=${!!blockedSave}`)
     console.log(`  提示原文: ${overlapMsg || '(无)'}`)
-    await shot('B05-overlap.png')
+    await shot('B06-overlap.png')
 
     // B05：挪开第二枚 → 红框消失
     await clickBtn('右下')
     await sleep(500)
     const overlapAfter = await overlapCount()
     check('挪开后 .overlap 红框消失', overlapAfter === 0, `overlap=${overlapAfter}`)
-    await shot('B05-no-overlap.png')
+    await shot('B06-no-overlap.png')
 
     // 1) 点第 2 个章 → 表格当前行索引 1
     const rect = JSON.parse(await evalJs(`(() => {
@@ -205,7 +205,7 @@ async function main() {
     await clickAt(rect.x, rect.y)
     s = await state()
     check('点第 2 个章 → 表格当前行索引为 1', s.current === 1, `current=${s.current}`)
-    await shot('B05-two-seals.png')
+    await shot('B06-two-seals.png')
 
     // 2) 改 X 输入框（+5）→ 该章 style.left 变化，且变化量约 5
     const beforeX = parseFloat(s.styles[1].left)
@@ -234,7 +234,35 @@ async function main() {
     const y = parseFloat(s.styles[1].top)
     check('「右下」→ x=70.48 / y=79.12', Math.abs(x - 70.48) <= 0.02 && Math.abs(y - 79.12) <= 0.02,
       `x=${x} y=${y}`)
-    await shot('B05-bottom-right.png')
+    await shot('B06-bottom-right.png')
+
+    // B06：选中条目开「骑缝」→ 画布按半块贴右缘（左半示意）
+    const ridgeToggled = await evalJs(`(() => {
+      const pane = ${paneExpr};
+      const row = pane.querySelectorAll('.el-table__body tbody tr')[1];
+      const sw = row && row.querySelector('.el-switch');
+      if (!sw) return false;
+      sw.click();
+      return true;
+    })()`)
+    await sleep(500)
+    const ridge = JSON.parse(await evalJs(`(() => {
+      const pane = ${paneExpr};
+      const el = pane.querySelector('.seal-on-page[data-seal-index="1"]');
+      const row = pane.querySelectorAll('.el-table__body tbody tr')[1];
+      return JSON.stringify({
+        left: parseFloat(el.style.left),
+        width: parseFloat(el.style.width),
+        on: !!row?.querySelector('.el-switch.is-checked'),
+        hint: (pane.querySelector('.ridge-hint')?.textContent || '').trim(),
+      });
+    })()`))
+    check('开「骑缝」→ 画布半宽且贴右缘',
+      ridgeToggled && ridge.on && Math.abs(ridge.width - 10) < 0.05
+        && Math.abs(ridge.left + ridge.width - 100) < 0.05
+        && ridge.hint.includes('第 1 页右缘') && ridge.hint.includes('第 2 页左缘'),
+      JSON.stringify(ridge))
+    await shot('B06-ridge.png')
 
     // B05：挪开后保存成功，后端能查到这条方案（脚本最后会删掉它）
     await clickBtn('保存方案')
@@ -245,7 +273,10 @@ async function main() {
     if (saved) createdSchemeId = saved.id
     check('挪开后保存成功且 API 可查到 2 条', savedOk && saved && (saved.items || []).length === 2,
       `msg=${JSON.stringify(savedMsgs)} saved=${!!saved} items=${saved ? (saved.items || []).length : 0}`)
-    await shot('B05-saved.png')
+    const ridgeItem = (saved?.items || []).find((i) => i.ridge === 1 || i.ridge === true || i.ridge === '1')
+    check('保存后接口里该条目 ridge=1', !!ridgeItem, `items=${JSON.stringify(saved?.items || [])}`)
+    console.log(`  接口条目: ${JSON.stringify(saved?.items || [])}`)
+    await shot('B06-saved.png')
 
     const realErrors = errors.filter((e) => e && !/favicon|ResizeObserver/i.test(e))
     check('页面无 JS 异常', realErrors.length === 0, realErrors.join(' | ').slice(0, 300))

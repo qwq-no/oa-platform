@@ -1,5 +1,6 @@
 /**
- * 印章纸面几何：与后端 `SealSchemeService.rectOf/checkOverlap` 一一对应，
+ * 印章纸面几何：与后端 `SealSchemeService.rectOf/rectsOf/checkOverlap` 一一对应，
+ * 骑缝（ridge）按半块比较：第 page 页右缘露左半、第 page+1 页左缘露右半。
  * 改这里必须同时改 Java 那一份（两处口径漂移会导致"前端不提示、后端拒绝"）。
  */
 
@@ -14,7 +15,13 @@ export function dyOf(item, aspect) {
   return d * (PAGE_W_MM / PAGE_H_MM) * (Number(aspect) || 1)
 }
 
-/** 纸面矩形（毫米）：x/y 为左上角，w 取直径 mm（缺省时按 pct 折算），h = w × 图片比例 */
+/** 骑缝开关兼容后端返回的 1/0 与前端布尔值 */
+export function isRidge(item) {
+  const r = item?.ridge
+  return r === true || r === 1 || r === '1' || r === 'true'
+}
+
+/** 普通条目的纸面矩形（骑缝条目请用 rectsOf 取可见半块） */
 export function rectOf(item, aspect) {
   const xPct = Number(item?.xPct) || 0
   const yPct = Number(item?.yPct) || 0
@@ -31,7 +38,21 @@ export function rectOf(item, aspect) {
 }
 
 /**
- * 同页两两比较纸面矩形；两个方向都超过 0.5mm 才算重叠。
+ * 纸面矩形集合：普通条目 1 块；骑缝条目 2 块可见半块（第 page 页右缘 + 第 page+1 页左缘，
+ * 两半同 y、同宽、不留缝），对应后端 rectsOf。
+ */
+export function rectsOf(item, aspect) {
+  const base = rectOf(item, aspect)
+  if (!isRidge(item)) return [base]
+  const half = base.wMm / 2
+  return [
+    { page: base.page, xMm: PAGE_W_MM - half, yMm: base.yMm, wMm: half, hMm: base.hMm },
+    { page: base.page + 1, xMm: 0, yMm: base.yMm, wMm: half, hMm: base.hMm },
+  ]
+}
+
+/**
+ * 同页两两比较纸面矩形（骑缝按半块展开）；两个方向都超过 0.5mm 才算重叠。
  * @param {Array} items 方案条目
  * @param {Object} aspectsBySealId sealId → 图片高宽比
  * @param {Function} [nameOf] 取印章名（默认用条目上的 sealName 或 id）
@@ -40,17 +61,23 @@ export function rectOf(item, aspect) {
 export function findOverlaps(items, aspectsBySealId, nameOf = (item) => item?.sealName || `印章 ${item?.sealId}`) {
   const list = items || []
   const aspects = aspectsBySealId || {}
-  const rects = list.map((item) => rectOf(item, aspects[item?.sealId]))
+  const rects = []
+  list.forEach((item, index) => {
+    for (const rect of rectsOf(item, aspects[item?.sealId])) {
+      rects.push({ ...rect, index })
+    }
+  })
   const out = []
   for (let i = 0; i < rects.length; i++) {
     for (let j = i + 1; j < rects.length; j++) {
       const a = rects[i]
       const b = rects[j]
+      if (a.index === b.index) continue
       if (a.page !== b.page) continue
       const overlapW = Math.min(a.xMm + a.wMm, b.xMm + b.wMm) - Math.max(a.xMm, b.xMm)
       const overlapH = Math.min(a.yMm + a.hMm, b.yMm + b.hMm) - Math.max(a.yMm, b.yMm)
       if (overlapW > TOLERANCE_MM && overlapH > TOLERANCE_MM) {
-        out.push({ aIndex: i, bIndex: j, names: [nameOf(list[i]), nameOf(list[j])] })
+        out.push({ aIndex: a.index, bIndex: b.index, names: [nameOf(list[a.index]), nameOf(list[b.index])] })
       }
     }
   }
