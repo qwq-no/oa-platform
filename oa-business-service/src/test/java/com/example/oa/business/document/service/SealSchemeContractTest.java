@@ -10,7 +10,6 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,10 +58,11 @@ class SealSchemeContractTest {
 
         // 先比整体（键 + 值；数字按数值比，忽略 10.000 与 1E+1 的写法差异），
         // 再单独比键集合，失败时能直接看出多/少哪个键
-        assertThat(normalize(actual)).isEqualTo(normalize(expected));
-        assertThat(keys(actual)).isEqualTo(keys(expected));
-        assertThat(keys(actual.get("items").get(0)))
-                .isEqualTo(keys(expected.get("items").get(0)));
+        // 比较器只有一份，在 ContractJson（B09 的真实形态快照用的是同一个）
+        assertThat(ContractJson.normalize(actual)).isEqualTo(ContractJson.normalize(expected));
+        assertThat(ContractJson.keys(actual)).isEqualTo(ContractJson.keys(expected));
+        assertThat(ContractJson.keys(actual.get("items").get(0)))
+                .isEqualTo(ContractJson.keys(expected.get("items").get(0)));
     }
 
     @Test
@@ -72,30 +72,5 @@ class SealSchemeContractTest {
         assertThat(json).contains("\"xPct\"").contains("\"yPct\"");
         assertThat(json).doesNotContain("\"xpct\"").doesNotContain("\"ypct\"");
     }
-
-    /** 数字统一成去尾零的十进制字符串，避免 10.000 与 1E+1 的表示差异干扰键值对比 */
-    private Object normalize(JsonNode n) {
-        if (n.isObject()) {
-            Map<String, Object> m = new LinkedHashMap<>();
-            n.fieldNames().forEachRemaining(k -> m.put(k, normalize(n.get(k))));
-            return m;
-        }
-        if (n.isArray()) {
-            List<Object> list = new ArrayList<>();
-            n.forEach(x -> list.add(normalize(x)));
-            return list;
-        }
-        if (n.isNumber()) {
-            return n.decimalValue().stripTrailingZeros().toPlainString();
-        }
-        return n.asText();
-    }
-
-    private List<String> keys(JsonNode node) {
-        List<String> out = new ArrayList<>();
-        node.fieldNames().forEachRemaining(out::add);
-        // 键序不是契约的一部分，比之前排一下
-        out.sort(String::compareTo);
-        return out;
-    }
 }
+

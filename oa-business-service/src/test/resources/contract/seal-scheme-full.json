@@ -1,0 +1,32 @@
+{
+  "id": 7,
+  "templateId": 12,
+  "name": "双章·声明+骑缝",
+  "sortNo": 2,
+  "items": [
+    {
+      "id": 21,
+      "schemeId": 7,
+      "sealId": 1,
+      "page": 1,
+      "xPct": 70.480,
+      "yPct": 79.120,
+      "diameterPct": 20.000,
+      "diameterMm": 42.0,
+      "opacity": 0.9,
+      "ridge": 0
+    },
+    {
+      "id": 22,
+      "schemeId": 7,
+      "sealId": 1,
+      "page": 1,
+      "xPct": 44.000,
+      "yPct": 60.000,
+      "diameterPct": 20.000,
+      "diameterMm": 42.0,
+      "opacity": 0.9,
+      "ridge": 1
+    }
+  ]
+}
