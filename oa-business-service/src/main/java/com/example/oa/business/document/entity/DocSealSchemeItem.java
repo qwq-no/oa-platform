@@ -1,8 +1,10 @@
 package com.example.oa.business.document.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
 
 import java.math.BigDecimal;
@@ -21,9 +23,16 @@ public class DocSealSchemeItem {
 
     private Integer page;
 
-    private BigDecimal xPct;
+    // 与 DocLayoutField 同一处理：Lombok 的 getXPct 会让 Jackson 推断出 xpct，
+    // 和前端期望的 xPct 形成两个键。字段改名 + @JsonProperty 固定对外 JSON 名，
+    // @TableField 把数据库列名钉在 x_pct / y_pct（列名不改，零迁移）。
+    @JsonProperty("xPct")
+    @TableField("x_pct")
+    private BigDecimal posX;
 
-    private BigDecimal yPct;
+    @JsonProperty("yPct")
+    @TableField("y_pct")
+    private BigDecimal posY;
 
     private BigDecimal diameterPct;
 
