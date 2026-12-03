@@ -228,9 +228,21 @@ try {
         Check '沿用已有测试印章' $true
         Write-Host ("  印章 id=" + $sealId + "（不重复上传）")
     } else {
-        $seal = Upload '/document/seals' (Join-Path $Fixtures 'seal.png') @{ name = 'E2E 印章' }
+        # 印章名唯一后，"库里已有同名但 state 丢了"不能再建一张：改为按名字复用
+        $sealName = 'E2E 印章'
+        $seal = Upload '/document/seals' (Join-Path $Fixtures 'seal.png') @{ name = $sealName }
         $sealId = $seal.data.id
-        Check '首次创建测试印章' ($seal.code -eq 1 -and $sealId) $seal.msg
+        if ($seal.code -eq 1 -and $sealId) {
+            Check '首次创建测试印章' $true
+        } elseif ($seal.msg -like '*名称已存在*') {
+            $seals = Api 'Get' '/document/seals' $null $null
+            $hit = @($seals.data | Where-Object { $_.name -eq $sealName })
+            if ($hit.Count -gt 0) { $sealId = $hit[0].id }
+            Check '复用库中同名测试印章' ($hit.Count -gt 0 -and $sealId) ('msg=' + $seal.msg + ' id=' + $sealId)
+            Write-Host ("  印章已存在，复用 id=" + $sealId)
+        } else {
+            Check '首次创建测试印章' $false $seal.msg
+        }
         $State.sealId = [long]$sealId
         Save-State
     }

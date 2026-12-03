@@ -42,6 +42,13 @@ public class TemplateService {
         if (file == null || file.isEmpty()) {
             throw new com.example.oa.common.exception.BusinessException("模板文件为空");
         }
+        // 模板名全局唯一：查重放在落盘之前，否则被拒绝的请求会留下孤儿文件
+        Long sameName = docTemplateMapper.selectCount(
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<DocTemplate>()
+                        .eq(DocTemplate::getName, name));
+        if (sameName != null && sameName > 0) {
+            throw new com.example.oa.common.exception.BusinessException("模板名称已存在: " + name);
+        }
         DocFile stored = fileStorageService.store(file, "templates", createdBy);
 
         Set<String> keys;

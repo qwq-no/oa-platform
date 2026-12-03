@@ -35,9 +35,19 @@ public class SealService {
         if (!fileName.endsWith(".png")) {
             throw new BusinessException("印章图需为透明底 PNG");
         }
+        // 印章名全局唯一：查重放在落盘之前，否则被拒绝的请求会留下孤儿文件
+        String sealName = name == null ? "" : name.trim();
+        if (sealName.isEmpty()) {
+            throw new BusinessException("印章名称不能为空");
+        }
+        Long sameName = sealMapper.selectCount(new LambdaQueryWrapper<DocSeal>()
+                .eq(DocSeal::getName, sealName));
+        if (sameName != null && sameName > 0) {
+            throw new BusinessException("印章名称已存在: " + sealName);
+        }
         DocFile stored = fileStorageService.store(image, "seals", ownerId);
         DocSeal seal = new DocSeal();
-        seal.setName(name);
+        seal.setName(sealName);
         seal.setImagePath(stored.getFilePath());
         seal.setOwnerId(ownerId);
         seal.setDeptId(deptId);
