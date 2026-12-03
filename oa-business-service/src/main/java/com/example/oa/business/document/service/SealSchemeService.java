@@ -19,6 +19,8 @@ import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.file.Files;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -44,7 +46,14 @@ public class SealSchemeService {
 
     /** 方案里的一个章（接口层入参） */
     public record ItemInput(Long sealId, Integer page, BigDecimal xPct, BigDecimal yPct,
-                            BigDecimal diameterPct, BigDecimal diameterMm, BigDecimal opacity) {
+                            BigDecimal diameterPct, BigDecimal diameterMm, BigDecimal opacity,
+                            Boolean ridge) {
+
+        /** 兼容 B03 及更早的调用方：不传 ridge 就是普通条目 */
+        public ItemInput(Long sealId, Integer page, BigDecimal xPct, BigDecimal yPct,
+                         BigDecimal diameterPct, BigDecimal diameterMm, BigDecimal opacity) {
+            this(sealId, page, xPct, yPct, diameterPct, diameterMm, opacity, null);
+        }
     }
 
     /** 纸面矩形（毫米），只用于重叠判定 */
@@ -125,6 +134,12 @@ public class SealSchemeService {
             item.setDiameterMm(in.diameterMm());
             item.setDiameterPct(diameterPctOf(in.diameterPct(), in.diameterMm()));
             item.setOpacity(in.opacity() == null ? BigDecimal.ONE : in.opacity());
+            // 只允许 0/1；null 当普通条目
+            int ridge = Boolean.TRUE.equals(in.ridge()) ? 1 : 0;
+            if (ridge == 1 && (in.page() == null || in.page() < 1)) {
+                throw new BusinessException("骑缝章的页码必须从 1 开始");
+            }
+            item.setRidge(ridge);
             out.add(item);
         }
         return out;
@@ -143,7 +158,7 @@ public class SealSchemeService {
     private void checkOverlap(List<DocSealSchemeItem> items) {
         List<Rect> rects = new ArrayList<>();
         for (DocSealSchemeItem item : items) {
-            rects.add(rectOf(item));
+            rects.addAll(rectsOf(item));
         }
         for (int i = 0; i < rects.size(); i++) {
             for (int j = i + 1; j < rects.size(); j++) {
@@ -164,14 +179,39 @@ public class SealSchemeService {
         }
     }
 
-    private Rect rectOf(DocSealSchemeItem item) {
+    /**
+     * 纸面矩形：普通条目一块；骑缝条目两块可见半块（第 page 页右缘 + 第 page+1 页左缘）。
+     * 骑缝的 x_pct 不参与定位，只作兼容占位；两半同 y、同宽、不留缝。
+     */
+    private List<Rect> rectsOf(DocSealSchemeItem item) {
         DocSeal seal = sealService.require(item.getSealId());
-        BigDecimal xMm = item.getPosX().multiply(PAGE_W_MM).divide(HUNDRED, 6, RoundingMode.HALF_UP);
         BigDecimal yMm = item.getPosY().multiply(PAGE_H_MM).divide(HUNDRED, 6, RoundingMode.HALF_UP);
         BigDecimal wMm = item.getDiameterMm() != null
                 ? item.getDiameterMm()
                 : item.getDiameterPct().multiply(PAGE_W_MM).divide(HUNDRED, 6, RoundingMode.HALF_UP);
-        return new Rect(item.getPage(), seal.getName(), xMm, yMm, wMm, wMm.multiply(aspectOf(seal)));
+        BigDecimal hMm = wMm.multiply(aspectOf(seal));
+        if (isRidge(item)) {
+            BigDecimal half = wMm.divide(BigDecimal.valueOf(2), 6, RoundingMode.HALF_UP);
+            return List.of(
+                    new Rect(item.getPage(), seal.getName(),
+                            PAGE_W_MM.subtract(half), yMm, half, hMm),
+                    new Rect(item.getPage() + 1, seal.getName(),
+                            BigDecimal.ZERO, yMm, half, hMm));
+        }
+        BigDecimal xMm = item.getPosX().multiply(PAGE_W_MM).divide(HUNDRED, 6, RoundingMode.HALF_UP);
+        return List.of(new Rect(item.getPage(), seal.getName(), xMm, yMm, wMm, hMm));
+    }
+
+    private boolean isRidge(DocSealSchemeItem item) {
+        return Integer.valueOf(1).equals(item.getRidge());
+    }
+
+    private int pageCountOf(byte[] pdf) {
+        try (PDDocument doc = Loader.loadPDF(pdf)) {
+            return doc.getNumberOfPages();
+        } catch (Exception e) {
+            throw new BusinessException("读取 PDF 页数失败: " + e.getMessage());
+        }
     }
 
     /** 图高 / 图宽：方形章是 1，长方形按图片真实比例 */
@@ -212,14 +252,30 @@ public class SealSchemeService {
         DocFile source = fileStorageService.require(fileId);
         accessGuard.check(source);
         byte[] pdf = Files.readAllBytes(fileStorageService.pathOf(source));
+        int totalPages = pageCountOf(pdf);
         for (DocSealSchemeItem item : items) {
             DocSeal seal = sealService.require(item.getSealId());
             BigDecimal wMm = item.getDiameterMm() != null ? item.getDiameterMm() : seal.getWidthMm();
             BigDecimal hMm = item.getDiameterMm() != null ? item.getDiameterMm() : seal.getHeightMm();
-            pdf = stampService.stamp(pdf, sealService.imageOf(seal),
-                    item.getPage() == null ? 1 : item.getPage(),
-                    item.getPosX(), item.getPosY(), wMm, hMm,
-                    item.getDiameterPct(), item.getOpacity());
+            int page = item.getPage() == null ? 1 : item.getPage();
+            if (isRidge(item)) {
+                // 骑缝：第 page 页右缘露左半，第 page+1 页左缘露右半
+                if (page < 1) {
+                    throw new BusinessException("骑缝章的页码必须从 1 开始");
+                }
+                if (page + 1 > totalPages) {
+                    throw new BusinessException("骑缝章需要第 " + page + " 页和第 " + (page + 1)
+                            + " 页，文档只有 " + totalPages + " 页");
+                }
+                pdf = stampService.stampClipped(pdf, sealService.imageOf(seal), page, item.getPosY(),
+                        wMm, hMm, item.getDiameterPct(), item.getOpacity(), StampService.Half.LEFT);
+                pdf = stampService.stampClipped(pdf, sealService.imageOf(seal), page + 1, item.getPosY(),
+                        wMm, hMm, item.getDiameterPct(), item.getOpacity(), StampService.Half.RIGHT);
+            } else {
+                pdf = stampService.stamp(pdf, sealService.imageOf(seal), page,
+                        item.getPosX(), item.getPosY(), wMm, hMm,
+                        item.getDiameterPct(), item.getOpacity());
+            }
         }
         String name = source.getFileName() == null ? "document" : source.getFileName();
         int dot = name.lastIndexOf('.');
@@ -235,6 +291,9 @@ public class SealSchemeService {
         for (DocSealSchemeItem item : items) {
             if (item.getDiameterPct() == null) {
                 item.setDiameterPct(diameterPctOf(null, item.getDiameterMm()));
+            }
+            if (item.getRidge() == null) {
+                item.setRidge(0);
             }
         }
         Map<String, Object> body = new LinkedHashMap<>();

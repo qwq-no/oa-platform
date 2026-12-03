@@ -52,7 +52,8 @@ public class DocSealSchemeController {
                         num(m.get("sealId")) == null ? null : num(m.get("sealId")).longValue(),
                         num(m.get("page")) == null ? 1 : num(m.get("page")).intValue(),
                         dec(m.get("xPct")), dec(m.get("yPct")),
-                        dec(m.get("diameterPct")), dec(m.get("diameterMm")), dec(m.get("opacity"))));
+                        dec(m.get("diameterPct")), dec(m.get("diameterMm")), dec(m.get("opacity")),
+                        bool(m.get("ridge"))));
             }
         }
         return Result.success(schemeService.save(templateId, id, name, items));
@@ -88,5 +89,14 @@ public class DocSealSchemeController {
 
     private java.math.BigDecimal dec(Object o) {
         return num(o);
+    }
+
+    /** ridge 兼容 true/false、1/0、"1"/"0" */
+    private Boolean bool(Object o) {
+        if (o == null) {
+            return null;
+        }
+        String s = o.toString().trim();
+        return "true".equalsIgnoreCase(s) || "1".equals(s);
     }
 }

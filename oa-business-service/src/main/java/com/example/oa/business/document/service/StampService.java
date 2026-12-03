@@ -18,10 +18,20 @@ import java.math.BigDecimal;
  * <p>
  * 坐标用百分比：与纸张大小、DPI 无关，换模板或打印机不用重配。
  * PDF 的原点在左下角，所以 Y 需要从"距顶部百分比"换算过来。
+ * <p>
+ * 骑缝章走 {@link #stampClipped}：整图照画，但只有一半落在页面内，靠页边界裁掉另一半。
  */
 @Slf4j
 @Service
 public class StampService {
+
+    /** 骑缝时可见的是哪一半 */
+    public enum Half {
+        /** 图片左半：落在本页右边缘 */
+        LEFT,
+        /** 图片右半：落在下一页左边缘 */
+        RIGHT
+    }
 
     /**
      * @param page     页码，从 1 开始
@@ -34,6 +44,28 @@ public class StampService {
      */
     public byte[] stamp(byte[] pdf, byte[] sealPng, int page, BigDecimal xPct, BigDecimal yPct,
                         BigDecimal widthMm, BigDecimal heightMm, BigDecimal diameterPct, BigDecimal opacity) {
+        return draw(pdf, sealPng, page, xPct, yPct, widthMm, heightMm, diameterPct, opacity, null);
+    }
+
+    /**
+     * 骑缝：整图绘制 + 裁剪到页内，只有一半露在页边。
+     *
+     * @param page  要贴的那一页（从 1 开始）
+     * @param half  LEFT = 本页右缘显示图片左半；RIGHT = 本页左缘显示图片右半
+     * @param yPct  两半共用的顶部高度
+     */
+    public byte[] stampClipped(byte[] pdf, byte[] sealPng, int page, BigDecimal yPct,
+                               BigDecimal widthMm, BigDecimal heightMm, BigDecimal diameterPct,
+                               BigDecimal opacity, Half half) {
+        if (half == null) {
+            throw new BusinessException("骑缝章必须指定显示哪一半");
+        }
+        return draw(pdf, sealPng, page, null, yPct, widthMm, heightMm, diameterPct, opacity, half);
+    }
+
+    private byte[] draw(byte[] pdf, byte[] sealPng, int page, BigDecimal xPct, BigDecimal yPct,
+                        BigDecimal widthMm, BigDecimal heightMm, BigDecimal diameterPct,
+                        BigDecimal opacity, Half half) {
         try (PDDocument doc = Loader.loadPDF(pdf)) {
             if (page < 1 || page > doc.getNumberOfPages()) {
                 throw new BusinessException("页码越界: " + page + "，文档共 " + doc.getNumberOfPages() + " 页");
@@ -58,7 +90,13 @@ public class StampService {
                 height = width * aspect;
             }
 
-            float x = pageW * xPct.floatValue() / 100f;
+            float x;
+            if (half == null) {
+                x = pageW * xPct.floatValue() / 100f;
+            } else {
+                // LEFT：图片左半贴本页右缘；RIGHT：图片右半贴本页左缘（x 为负，左半在页外）
+                x = (half == Half.LEFT ? pageW : 0f) - width / 2f;
+            }
             // 顶部百分比 → 底部原点坐标
             float y = pageH - (pageH * yPct.floatValue() / 100f) - height;
 
@@ -69,7 +107,16 @@ public class StampService {
                 gs.setNonStrokingAlphaConstant(alpha);
                 gs.setStrokingAlphaConstant(alpha);
                 cs.setGraphicsStateParameters(gs);
+                if (half != null) {
+                    // 显式裁剪到页面：页外那半不落到 PDF 内容里，打印/预览都不会漏
+                    cs.saveGraphicsState();
+                    cs.addRect(0, 0, pageW, pageH);
+                    cs.clip();
+                }
                 cs.drawImage(image, x, y, width, height);
+                if (half != null) {
+                    cs.restoreGraphicsState();
+                }
             }
 
             ByteArrayOutputStream out = new ByteArrayOutputStream();

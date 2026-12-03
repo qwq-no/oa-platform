@@ -39,4 +39,7 @@ public class DocSealSchemeItem {
     private BigDecimal diameterMm;
 
     private BigDecimal opacity;
+
+    /** 1 = 骑缝章：本章跨 page 与 page+1 的页缝，两页各显示一半 */
+    private Integer ridge;
 }
