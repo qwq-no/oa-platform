@@ -1,0 +1,173 @@
+# =============================================================
+# 统一门禁入口：一条命令跑完"编译 / 后端全量 / 前端单测 / 静态检查"
+#   pwsh scripts/gate.ps1            默认档（不需要服务）
+#   pwsh scripts/gate.ps1 -E2E       加跑 端到端 + UI 脚本（需要 start-all.ps1 已起服务）
+#   pwsh scripts/gate.ps1 -SkipBuild 跳过编译轴
+#
+# 每轴一行：  PASS|FAIL  轴名  数字
+# 末尾：      gate: 通过 N/M 轴，用时 Xs
+# 任一轴 FAIL → 退出码 1
+# =============================================================
+param(
+    [switch]$E2E,
+    [switch]$SkipBuild
+)
+
+$ErrorActionPreference = 'Continue'
+$Root = Split-Path -Parent $PSScriptRoot
+Push-Location $Root
+$Total = [Diagnostics.Stopwatch]::StartNew()
+
+$script:Axes = 0
+$script:Passed = 0
+$script:Failed = 0
+
+$LogDir = Join-Path ([IO.Path]::GetTempPath()) 'oa-gate'
+New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+
+function Axis($Name, $Ok, $Num) {
+    $script:Axes++
+    $cn = '{0,-10}' -f $Name
+    if ($Ok) {
+        $script:Passed++
+        Write-Host ("PASS  {0}{1}" -f $cn, $Num) -ForegroundColor Green
+    } else {
+        $script:Failed++
+        Write-Host ("FAIL  {0}{1}" -f $cn, $Num) -ForegroundColor Red
+    }
+}
+
+function Skip($Name, $Why) {
+    Write-Host ("SKIP  {0}{1}" -f ('{0,-10}' -f $Name), $Why) -ForegroundColor Yellow
+}
+
+function TailLog($Path, $Lines = 25) {
+    if (-not (Test-Path $Path)) { return }
+    Write-Host '  ---- 输出末尾 ----' -ForegroundColor DarkGray
+    Get-Content $Path -Tail $Lines | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }
+}
+
+# 跑一条原生命令，输出落盘（避免控制台被几千行 surefire 刷屏），返回文本
+function RunTo($Name, [scriptblock]$Body) {
+    $file = Join-Path $LogDir ("{0}.txt" -f $Name)
+    $out = & $Body *>&1
+    $code = $LASTEXITCODE
+    $text = ($out | ForEach-Object { "$_" }) -join "`n"
+    $text | Set-Content -Path $file -Encoding utf8
+    return @{ Text = ($text -replace "\x1b\[[0-9;]*[A-Za-z]", ''); Exit = $code; File = $file }
+}
+
+function Test-PortHost([string]$HostName, [int]$Port) {
+    $client = New-Object Net.Sockets.TcpClient
+    try {
+        $ok = $client.ConnectAsync($HostName, $Port).Wait(800) -and $client.Connected
+        return $ok
+    } catch {
+        return $false
+    } finally {
+        $client.Close()
+    }
+}
+
+# vite 在 Windows 上常只监听 [::1]，只探 127.0.0.1 会误判"没起"
+function Test-Port([int]$Port) {
+    if (Test-PortHost '127.0.0.1' $Port) { return $true }
+    return (Test-PortHost '::1' $Port)
+}
+
+Write-Host "== 门禁 ==  $Root" -ForegroundColor Cyan
+if ($E2E) { Write-Host '== 档位 ==  L2（含端到端 + UI）' -ForegroundColor Cyan }
+else { Write-Host '== 档位 ==  L1（零端到端）' -ForegroundColor Cyan }
+
+# ---- 轴 1：编译 -----------------------------------------------------------
+if ($SkipBuild) {
+    Skip '编译' '-SkipBuild'
+} else {
+    $r = RunTo 'compile' { mvn -B -q -DskipTests package }
+    if ($r.Exit -eq 0) { Axis '编译' $true 'exit=0' }
+    else { Axis '编译' $false ("exit={0}" -f $r.Exit); TailLog $r.File 30 }
+}
+
+# ---- 轴 2：后端全量 -------------------------------------------------------
+$backendStart = (Get-Date).AddSeconds(-3)
+$r = RunTo 'backend' { mvn -B test }
+$reportDir = @(Get-ChildItem $Root -Directory -Filter 'oa-*' | ForEach-Object { Join-Path $_.FullName 'target\surefire-reports' } | Where-Object { Test-Path $_ })
+$tests = 0
+$bad = 0
+foreach ($d in $reportDir) {
+    # 只数本次跑出来的报告：上一轮遗留的（含被跳过模块的）不计入，避免数字虚高
+    foreach ($f in @(Get-ChildItem $d -Filter '*.txt' -File | Where-Object { $_.LastWriteTime -ge $backendStart })) {
+        $first = (Get-Content $f.FullName -TotalCount 5) -join ' '
+        if ($first -match 'Tests run: (\d+), Failures: (\d+), Errors: (\d+)') {
+            $tests += [int]$Matches[1]
+            $bad += [int]$Matches[2] + [int]$Matches[3]
+        }
+    }
+}
+if ($r.Exit -eq 0 -and $bad -eq 0 -and $tests -gt 0) { Axis '后端全量' $true ('{0} 项 0 失败' -f $tests) }
+else { Axis '后端全量' $false ('{0} 项 {1} 失败/错误（exit={2}）' -f $tests, $bad, $r.Exit); TailLog $r.File 30 }
+
+# ---- 轴 3：前端单测 -------------------------------------------------------
+$r = RunTo 'frontend' { npm --prefix oa-frontend test }
+$feTests = 0
+$feFail = 0
+if ($r.Text -match 'Tests\s+(?:(\d+)\s+failed[^\n]*?)?(\d+)\s+passed') {
+    if ($Matches[1]) { $feFail = [int]$Matches[1] }
+    $feTests = [int]$Matches[2]
+}
+if ($r.Exit -eq 0 -and $feFail -eq 0 -and $feTests -gt 0) { Axis '前端单测' $true ('{0} 项 0 失败' -f $feTests) }
+else { Axis '前端单测' $false ('{0} 项 {1} 失败（exit={2}）' -f $feTests, $feFail, $r.Exit); TailLog $r.File 25 }
+
+# ---- 轴 4：静态检查 -------------------------------------------------------
+$r = RunTo 'layering' { pwsh -NoProfile -File scripts/check-layering.ps1 }
+if ($r.Exit -eq 0) { Axis '静态检查' $true '4 项全通过' }
+else { Axis '静态检查' $false ("exit={0}" -f $r.Exit); TailLog $r.File 20 }
+
+# ---- 轴 5/6：端到端 + UI（仅 -E2E）----------------------------------------
+if ($E2E) {
+    # 端到端要网关（8080）+ 业务（8082）+ ai（8083），UI 脚本要 vite（5173）
+    $down = @()
+    foreach ($p in @(8080, 8082, 8083, 5173)) {
+        if (-not (Test-Port $p)) { $down += $p }
+    }
+    $servicesUp = ($down.Count -eq 0)
+    if (-not $servicesUp) {
+        Axis '端到端' $false ('服务未起（端口 {0} 不通，先跑 start-all.ps1）' -f ($down -join '/'))
+        Skip 'UI 脚本' ('服务未起（端口 {0} 不通）' -f ($down -join '/'))
+    } else {
+        $r = RunTo 'e2e' { pwsh -NoProfile -File scripts/e2e-document.ps1 }
+        if ($r.Text -match '结果：(\d+) 通过\s*/\s*(\d+) 失败') {
+            $pass = [int]$Matches[1]; $fail = [int]$Matches[2]
+            Axis '端到端' ($r.Exit -eq 0 -and $fail -eq 0 -and $pass -gt 0) ('{0} 通过 / {1} 失败' -f $pass, $fail)
+            if ($r.Exit -ne 0 -or $fail -ne 0) { TailLog $r.File 25 }
+        } else {
+            Axis '端到端' $false ("未能解析结果（exit={0}）" -f $r.Exit); TailLog $r.File 25
+        }
+
+        $uiTotal = 0
+        $uiFail = 0
+        $parts = @()
+        foreach ($script in @('ui-seal-scheme.mjs', 'ui-shortcuts.mjs')) {
+            $name = [IO.Path]::GetFileNameWithoutExtension($script)
+            $r = RunTo $name { node (Join-Path $Root "scripts\$script") }
+            $p = ([regex]::Matches($r.Text, '\[PASS\]')).Count
+            $f = ([regex]::Matches($r.Text, '\[FAIL\]')).Count
+            $uiTotal += $p
+            $uiFail += $f
+            $each = $p + $f
+            $parts += ('{0} {1}/{2}' -f $name.Replace('ui-', ''), $p, $each)
+            if ($r.Exit -ne 0 -or $f -gt 0) { TailLog $r.File 20 }
+        }
+        Axis 'UI 脚本' ($uiFail -eq 0 -and $uiTotal -gt 0) ($parts -join '，')
+    }
+}
+
+$Total.Stop()
+$secs = [math]::Round($Total.Elapsed.TotalSeconds, 1)
+$summaryColor = 'Red'
+if ($script:Failed -eq 0) { $summaryColor = 'Green' }
+Write-Host ''
+Write-Host ("gate: 通过 {0}/{1} 轴，用时 {2}s" -f $script:Passed, $script:Axes, $secs) -ForegroundColor $summaryColor
+Pop-Location
+if ($script:Failed -gt 0) { exit 1 }
+exit 0
