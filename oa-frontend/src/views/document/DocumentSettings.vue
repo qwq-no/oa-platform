@@ -172,15 +172,22 @@
                     @page-click="placeSeal"
                   >
                     <img
-                      v-if="selectedSeal && selectedSeal.preview"
-                      :src="selectedSeal.preview"
+                      v-for="(item, idx) in schemeItems"
+                      :key="idx"
+                      v-show="sealPreviewOf(item.sealId)"
+                      :src="sealPreviewOf(item.sealId)"
                       class="seal-on-page"
+                      :class="{ active: idx === selectedItemIndex }"
+                      :data-seal-index="idx"
                       draggable="false"
-                      :style="sealStyle"
-                      @mousedown.stop.prevent="startMove"
+                      :style="itemStyle(item)"
+                      @mousedown.stop.prevent="startMove($event, idx)"
+                      @click.stop="selectItem(idx)"
                     />
                   </PagePreview>
-                  <p class="hint">点一下定位，按住印章拖动微调；大小用右边的规格选，不用手拖。</p>
+                  <p class="hint">
+                    点画布上的章选中，按住拖动微调；点空白把选中的章移到那里。「右下」按 A4 20mm 边距放。
+                  </p>
                   </div>
                 </el-col>
 
@@ -208,7 +215,12 @@
                       <el-button size="small" style="margin-left: 8px" @click="addSealToScheme">加入本方案</el-button>
                     </el-form-item>
                     <el-form-item label="规格">
-                      <el-select v-model="sealSizeMm" style="width: 190px" @change="onSealSizeChange">
+                      <el-select
+                        v-model="sealSizeMm"
+                        style="width: 190px"
+                        :disabled="!selectedItem"
+                        @change="onSealSizeChange"
+                      >
                         <el-option
                           v-for="opt in SEAL_SIZES"
                           :key="opt.mm"
@@ -222,6 +234,7 @@
                         :min="10"
                         :max="80"
                         :step="1"
+                        :disabled="!selectedItem"
                         size="small"
                         style="margin-left: 8px; width: 120px"
                         @change="applySealDiameter"
@@ -231,32 +244,45 @@
                       <div class="seal-xy">
                         <span class="hint">X</span>
                         <el-input-number
-                          v-model="sealPos.xPct"
+                          v-model="selectedX"
                           :min="0"
-                          :max="maxSealPercent.x"
+                          :max="selectedMaxPercent.x"
                           :step="0.5"
                           :precision="2"
+                          :disabled="!selectedItem"
                           size="small"
                           controls-position="right"
-                          @change="clampSealPos"
+                          @change="clampSelected"
                         />
                         <span class="hint">Y</span>
                         <el-input-number
-                          v-model="sealPos.yPct"
+                          v-model="selectedY"
                           :min="0"
-                          :max="maxSealPercent.y"
+                          :max="selectedMaxPercent.y"
                           :step="0.5"
                           :precision="2"
+                          :disabled="!selectedItem"
                           size="small"
                           controls-position="right"
-                          @change="clampSealPos"
+                          @change="clampSelected"
                         />
-                        <el-button link type="primary" size="small" @click="centerSeal">居中</el-button>
+                        <el-button link type="primary" size="small" :disabled="!selectedItem" @click="moveToBottomRight">
+                          右下
+                        </el-button>
                       </div>
                     </el-form-item>
                   </el-form>
 
-                  <el-table :data="schemeItems" size="small" border max-height="200" style="margin-bottom: 8px">
+                  <el-table
+                    ref="schemeTable"
+                    :data="schemeItems"
+                    size="small"
+                    border
+                    max-height="200"
+                    highlight-current-row
+                    style="margin-bottom: 8px"
+                    @row-click="onTableRowClick"
+                  >
                     <el-table-column label="印章" width="130">
                       <template #default="{ row }">{{ sealName(row.sealId) }}</template>
                     </el-table-column>
@@ -264,12 +290,12 @@
                     <el-table-column label="位置（%）" width="150">
                       <template #default="{ row }">{{ row.xPct }} , {{ row.yPct }}</template>
                     </el-table-column>
-                    <el-table-column label="直径" width="80">
-                      <template #default="{ row }">{{ row.diameterMm || '—' }} mm</template>
+                    <el-table-column label="直径" width="96">
+                      <template #default="{ row }">{{ row.diameterMm || '—' }} mm · {{ row.diameterPct }}%</template>
                     </el-table-column>
                     <el-table-column label="" width="56">
                       <template #default="{ $index }">
-                        <el-button link type="danger" size="small" @click="schemeItems.splice($index, 1)">删</el-button>
+                        <el-button link type="danger" size="small" @click.stop="removeItem($index)">删</el-button>
                       </template>
                     </el-table-column>
                   </el-table>
@@ -326,7 +352,6 @@ import {
   detectLayoutFields,
   fetchPreviewBlob,
   getLayoutFields,
-  getSealPosition,
   getTemplateGrid,
   listSeals,
   listTemplates,
@@ -351,7 +376,6 @@ const detecting = ref(false)
 const uploading = ref(false)
 const seals = ref([])
 const sealId = ref(null)
-const sealPos = ref({ xPct: 44, yPct: 60, diameterPct: 14 })
 const savingSeal = ref(false)
 const fieldsPreview = ref(null)
 const sealPreview = ref(null)
@@ -368,9 +392,95 @@ const A4_HEIGHT_MM = 297
 const sealSizeMm = ref(42)
 const sealSizeMmCustom = ref(42)
 
+/** 新加入的章先落在页面中下部，加入后自动选中，可直接拖或点「右下」 */
+const DEFAULT_ITEM_POS = { xPct: 44, yPct: 60 }
+
+/** 预览当前页号：PagePreview 目前只取第 1 页，翻页 UI 还没做（见报告偏差） */
+const previewPage = ref(1)
+
+const schemeTable = ref(null)
+const schemeItems = ref([])
+const selectedItemIndex = ref(-1)
+const selectedItem = computed(() =>
+  selectedItemIndex.value >= 0 ? schemeItems.value[selectedItemIndex.value] || null : null,
+)
+
+/** 每个印章图片自身的宽高比（高/宽）：圆/方章约 1，条章不是 */
+const sealAspects = ref({})
+
+function aspectOf(id) {
+  return sealAspects.value[id] || 1
+}
+
+/** 章在页面上的高度百分比：宽 d、页面 210×297，按该章图片自身比例折算 */
+function dyOf(item) {
+  const d = Number(item?.diameterPct) || 0
+  return d * (A4_WIDTH_MM / A4_HEIGHT_MM) * aspectOf(item?.sealId)
+}
+
+/** 右侧 X/Y 绑定选中条目；没有选中时表单禁用，不再有第二份"全局位置" */
+const selectedX = computed({
+  get: () => Number(selectedItem.value?.xPct) || 0,
+  set: (v) => {
+    const item = selectedItem.value
+    if (item) item.xPct = Number(v) || 0
+  },
+})
+const selectedY = computed({
+  get: () => Number(selectedItem.value?.yPct) || 0,
+  set: (v) => {
+    const item = selectedItem.value
+    if (item) item.yPct = Number(v) || 0
+  },
+})
+
+/** 选中条目能放的最大左上角百分比 */
+const selectedMaxPercent = computed(() => {
+  const item = selectedItem.value
+  if (!item) return { x: 100, y: 100 }
+  return {
+    x: round2(Math.max(0, 100 - (Number(item.diameterPct) || 0))),
+    y: round2(Math.max(0, 100 - dyOf(item))),
+  }
+})
+
 /** mm → 页面宽度的百分比 */
 function mmToPct(mm) {
   return round2((Number(mm) || 0) / A4_WIDTH_MM * 100)
+}
+
+/** 把条目的 mm 规格同步到右侧下拉/输入框 */
+function syncSizeFromItem(item) {
+  const mm = Number(item.diameterMm) || Math.round(((Number(item.diameterPct) || 0) / 100) * A4_WIDTH_MM)
+  sealSizeMmCustom.value = mm
+  sealSizeMm.value = SEAL_SIZES.some((o) => o.mm === mm) ? mm : 0
+}
+
+function selectItem(idx) {
+  const next = Math.min(Number(idx), schemeItems.value.length - 1)
+  selectedItemIndex.value = next
+  const row = next >= 0 ? schemeItems.value[next] : null
+  // 表格高亮和画布描边共用这一个索引
+  schemeTable.value?.setCurrentRow?.(row || undefined)
+  if (row) syncSizeFromItem(row)
+}
+
+function onTableRowClick(row) {
+  const idx = schemeItems.value.indexOf(row)
+  if (idx >= 0) selectItem(idx)
+}
+
+/** 夹取按条目自己的直径与图片比例算，纸外的部分收回纸内 */
+function clampItem(item) {
+  if (!item) return
+  const d = Number(item.diameterPct) || 0
+  const dy = dyOf(item)
+  item.xPct = round2(clampRange(Number(item.xPct) || 0, 0, Math.max(0, 100 - d)))
+  item.yPct = round2(clampRange(Number(item.yPct) || 0, 0, Math.max(0, 100 - dy)))
+}
+
+function clampSelected() {
+  clampItem(selectedItem.value)
 }
 
 function onSealSizeChange(mm) {
@@ -381,63 +491,49 @@ function onSealSizeChange(mm) {
 }
 
 function applySealDiameter(mm) {
+  const item = selectedItem.value
+  if (!item) return
   const value = Number(mm) || Number(sealSizeMmCustom.value) || 42
-  sealPos.value.diameterPct = mmToPct(value)
-  clampSealPos()
+  item.diameterPct = mmToPct(value)
+  item.diameterMm = Math.round(Number(value))
+  clampItem(item)
 }
 
-/** 印章是方的还是条章取决于图片本身：圆/方章比例 1:1，条章会更高或更宽 */
-const sealAspect = ref(1)
+/** 「右下」：A4 页边距 20mm；常量保留全精度，只在落点 round2 一次 */
+const RIGHT_MARGIN_PCT = (20 / A4_WIDTH_MM) * 100
+const BOTTOM_MARGIN_PCT = (20 / A4_HEIGHT_MM) * 100
 
-// 注意：这里不能直接写 watch(selectedSeal, ...)——selectedSeal 声明在下方，
-// const 不提升，setup 阶段会抛 "Cannot access before initialization"，整页白屏。
-watch(
-  () => seals.value.find((s) => s.id === sealId.value)?.preview,
-  (src) => {
-    if (!src) return
-    const img = new Image()
-    img.onload = () => {
-      if (img.naturalWidth > 0) {
-        sealAspect.value = img.naturalHeight / img.naturalWidth
-        clampSealPos()
-      }
-    }
-    img.src = src
-  },
-)
+function moveToBottomRight() {
+  const item = selectedItem.value
+  if (!item) return
+  const d = Number(item.diameterPct) || 0
+  item.xPct = round2(100 - d - RIGHT_MARGIN_PCT)
+  item.yPct = round2(100 - dyOf(item) - BOTTOM_MARGIN_PCT)
+  clampItem(item)
+}
 
-/** 印章能放的最大左上角百分比：横向按宽度占比，纵向按高度占比（要乘宽高比） */
-const maxSealPercent = computed(() => {
-  const d = Number(sealPos.value.diameterPct) || 0
-  const dy = d * (A4_WIDTH_MM / A4_HEIGHT_MM) * (sealAspect.value || 1)
+function itemStyle(item) {
   return {
-    x: round2(Math.max(0, 100 - d)),
-    y: round2(Math.max(0, 100 - dy)),
+    left: (Number(item.xPct) || 0) + '%',
+    top: (Number(item.yPct) || 0) + '%',
+    width: (Number(item.diameterPct) || 0) + '%',
+    opacity: item.opacity ?? 0.9,
   }
-})
-
-function clampSealPos() {
-  const d = Number(sealPos.value.diameterPct) || 0
-  const dy = d * (A4_WIDTH_MM / A4_HEIGHT_MM) * (sealAspect.value || 1)
-  sealPos.value.xPct = round2(clampRange(Number(sealPos.value.xPct) || 0, 0, Math.max(0, 100 - d)))
-  sealPos.value.yPct = round2(clampRange(Number(sealPos.value.yPct) || 0, 0, Math.max(0, 100 - dy)))
 }
 
-/** 一键放到页面正中（偏下一点，符合盖章习惯） */
-function centerSeal() {
-  const d = Number(sealPos.value.diameterPct) || 0
-  const dy = d * (A4_WIDTH_MM / A4_HEIGHT_MM) * (sealAspect.value || 1)
-  sealPos.value.xPct = round2((100 - d) / 2)
-  sealPos.value.yPct = round2(Math.max(0, Math.min(100 - dy, 62 - dy / 2)))
-  clampSealPos()
+function sealPreviewOf(id) {
+  return seals.value.find((s) => s.id === id)?.preview || ''
 }
 
-const selectedSeal = computed(() => seals.value.find((s) => s.id === sealId.value))
-const sealStyle = computed(() => ({
-  left: sealPos.value.xPct + '%',
-  top: sealPos.value.yPct + '%',
-  width: sealPos.value.diameterPct + '%',
-}))
+/** 量一下印章图片的高/宽，条章不能按 1:1 画 */
+function measureAspect(src) {
+  return new Promise((resolve) => {
+    const img = new Image()
+    img.onload = () => resolve(img.naturalWidth > 0 ? img.naturalHeight / img.naturalWidth : 1)
+    img.onerror = () => resolve(1)
+    img.src = src
+  })
+}
 
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
@@ -463,12 +559,17 @@ async function loadSeals() {
     list.map(async (s) => {
       try {
         const blob = await sealImage(s.id)
-        return { ...s, preview: URL.createObjectURL(blob) }
+        const preview = URL.createObjectURL(blob)
+        // 多章画布按各自图片比例落点，量一次存起来
+        sealAspects.value[s.id] = await measureAspect(preview)
+        return { ...s, preview }
       } catch {
         return { ...s, preview: '' }
       }
     }),
   )
+  // 印章下拉默认选第一个，省得每次都要先点开
+  if (!sealId.value && seals.value.length) sealId.value = seals.value[0].id
 }
 
 async function selectTemplate(t) {
@@ -490,7 +591,6 @@ async function loadAll() {
     undoStack.value = []
     selectedIndex.value = -1
     await loadPreview()
-    await loadSealPos()
     await loadSchemes()
     // 新模板还没有绑定时，先用规则跑一遍，给出默认字段
     if (rows.value.length === 0 && grid.value.length > 0) {
@@ -537,28 +637,6 @@ async function loadPreview() {
     previewUrl.value = URL.createObjectURL(blob)
   } catch {
     previewUrl.value = ''
-  }
-}
-
-async function loadSealPos() {
-  try {
-    const res = await getSealPosition(current.value.id)
-    if (res.data) {
-      sealId.value = res.data.sealId
-      sealPos.value = {
-        xPct: Number(res.data.xPct ?? 44),
-        yPct: Number(res.data.yPct ?? 60),
-        diameterPct: Number(res.data.diameterPct ?? 14),
-      }
-      // 把存下来的百分比反推成 mm，规格下拉才不会显示成空
-      const mm = Math.round(Number(sealPos.value.diameterPct) / 100 * A4_WIDTH_MM)
-      sealSizeMmCustom.value = mm
-      const matched = SEAL_SIZES.find((o) => o.mm === mm)
-      sealSizeMm.value = matched ? matched.mm : 0
-      clampSealPos()
-    }
-  } catch {
-    // 未配置时忽略
   }
 }
 
@@ -1011,27 +1089,30 @@ async function uploadTemplate(file) {
   }
 }
 
-/** 组件已经把点击位置换算成百分比了，这里只负责居中并夹在纸内 */
+/** 组件已经把点击位置换算成百分比；有选中条目就把它移到点击处，没有就不动 */
 function placeSeal(point) {
   if (!point) return
-  const half = sealPos.value.diameterPct / 2
-  sealPos.value.xPct = point.xPct - half
-  sealPos.value.yPct = point.yPct - half
-  clampSealPos()
+  const item = selectedItem.value
+  if (!item) return
+  item.xPct = point.xPct - (Number(item.diameterPct) || 0) / 2
+  item.yPct = point.yPct - dyOf(item) / 2
+  clampItem(item)
 }
 
-function startMove(event) {
+function startMove(event, idx) {
+  selectItem(idx)
+  const item = schemeItems.value[idx]
   const preview = sealPreview.value
-  if (!preview) return
+  if (!item || !preview) return
   const sx = event.clientX
   const sy = event.clientY
-  const ox = sealPos.value.xPct
-  const oy = sealPos.value.yPct
+  const ox = Number(item.xPct) || 0
+  const oy = Number(item.yPct) || 0
   const onMove = (e) => {
     const d = preview.deltaPercent(e.clientX - sx, e.clientY - sy)
-    sealPos.value.xPct = ox + d.dxPct
-    sealPos.value.yPct = oy + d.dyPct
-    clampSealPos()
+    item.xPct = ox + d.dxPct
+    item.yPct = oy + d.dyPct
+    clampItem(item)
   }
   const onUp = () => {
     window.removeEventListener('mousemove', onMove)
@@ -1050,7 +1131,21 @@ function clamp(v, ...rest) {
 const schemes = ref([])
 const schemeId = ref(null)
 const schemeName = ref('')
-const schemeItems = ref([])
+
+/** 后端 getXPct 序列化出来是 "xpct"，老数据 diameterPct 还可能为空：载入时统一兜底 */
+function normalizeItem(raw) {
+  const xPct = Number(raw.xPct ?? raw.xpct)
+  const yPct = Number(raw.yPct ?? raw.ypct)
+  const diameterMm = Number(raw.diameterMm) || 0
+  const diameterPct = Number(raw.diameterPct) > 0 ? Number(raw.diameterPct) : mmToPct(diameterMm || 42)
+  return {
+    ...raw,
+    xPct: Number.isFinite(xPct) ? xPct : 0,
+    yPct: Number.isFinite(yPct) ? yPct : 0,
+    diameterPct,
+    diameterMm: diameterMm || Math.round((diameterPct / 100) * A4_WIDTH_MM),
+  }
+}
 
 async function loadSchemes() {
   if (!current.value) return
@@ -1060,18 +1155,21 @@ async function loadSchemes() {
     schemeId.value = null
     schemeName.value = ''
     schemeItems.value = []
+    selectItem(-1)
     return
   }
   const keep = schemes.value.find((s) => s.id === schemeId.value) || schemes.value[0]
   schemeId.value = keep.id
   schemeName.value = keep.name
-  schemeItems.value = (keep.items || []).map((i) => ({ ...i }))
+  schemeItems.value = (keep.items || []).map(normalizeItem)
+  selectItem(-1)
 }
 
 function newScheme() {
   schemeId.value = null
   schemeName.value = ''
   schemeItems.value = []
+  selectItem(-1)
   ElMessage.info('填方案名、选印章和位置，再点「加入本方案」')
 }
 
@@ -1088,15 +1186,32 @@ function addSealToScheme() {
     ElMessage.warning('先选印章')
     return
   }
+  const mm = Number(sealSizeMmCustom.value) || 42
   schemeItems.value.push({
     sealId: sealId.value,
-    page: 1,
-    xPct: sealPos.value.xPct,
-    yPct: sealPos.value.yPct,
-    diameterPct: sealPos.value.diameterPct,
-    diameterMm: sealSizeMmCustom.value,
+    page: previewPage.value || 1,
+    xPct: DEFAULT_ITEM_POS.xPct,
+    yPct: DEFAULT_ITEM_POS.yPct,
+    diameterPct: mmToPct(mm),
+    diameterMm: Math.round(mm),
     opacity: 0.9,
   })
+  // 加入后直接选中，右侧表单立刻能改它
+  selectItem(schemeItems.value.length - 1)
+}
+
+function removeItem(idx) {
+  const wasSelected = idx === selectedItemIndex.value
+  schemeItems.value.splice(idx, 1)
+  if (!schemeItems.value.length) {
+    selectItem(-1)
+  } else if (wasSelected) {
+    selectItem(Math.min(idx, schemeItems.value.length - 1))
+  } else if (idx < selectedItemIndex.value) {
+    selectItem(selectedItemIndex.value - 1)
+  } else {
+    selectItem(selectedItemIndex.value)
+  }
 }
 
 async function removeScheme() {
@@ -1485,6 +1600,11 @@ async function saveSeal() {
   position: absolute;
   cursor: move;
   opacity: 0.9;
+  outline: 2px dashed transparent;
+  outline-offset: 2px;
+}
+.seal-on-page.active {
+  outline-color: #409eff;
 }
 </style>
 
