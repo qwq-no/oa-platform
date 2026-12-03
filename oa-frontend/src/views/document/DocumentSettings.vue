@@ -177,7 +177,7 @@
                       v-show="sealPreviewOf(item.sealId)"
                       :src="sealPreviewOf(item.sealId)"
                       class="seal-on-page"
-                      :class="{ active: idx === selectedItemIndex }"
+                      :class="{ active: idx === selectedItemIndex, overlap: overlapIndexes.has(idx) }"
                       :data-seal-index="idx"
                       draggable="false"
                       :style="itemStyle(item)"
@@ -347,6 +347,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import PagePreview from '@/components/PagePreview.vue'
 import { ElMessage } from 'element-plus'
+import { PAGE_H_MM, PAGE_W_MM, dyOf as dyOfItem, findOverlaps } from '@/utils/sealGeometry'
 import {
   createTemplate,
   detectLayoutFields,
@@ -387,8 +388,8 @@ const SEAL_SIZES = [
   { label: '合同专用章', mm: 38 },
   { label: '法人章', mm: 20 },
 ]
-const A4_WIDTH_MM = 210
-const A4_HEIGHT_MM = 297
+const A4_WIDTH_MM = PAGE_W_MM
+const A4_HEIGHT_MM = PAGE_H_MM
 const sealSizeMm = ref(42)
 const sealSizeMmCustom = ref(42)
 
@@ -412,10 +413,9 @@ function aspectOf(id) {
   return sealAspects.value[id] || 1
 }
 
-/** 章在页面上的高度百分比：宽 d、页面 210×297，按该章图片自身比例折算 */
+/** 章在页面上的高度百分比：宽 d、页面 210×297，按该章图片自身比例折算（公式在 sealGeometry） */
 function dyOf(item) {
-  const d = Number(item?.diameterPct) || 0
-  return d * (A4_WIDTH_MM / A4_HEIGHT_MM) * aspectOf(item?.sealId)
+  return dyOfItem(item, aspectOf(item?.sealId))
 }
 
 /** 右侧 X/Y 绑定选中条目；没有选中时表单禁用，不再有第二份"全局位置" */
@@ -523,6 +523,26 @@ function itemStyle(item) {
 
 function sealPreviewOf(id) {
   return seals.value.find((s) => s.id === id)?.preview || ''
+}
+
+/** 方案内同页重叠对：随拖动/改坐标/改规格实时重算（唯一真相仍在后端，这里只是提前提示） */
+const overlaps = computed(() =>
+  findOverlaps(schemeItems.value, sealAspects.value, (item) => sealName(item.sealId)),
+)
+
+/** 红框用：把重叠对摊平成条目下标 */
+const overlapIndexes = computed(() => {
+  const set = new Set()
+  for (const o of overlaps.value) {
+    set.add(o.aIndex)
+    set.add(o.bIndex)
+  }
+  return set
+})
+
+function overlapMessage(o) {
+  const page = Number(schemeItems.value[o.aIndex]?.page) || 1
+  return `第 ${page} 页的「${o.names[0]}」和「${o.names[1]}」重叠了，挪开其中一个`
 }
 
 /** 量一下印章图片的高/宽，条章不能按 1:1 画 */
@@ -1228,6 +1248,12 @@ async function removeScheme() {
 
 async function saveSeal() {
   if (!current.value) return
+  // 先算重叠：能提前拦就不发请求（后端 03 仍会拒绝，这里只是把提示提前）
+  const overlap = overlaps.value[0]
+  if (overlap) {
+    ElMessage.error(overlapMessage(overlap))
+    return
+  }
   if (!schemeName.value.trim()) {
     ElMessage.warning('先填方案名')
     return
@@ -1605,6 +1631,11 @@ async function saveSeal() {
 }
 .seal-on-page.active {
   outline-color: #409eff;
+  filter: drop-shadow(0 0 3px rgba(64, 158, 255, 0.9));
+}
+/* 重叠：红色虚线描边；和 .active 同时出现时靠蓝色投影区分"选中" */
+.seal-on-page.overlap {
+  outline-color: #f56c6c;
 }
 </style>
 

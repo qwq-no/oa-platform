@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * 印章方案画布：多章同时可见 + 点选联动 + X 输入框 + 「右下」预设。
+ * 印章方案画布：多章同时可见 + 点选联动 + X 输入框 + 「右下」预设 + 重叠实时提示。
  *   node scripts/ui-seal-scheme.mjs
- * 退出码 0 = 4 条断言全过；截图落 docs/evidence/B02/。
+ * 退出码 0 = 全部断言通过；截图落 docs/evidence/B05/。
  */
 import { spawn } from 'node:child_process'
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
@@ -14,7 +14,7 @@ const WEB = 'http://localhost:5173'
 const API = 'http://localhost:8080/api'
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 const PORT = 9229
-const EVIDENCE = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'evidence', 'B02')
+const EVIDENCE = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'evidence', 'B05')
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 let failed = 0
@@ -36,6 +36,19 @@ async function login() {
 
 async function main() {
   const auth = await login()
+  const authHeader = { Authorization: `Bearer ${auth.accessToken}` }
+  // 与页面一致：默认取列表里的第一个模板
+  const tplRes = await (await fetch(`${API}/document/templates`, { headers: authHeader })).json()
+  const templateId = (tplRes.data || [])[0]?.id
+  if (!templateId) throw new Error('没有模板，无法测印章方案')
+  // 每次跑一个唯一方案名，用来验证"被拦下时没有落库"
+  const schemeName = `B05-${Date.now()}`
+  let createdSchemeId = null
+  const schemesNow = async () => {
+    const r = await fetch(`${API}/document/seal-schemes?templateId=${templateId}`, { headers: authHeader })
+    const b = await r.json()
+    return b.data || []
+  }
   await mkdir(EVIDENCE, { recursive: true })
   const profile = await mkdtemp(join(tmpdir(), 'oa-seal-scheme-'))
   const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${PORT}`,
@@ -75,7 +88,7 @@ async function main() {
       const r = await send('Page.captureScreenshot', { format: 'png' })
       const buf = Buffer.from(r.result.data, 'base64')
       await writeFile(join(EVIDENCE, name), buf)
-      console.log(`  截图: docs/evidence/B02/${name}`)
+      console.log(`  截图: docs/evidence/B05/${name}`)
     }
     const clickAt = async (x, y) => {
       await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
@@ -109,18 +122,38 @@ async function main() {
       .find((p) => p.offsetParent !== null))()`
 
     // 新建一个空方案再逐枚加入，避免依赖库里已有方案的数据
-    await evalJs(`(() => {
+    const clickBtn = (text) => evalJs(`(() => {
       const pane = ${paneExpr};
-      const btn = Array.from(pane.querySelectorAll('button')).find((b) => b.textContent.trim() === '新建');
+      const btn = Array.from(pane.querySelectorAll('button')).find((b) => b.textContent.trim() === ${JSON.stringify(text)});
+      if (!btn) return false;
       btn.click();
+      return true;
     })()`)
+    const fillByName = (label, value) => evalJs(`(() => {
+      const pane = ${paneExpr};
+      const item = Array.from(pane.querySelectorAll('.el-form-item')).find((fi) =>
+        (fi.querySelector('.el-form-item__label')?.textContent || '').trim() === ${JSON.stringify(label)});
+      const input = item && item.querySelector('input');
+      if (!input) return 'no-input';
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+      setter.call(input, ${JSON.stringify(value)});
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      input.blur();
+      return 'ok';
+    })()`)
+    const messages = () => evalJs(`Array.from(document.querySelectorAll('.el-message__content')).map((e) => e.textContent.trim())`)
+    const overlapCount = () => evalJs(`(() => {
+      const pane = ${paneExpr};
+      return pane.querySelectorAll('.seal-on-page.overlap').length;
+    })()`)
+
+    await clickBtn('新建')
     await sleep(400)
+    const named = await fillByName('方案名', schemeName)
+    if (named !== 'ok') throw new Error('填不进方案名: ' + named)
     for (let i = 0; i < 2; i++) {
-      await evalJs(`(() => {
-        const pane = ${paneExpr};
-        const btn = Array.from(pane.querySelectorAll('button')).find((b) => b.textContent.trim() === '加入本方案');
-        btn.click();
-      })()`)
+      await clickBtn('加入本方案')
       await sleep(400)
     }
 
@@ -140,14 +173,27 @@ async function main() {
     console.log(`初始: 画布 ${s.seals} 枚 / 表格 ${s.rows} 行`)
     check('画布章数 == 方案条目数（2 枚）', s.seals === 2 && s.rows === 2, JSON.stringify({ seals: s.seals, rows: s.rows }))
 
-    // 先把第 2 枚挪到右下，两章才不会叠在一起（也方便截图）
-    await evalJs(`(() => {
-      const pane = ${paneExpr};
-      const btn = Array.from(pane.querySelectorAll('button')).find((b) => b.textContent.trim() === '右下');
-      btn.click();
-    })()`)
-    await sleep(400)
-    await shot('B02-two-seals.png')
+    // B05：两章同位置 → 画布红框
+    const overlapBefore = await overlapCount()
+    check('重叠章带 .overlap 红框（2 枚）', overlapBefore === 2, `overlap=${overlapBefore}`)
+
+    // B05：有重叠时点保存 → 前端拦下，不发请求、不落库
+    await clickBtn('保存方案')
+    await sleep(600)
+    const msgs = await messages()
+    const overlapMsg = (msgs || []).find((m) => m.includes('重叠了') && m.includes('第 1 页')) || ''
+    const blockedSave = (await schemesNow()).find((x) => x.name === schemeName)
+    check('重叠时点「保存方案」→ 提示且未落库', !!overlapMsg && !blockedSave,
+      `msg=${overlapMsg || JSON.stringify(msgs)} saved=${!!blockedSave}`)
+    console.log(`  提示原文: ${overlapMsg || '(无)'}`)
+    await shot('B05-overlap.png')
+
+    // B05：挪开第二枚 → 红框消失
+    await clickBtn('右下')
+    await sleep(500)
+    const overlapAfter = await overlapCount()
+    check('挪开后 .overlap 红框消失', overlapAfter === 0, `overlap=${overlapAfter}`)
+    await shot('B05-no-overlap.png')
 
     // 1) 点第 2 个章 → 表格当前行索引 1
     const rect = JSON.parse(await evalJs(`(() => {
@@ -159,6 +205,7 @@ async function main() {
     await clickAt(rect.x, rect.y)
     s = await state()
     check('点第 2 个章 → 表格当前行索引为 1', s.current === 1, `current=${s.current}`)
+    await shot('B05-two-seals.png')
 
     // 2) 改 X 输入框（+5）→ 该章 style.left 变化，且变化量约 5
     const beforeX = parseFloat(s.styles[1].left)
@@ -180,22 +227,35 @@ async function main() {
       `${setOk} ${beforeX} -> ${afterX}`)
 
     // 3) 点「右下」→ 选中章 x=70.48 / y=79.12（容差 ±0.02）
-    await evalJs(`(() => {
-      const pane = ${paneExpr};
-      const btn = Array.from(pane.querySelectorAll('button')).find((b) => b.textContent.trim() === '右下');
-      btn.click();
-    })()`)
+    await clickBtn('右下')
     await sleep(500)
     s = await state()
     const x = parseFloat(s.styles[1].left)
     const y = parseFloat(s.styles[1].top)
     check('「右下」→ x=70.48 / y=79.12', Math.abs(x - 70.48) <= 0.02 && Math.abs(y - 79.12) <= 0.02,
       `x=${x} y=${y}`)
-    await shot('B02-bottom-right.png')
+    await shot('B05-bottom-right.png')
+
+    // B05：挪开后保存成功，后端能查到这条方案（脚本最后会删掉它）
+    await clickBtn('保存方案')
+    await sleep(1500)
+    const savedMsgs = await messages()
+    const savedOk = (savedMsgs || []).some((m) => m.includes('方案已保存'))
+    const saved = (await schemesNow()).find((x) => x.name === schemeName)
+    if (saved) createdSchemeId = saved.id
+    check('挪开后保存成功且 API 可查到 2 条', savedOk && saved && (saved.items || []).length === 2,
+      `msg=${JSON.stringify(savedMsgs)} saved=${!!saved} items=${saved ? (saved.items || []).length : 0}`)
+    await shot('B05-saved.png')
 
     const realErrors = errors.filter((e) => e && !/favicon|ResizeObserver/i.test(e))
     check('页面无 JS 异常', realErrors.length === 0, realErrors.join(' | ').slice(0, 300))
   } finally {
+    // 本脚本自己建的临时方案，跑完删掉，不污染演示数据
+    if (createdSchemeId) {
+      try {
+        await fetch(`${API}/document/seal-schemes/${createdSchemeId}`, { method: 'DELETE', headers: authHeader })
+      } catch { }
+    }
     try { ws?.close() } catch { }
     chrome.kill()
   }
