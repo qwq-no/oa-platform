@@ -70,7 +70,7 @@ describe('findOverlaps', () => {
     expect(rects[1]).toMatchObject({ page: 3, xMm: 0, wMm: 21 })
   })
 
-  it('左骑缝展开成两块：第 page 页左缘 + 第 page-1 页右缘', () => {
+  it('存量 LEFT 展开成两块：第 page 页左缘 + 第 page-1 页右缘（后端仍兼容）', () => {
     const rects = rectsOf(item({ page: 2, xPct: 50, diameterMm: 42, ridgeSide: 'LEFT' }), 1)
     expect(rects).toHaveLength(2)
     expect(rects[0]).toMatchObject({ page: 2, xMm: 0, wMm: 21 })

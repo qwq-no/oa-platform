@@ -262,6 +262,7 @@
                           :step="0.5"
                           :precision="2"
                           :disabled="!selectedItem || ridgeSideOf(selectedItem) !== 'NONE'"
+                          title="跨页章的位置由页缝决定，横向不可改"
                           size="small"
                           controls-position="right"
                           @change="clampSelected"
@@ -306,18 +307,18 @@
                     <el-table-column label="直径" width="96">
                       <template #default="{ row }">{{ row.diameterMm || '—' }} mm · {{ row.diameterPct }}%</template>
                     </el-table-column>
-                    <el-table-column label="骑缝" width="120">
+                    <el-table-column label="跨页" width="132">
                       <template #default="{ row }">
-                        <el-select
-                          :model-value="ridgeSideOf(row)"
-                          size="small"
-                          title="骑缝：第 1 页没有上一页，不能选「左骑缝」；最后一页没有下一页，不能选「右骑缝」。"
-                          @update:model-value="(v) => onRidgeSideChange(row, v)"
-                        >
-                          <el-option label="无" value="NONE" />
-                          <el-option label="左骑缝" value="LEFT" :disabled="(Number(row.page) || 1) <= 1" />
-                          <el-option label="右骑缝" value="RIGHT" :disabled="(Number(row.page) || 1) >= previewPages" />
-                        </el-select>
+                        <div class="ridge-cell">
+                          <el-switch
+                            :model-value="ridgeSideOf(row) !== 'NONE'"
+                            :disabled="(Number(row.page) || 1) >= previewPages"
+                            size="small"
+                            title="跨页：这枚章一半在本页右缘、一半在下一页左缘"
+                            @update:model-value="(v) => onRidgeToggle(row, v)"
+                          />
+                          <span v-if="ridgeSideOf(row) !== 'NONE'" class="ridge-pair">{{ ridgePairText(row) }}</span>
+                        </div>
                         <div v-if="row === selectedItem && ridgeWhy(row)" class="ridge-why">{{ ridgeWhy(row) }}</div>
                       </template>
                     </el-table-column>
@@ -622,39 +623,39 @@ const visibleSeals = computed(() => {
 })
 
 function onSealMouseDown(event, s) {
-  // 相邻页露出的那半块只用于看和选，不参与拖动
-  if (s.half !== 'own') return
+  // 本批起两页都能拖：相邻页露出的那半块也参与拖动（只改 y，横坐标仍由页缝决定）
   startMove(event, s.index)
 }
 
-function onRidgeSideChange(row, side) {
-  row.ridgeSide = side
-  row.ridge = side !== 'NONE'
+/** 开关：开 → 跨页（RIGHT，跨 page 与 page+1）；关 → 普通 */
+function onRidgeToggle(row, on) {
+  row.ridgeSide = on ? 'RIGHT' : 'NONE'
+  row.ridge = on
   const idx = schemeItems.value.indexOf(row)
   if (idx >= 0) selectItem(idx)
   snapRidge(row)
   clampItem(row)
 }
 
+/** 表格里的页对区间：第 N–N+1 页 */
+function ridgePairText(row) {
+  const page = Number(row?.page) || 1
+  return `第 ${page}–${page + 1} 页`
+}
+
 function ridgeWhy(row) {
   const page = Number(row?.page) || 1
   const last = previewPages.value || 1
-  const why = []
-  if (page <= 1) why.push('第 1 页没有上一页，不能左骑缝')
-  if (page >= last) why.push('最后一页没有下一页，不能右骑缝')
-  return why.join('；')
+  return page >= last ? '最后一页没有下一页，不能跨页' : ''
 }
 
-/** 选中骑缝条目时的说明：画布只画本页这一半，另一半在相邻页 */
+/** 选中跨页条目时的说明：一半在本页右缘，一半在下一页左缘 */
 const ridgeHint = computed(() => {
   const item = selectedItem.value
   if (!item) return ''
-  const side = ridgeSideOf(item)
-  if (side === 'NONE') return ''
+  if (ridgeSideOf(item) === 'NONE') return ''
   const page = Number(item.page) || 1
-  return side === 'RIGHT'
-    ? `右骑缝：第 ${page} 页右缘 + 第 ${page + 1} 页左缘各一半`
-    : `左骑缝：第 ${page} 页左缘 + 第 ${page - 1} 页右缘各一半`
+  return `跨页：第 ${page} 页右缘 + 第 ${page + 1} 页左缘`
 })
 
 /** 量一下印章图片的高/宽，条章不能按 1:1 画 */
@@ -1289,7 +1290,8 @@ function startMove(event, idx) {
   const oy = Number(item.yPct) || 0
   const onMove = (e) => {
     const d = preview.deltaPercent(e.clientX - sx, e.clientY - sy)
-    item.xPct = ox + d.dxPct
+    // 跨页章横向由页缝决定：拖动只改纵向，两页的副本共用一个 yPct
+    if (ridgeSideOf(item) === 'NONE') item.xPct = ox + d.dxPct
     item.yPct = oy + d.dyPct
     clampItem(item)
   }
@@ -1319,13 +1321,20 @@ function normalizeItem(raw) {
   const yPct = Number(raw.yPct ?? raw.ypct)
   const diameterMm = Number(raw.diameterMm) || 0
   const diameterPct = Number(raw.diameterPct) > 0 ? Number(raw.diameterPct) : mmToPct(diameterMm || 42)
-  const ridgeSide = ridgeSideOf(raw)
+  let ridgeSide = ridgeSideOf(raw)
+  // B20：严格五五分，(P, LEFT) 等价于 (P-1, RIGHT)。载入即归一，保存后自然落成新形态（零迁移）
+  let page = Number(raw.page) || 1
+  if (ridgeSide === 'LEFT') {
+    ridgeSide = 'RIGHT'
+    page = Math.max(1, page - 1)
+  }
   // 骑缝横坐标由页缝决定：老数据只存了 ridge=1，xPct 可能是任意值，载入时归位
   let x = Number.isFinite(xPct) ? xPct : 0
   if (ridgeSide === 'RIGHT') x = round2(100 - diameterPct / 2)
   else if (ridgeSide === 'LEFT') x = round2(-diameterPct / 2)
   return {
     ...raw,
+    page,
     xPct: x,
     yPct: Number.isFinite(yPct) ? yPct : 0,
     diameterPct,
@@ -1836,6 +1845,16 @@ async function saveSeal() {
 /* 重叠：红色虚线描边；和 .active 同时出现时靠蓝色投影区分"选中" */
 .seal-on-page.overlap {
   outline-color: #f56c6c;
+}
+.ridge-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ridge-pair {
+  color: #606266;
+  font-size: 12px;
+  white-space: nowrap;
 }
 .ridge-hint {
   color: #e6a23c;
