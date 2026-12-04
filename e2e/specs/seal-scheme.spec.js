@@ -402,11 +402,25 @@ test('印章方案：多章/重叠/点选/右下/跨页/多页（21 断言）', 
       // 点同一个模板 = 重新拉方案列表（新方案才会出现在下拉里）
       await page.locator('.tpl-item').filter({ hasText: chosen.name }).first().click()
       await page.waitForTimeout(1800)
-      await pane.locator('.el-form-item').filter({ hasText: '印章方案' }).first().locator('.el-select').first().click()
-      await page.waitForTimeout(400)
+      // 下拉是异步拉的：轮询到出现为止（最多约 10s），中途再点一次模板触发刷新
+      const schemeSelect = pane.locator('.el-form-item').filter({ hasText: '印章方案' }).first().locator('.el-select').first()
       const legacyOpt = page.locator('.el-select-dropdown:visible .el-select-dropdown__item')
         .filter({ hasText: legacyName }).first()
-      const optFound = await legacyOpt.count()
+      let optFound = 0
+      for (let i = 0; i < 12 && !optFound; i++) {
+        if (!(await page.locator('.el-select-dropdown:visible').count())) {
+          await schemeSelect.click()
+        }
+        await page.waitForTimeout(600)
+        optFound = await legacyOpt.count()
+        if (optFound) break
+        if (i === 4 || i === 8) {
+          await page.keyboard.press('Escape')
+          await page.waitForTimeout(200)
+          await page.locator('.tpl-item').filter({ hasText: chosen.name }).first().click()
+          await page.waitForTimeout(1500)
+        }
+      }
       if (optFound) {
         await legacyOpt.click()
         await page.waitForTimeout(900)
@@ -424,7 +438,7 @@ test('印章方案：多章/重叠/点选/右下/跨页/多页（21 断言）', 
       })
       await check('存量 LEFT 载入即归一（page 2 → 1，显示「第 1–2 页」）', async () => ({
         ok: !!optFound && legacyRow.page === '1' && legacyRow.pair === '第 1–2 页' && legacyRow.on,
-        detail: `opt=${optFound} ${JSON.stringify(legacyRow)}`,
+        detail: `opt=${optFound} id=${legacyId} status=${legacyRes.status()} ${JSON.stringify(legacyRow)}`,
       }))
       if (legacyId) {
         await request.delete(`${API}/document/seal-schemes/${legacyId}`, { headers: authHeader }).catch(() => { })
