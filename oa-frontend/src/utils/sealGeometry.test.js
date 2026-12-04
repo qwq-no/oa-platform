@@ -70,6 +70,18 @@ describe('findOverlaps', () => {
     expect(rects[1]).toMatchObject({ page: 3, xMm: 0, wMm: 21 })
   })
 
+  it('左骑缝展开成两块：第 page 页左缘 + 第 page-1 页右缘', () => {
+    const rects = rectsOf(item({ page: 2, xPct: 50, diameterMm: 42, ridgeSide: 'LEFT' }), 1)
+    expect(rects).toHaveLength(2)
+    expect(rects[0]).toMatchObject({ page: 2, xMm: 0, wMm: 21 })
+    expect(rects[1]).toMatchObject({ page: 1, xMm: 189, wMm: 21 })
+  })
+
+  it('ridgeSide 优先于旧 ridge 布尔', () => {
+    expect(isRidge({ ridge: 0, ridgeSide: 'RIGHT' })).toBe(true)
+    expect(isRidge({ ridge: 1, ridgeSide: 'NONE' })).toBe(false)
+  })
+
   it('骑缝只按可见半块比较：右缘普通章命中，左缘普通章不命中', () => {
     const ridge = item({ page: 2, xPct: 50, ridge: true })
     const rightEdge = item({ page: 2, xPct: 90 })

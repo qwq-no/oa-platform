@@ -99,12 +99,13 @@ async function main() {
     const afterEdge = await read()
     console.log('拖右边缘后: ' + JSON.stringify(afterEdge))
 
-    // 2) 中心：只该移动（左值变化）
+    // 2) 中心：只该移动（左值变化）。向左拖：第 1 个锚点常常已经贴右缘，
+    //    向右拖会被 clamp 到 100-w（这不是代码 bug，是数据位置决定的）
     const box2 = JSON.parse(await evalJs(`(() => {
       const el = document.querySelector('.anchor-box');
       const r = el.getBoundingClientRect();
       return JSON.stringify({ left: r.left, top: r.top, width: r.width, height: r.height }); })()`))
-    await drag(box2.left + box2.width / 2, box2.top + box2.height / 2, 30, 0)
+    await drag(box2.left + box2.width / 2, box2.top + box2.height / 2, -30, 0)
     const afterCenter = await read()
     console.log('拖中心后: ' + JSON.stringify(afterCenter))
 
@@ -140,7 +141,8 @@ async function main() {
     const scrolled = before !== after
 
     const edgeChangedWidth = parseFloat(afterEdge.w) > parseFloat(box.w)
-    const centerMoved = parseFloat(afterCenter.x) > parseFloat(afterEdge.x)
+    // 中心是向左拖的，x 变小才算移动成功
+    const centerMoved = parseFloat(afterCenter.x) < parseFloat(afterEdge.x)
     console.log('判定: 边缘改宽=' + edgeChangedWidth + ' / 中心移动=' + centerMoved)
     process.exitCode = edgeChangedWidth && centerMoved && !errors.length ? 0 : 1
   } finally {

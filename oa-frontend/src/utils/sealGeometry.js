@@ -15,10 +15,18 @@ export function dyOf(item, aspect) {
   return d * (PAGE_W_MM / PAGE_H_MM) * (Number(aspect) || 1)
 }
 
-/** 骑缝开关兼容后端返回的 1/0 与前端布尔值 */
-export function isRidge(item) {
+/** 骑缝方向：NONE / LEFT / RIGHT；兼容 06 批的 `ridge` 布尔（1 → RIGHT） */
+export function ridgeSideOf(item) {
+  const side = item?.ridgeSide
+  // 新字段优先（含显式 NONE）；没有 ridgeSide 时才回退旧 ridge 布尔
+  if (side === 'NONE' || side === 'LEFT' || side === 'RIGHT') return side
   const r = item?.ridge
-  return r === true || r === 1 || r === '1' || r === 'true'
+  return r === true || r === 1 || r === '1' || r === 'true' ? 'RIGHT' : 'NONE'
+}
+
+/** 是否骑缝（任一方向） */
+export function isRidge(item) {
+  return ridgeSideOf(item) !== 'NONE'
 }
 
 /** 普通条目的纸面矩形（骑缝条目请用 rectsOf 取可见半块） */
@@ -38,16 +46,24 @@ export function rectOf(item, aspect) {
 }
 
 /**
- * 纸面矩形集合：普通条目 1 块；骑缝条目 2 块可见半块（第 page 页右缘 + 第 page+1 页左缘，
- * 两半同 y、同宽、不留缝），对应后端 rectsOf。
+ * 纸面矩形集合：普通条目 1 块；骑缝条目 2 块可见半块（两半同 y、同宽、不留缝）：
+ * RIGHT = 第 page 页右缘 + 第 page+1 页左缘；LEFT = 第 page 页左缘 + 第 page-1 页右缘。
+ * 对应后端 rectsOf。
  */
 export function rectsOf(item, aspect) {
   const base = rectOf(item, aspect)
-  if (!isRidge(item)) return [base]
+  const side = ridgeSideOf(item)
+  if (side === 'NONE') return [base]
   const half = base.wMm / 2
+  if (side === 'RIGHT') {
+    return [
+      { page: base.page, xMm: PAGE_W_MM - half, yMm: base.yMm, wMm: half, hMm: base.hMm },
+      { page: base.page + 1, xMm: 0, yMm: base.yMm, wMm: half, hMm: base.hMm },
+    ]
+  }
   return [
-    { page: base.page, xMm: PAGE_W_MM - half, yMm: base.yMm, wMm: half, hMm: base.hMm },
-    { page: base.page + 1, xMm: 0, yMm: base.yMm, wMm: half, hMm: base.hMm },
+    { page: base.page, xMm: 0, yMm: base.yMm, wMm: half, hMm: base.hMm },
+    { page: base.page - 1, xMm: PAGE_W_MM - half, yMm: base.yMm, wMm: half, hMm: base.hMm },
   ]
 }
 

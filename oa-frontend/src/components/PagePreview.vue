@@ -13,6 +13,12 @@
       <slot />
     </div>
     <div v-else class="pp-ph" :style="{ height: emptyHeight }">{{ placeholder }}</div>
+    <!-- 翻页条：只有多页时才出现；mousedown/click 停止冒泡，避免触发平移和"点一下定位" -->
+    <div v-if="totalPages > 1" class="pp-pager" @mousedown.stop @click.stop>
+      <button class="pp-pager-btn" :disabled="page <= 1" @click="changePage(page - 1)">上一页</button>
+      <span class="pp-pager-text">第 {{ page }}/{{ totalPages }} 页</span>
+      <button class="pp-pager-btn" :disabled="page >= totalPages" @click="changePage(page + 1)">下一页</button>
+    </div>
   </div>
 </template>
 
@@ -32,9 +38,18 @@ const props = defineProps({
   /** 最小缩放 / 最大缩放 */
   minZoom: { type: Number, default: 0.4 },
   maxZoom: { type: Number, default: 5 },
+  /** 当前页 / 总页数：父组件负责按页取图，组件只画翻页条 */
+  page: { type: Number, default: 1 },
+  totalPages: { type: Number, default: 0 },
 })
 
-const emit = defineEmits(['page-click'])
+const emit = defineEmits(['page-click', 'page-change'])
+
+function changePage(next) {
+  const max = props.totalPages || 1
+  if (next < 1 || next > max || next === props.page) return
+  emit('page-change', next)
+}
 
 const box = ref(null)
 const img = ref(null)
@@ -223,5 +238,33 @@ defineExpose({ reset, toPercent, deltaPercent, recalc, zoom, startEdgeScroll, st
   justify-content: center;
   color: #c0c4cc;
   font-size: 12px;
+}
+.pp-pager {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+  font-size: 12px;
+  color: #606266;
+}
+.pp-pager-btn {
+  padding: 2px 8px;
+  border: 1px solid #dcdfe6;
+  border-radius: 3px;
+  background: #fff;
+  color: #606266;
+  font-size: 12px;
+  cursor: pointer;
+}
+.pp-pager-btn:disabled {
+  color: #c0c4cc;
+  cursor: not-allowed;
 }
 </style>

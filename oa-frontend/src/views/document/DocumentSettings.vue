@@ -167,23 +167,30 @@
                   <div class="preview-side">
                   <PagePreview
                     ref="sealPreview"
-                    :src="previewUrl"
+                    :src="sealPreviewUrl"
+                    :page="previewPage"
+                    :total-pages="previewPages"
                     empty-height="380px"
                     @page-click="placeSeal"
+                    @page-change="onPreviewPageChange"
                   >
-                    <img
-                      v-for="(item, idx) in schemeItems"
-                      :key="idx"
-                      v-show="sealPreviewOf(item.sealId)"
-                      :src="sealPreviewOf(item.sealId)"
-                      class="seal-on-page"
-                      :class="{ active: idx === selectedItemIndex, overlap: overlapIndexes.has(idx) }"
-                      :data-seal-index="idx"
-                      draggable="false"
-                      :style="itemStyle(item)"
-                      @mousedown.stop.prevent="startMove($event, idx)"
-                      @click.stop="selectItem(idx)"
-                    />
+                    <!-- 页面容器负责裁掉页外部分：骑缝章在相邻页只露出另一半 -->
+                    <div class="seal-layer">
+                      <img
+                        v-for="s in visibleSeals"
+                        :key="`${s.index}-${s.half}`"
+                        v-show="sealPreviewOf(s.item.sealId)"
+                        :src="sealPreviewOf(s.item.sealId)"
+                        class="seal-on-page"
+                        :class="{ active: s.index === selectedItemIndex, overlap: overlapIndexes.has(s.index) }"
+                        :data-seal-index="s.index"
+                        :data-seal-half="s.half"
+                        draggable="false"
+                        :style="itemStyle(s.item, s.offset)"
+                        @mousedown.stop.prevent="onSealMouseDown($event, s)"
+                        @click.stop="selectItem(s.index)"
+                      />
+                    </div>
                   </PagePreview>
                   <p class="hint">
                     点画布上的章选中，按住拖动微调；点空白把选中的章移到那里。「右下」按 A4 20mm 边距放。
@@ -250,7 +257,7 @@
                           :max="selectedMaxPercent.x"
                           :step="0.5"
                           :precision="2"
-                          :disabled="!selectedItem"
+                          :disabled="!selectedItem || ridgeSideOf(selectedItem) !== 'NONE'"
                           size="small"
                           controls-position="right"
                           @change="clampSelected"
@@ -294,9 +301,18 @@
                     <el-table-column label="直径" width="96">
                       <template #default="{ row }">{{ row.diameterMm || '—' }} mm · {{ row.diameterPct }}%</template>
                     </el-table-column>
-                    <el-table-column label="骑缝" width="72">
+                    <el-table-column label="骑缝" width="120">
                       <template #default="{ row }">
-                        <el-switch v-model="row.ridge" size="small" />
+                        <el-select
+                          :model-value="ridgeSideOf(row)"
+                          size="small"
+                          @update:model-value="(v) => onRidgeSideChange(row, v)"
+                        >
+                          <el-option label="无" value="NONE" />
+                          <el-option label="左骑缝" value="LEFT" :disabled="(Number(row.page) || 1) <= 1" />
+                          <el-option label="右骑缝" value="RIGHT" :disabled="(Number(row.page) || 1) >= previewPages" />
+                        </el-select>
+                        <div v-if="row === selectedItem && ridgeWhy(row)" class="hint ridge-why">{{ ridgeWhy(row) }}</div>
                       </template>
                     </el-table-column>
                     <el-table-column label="" width="56">
@@ -305,6 +321,7 @@
                       </template>
                     </el-table-column>
                   </el-table>
+                  <p class="hint">骑缝：第 1 页没有上一页，不能选「左骑缝」；最后一页没有下一页，不能选「右骑缝」。</p>
                   <el-button type="primary" size="small" :loading="savingSeal" @click="saveSeal">保存方案</el-button>
                   <span class="hint" style="margin-left: 8px">方案只在设置页配；生成页选方案即可，不再调位置</span>
                 </el-col>
@@ -353,13 +370,14 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import PagePreview from '@/components/PagePreview.vue'
 import { ElMessage } from 'element-plus'
-import { PAGE_H_MM, PAGE_W_MM, dyOf as dyOfItem, findOverlaps, isRidge } from '@/utils/sealGeometry'
+import { PAGE_H_MM, PAGE_W_MM, dyOf as dyOfItem, findOverlaps, ridgeSideOf } from '@/utils/sealGeometry'
 import {
   createTemplate,
   detectLayoutFields,
   fetchPreviewBlob,
   getLayoutFields,
   getTemplateGrid,
+  getFilePageCount,
   listSeals,
   listTemplates,
   saveLayoutFields,
@@ -377,6 +395,8 @@ const grid = ref([])
 const rows = ref([])
 const tab = ref('fields')
 const previewUrl = ref('')
+/** 印章页单独的预览图（按页取图）；字段标注页仍固定第 1 页 */
+const sealPreviewUrl = ref('')
 const loading = ref(false)
 const saving = ref(false)
 const detecting = ref(false)
@@ -402,8 +422,9 @@ const sealSizeMmCustom = ref(42)
 /** 新加入的章先落在页面中下部，加入后自动选中，可直接拖或点「右下」 */
 const DEFAULT_ITEM_POS = { xPct: 44, yPct: 60 }
 
-/** 预览当前页号：PagePreview 目前只取第 1 页，翻页 UI 还没做（见报告偏差） */
+/** 印章页预览的当前页号与总页数（总页数来自 B12 的 /page-count；未上线时按 1 页） */
 const previewPage = ref(1)
+const previewPages = ref(1)
 
 const schemeTable = ref(null)
 const schemeItems = ref([])
@@ -476,13 +497,26 @@ function onTableRowClick(row) {
   if (idx >= 0) selectItem(idx)
 }
 
-/** 夹取按条目自己的直径与图片比例算，纸外的部分收回纸内 */
+/** 夹取：普通章整枚在页内；骑缝只放宽横向到页缝（松手再吸附） */
 function clampItem(item) {
   if (!item) return
   const d = Number(item.diameterPct) || 0
   const dy = dyOf(item)
-  item.xPct = round2(clampRange(Number(item.xPct) || 0, 0, Math.max(0, 100 - d)))
+  if (ridgeSideOf(item) === 'NONE') {
+    item.xPct = round2(clampRange(Number(item.xPct) || 0, 0, Math.max(0, 100 - d)))
+  } else {
+    item.xPct = round2(clampRange(Number(item.xPct) || 0, -d / 2, 100 - d / 2))
+  }
   item.yPct = round2(clampRange(Number(item.yPct) || 0, 0, Math.max(0, 100 - dy)))
+}
+
+/** 骑缝横向吸附：RIGHT 中心落在右页缝（x = 100 - w/2），LEFT 落在左页缝（x = -w/2） */
+function snapRidge(item) {
+  if (!item) return
+  const side = ridgeSideOf(item)
+  if (side === 'NONE') return
+  const d = Number(item.diameterPct) || 0
+  item.xPct = round2(side === 'RIGHT' ? 100 - d / 2 : -d / 2)
 }
 
 function clampSelected() {
@@ -503,6 +537,8 @@ function applySealDiameter(mm) {
   item.diameterPct = mmToPct(value)
   item.diameterMm = Math.round(Number(value))
   clampItem(item)
+  // 骑缝改大小后仍要贴着页缝
+  snapRidge(item)
 }
 
 /** 「右下」：A4 页边距 20mm；常量保留全精度，只在落点 round2 一次 */
@@ -513,19 +549,22 @@ function moveToBottomRight() {
   const item = selectedItem.value
   if (!item) return
   const d = Number(item.diameterPct) || 0
-  item.xPct = round2(100 - d - RIGHT_MARGIN_PCT)
+  if (ridgeSideOf(item) === 'NONE') {
+    item.xPct = round2(100 - d - RIGHT_MARGIN_PCT)
+  } else {
+    // 骑缝横坐标由吸附决定，这里只把纵坐标放到底部
+    snapRidge(item)
+  }
   item.yPct = round2(100 - dyOf(item) - BOTTOM_MARGIN_PCT)
   clampItem(item)
 }
 
-function itemStyle(item) {
-  const d = Number(item.diameterPct) || 0
-  // 骑缝：画布只示意贴右缘的可见半块（左半）；真实盖章由后端裁两半
-  const ridge = isRidge(item)
+/** 画布样式：offset 用来把骑缝的另一半画到相邻页（-100 / +100） */
+function itemStyle(item, offset = 0) {
   return {
-    left: (ridge ? 100 - d / 2 : Number(item.xPct) || 0) + '%',
+    left: (Number(item.xPct) || 0) + offset + '%',
     top: (Number(item.yPct) || 0) + '%',
-    width: (ridge ? d / 2 : d) + '%',
+    width: (Number(item.diameterPct) || 0) + '%',
     opacity: item.opacity ?? 0.9,
   }
 }
@@ -554,12 +593,54 @@ function overlapMessage(o) {
   return `第 ${page} 页的「${o.names[0]}」和「${o.names[1]}」重叠了，挪开其中一个`
 }
 
-/** 选中骑缝条目时的说明：画布只画右缘半块，实际落在相邻两页 */
+/** 画布只画当前页：本页条目 + 骑缝条目在相邻页露出的另一半（±100% 平移，由容器裁掉页外部分） */
+const visibleSeals = computed(() => {
+  const page = previewPage.value
+  const out = []
+  schemeItems.value.forEach((item, index) => {
+    const p = Number(item.page) || 1
+    const side = ridgeSideOf(item)
+    if (p === page) out.push({ item, index, offset: 0, half: 'own' })
+    if (side === 'RIGHT' && p + 1 === page) out.push({ item, index, offset: -100, half: 'next' })
+    if (side === 'LEFT' && p - 1 === page) out.push({ item, index, offset: 100, half: 'prev' })
+  })
+  return out
+})
+
+function onSealMouseDown(event, s) {
+  // 相邻页露出的那半块只用于看和选，不参与拖动
+  if (s.half !== 'own') return
+  startMove(event, s.index)
+}
+
+function onRidgeSideChange(row, side) {
+  row.ridgeSide = side
+  row.ridge = side !== 'NONE'
+  const idx = schemeItems.value.indexOf(row)
+  if (idx >= 0) selectItem(idx)
+  snapRidge(row)
+  clampItem(row)
+}
+
+function ridgeWhy(row) {
+  const page = Number(row?.page) || 1
+  const last = previewPages.value || 1
+  const why = []
+  if (page <= 1) why.push('第 1 页没有上一页，不能左骑缝')
+  if (page >= last) why.push('最后一页没有下一页，不能右骑缝')
+  return why.join('；')
+}
+
+/** 选中骑缝条目时的说明：画布只画本页这一半，另一半在相邻页 */
 const ridgeHint = computed(() => {
   const item = selectedItem.value
-  if (!item || !isRidge(item)) return ''
+  if (!item) return ''
+  const side = ridgeSideOf(item)
+  if (side === 'NONE') return ''
   const page = Number(item.page) || 1
-  return `骑缝：第 ${page} 页右缘 + 第 ${page + 1} 页左缘各一半`
+  return side === 'RIGHT'
+    ? `右骑缝：第 ${page} 页右缘 + 第 ${page + 1} 页左缘各一半`
+    : `左骑缝：第 ${page} 页左缘 + 第 ${page - 1} 页右缘各一半`
 })
 
 /** 量一下印章图片的高/宽，条章不能按 1:1 画 */
@@ -614,6 +695,7 @@ async function selectTemplate(t) {
   rows.value = []
   grid.value = []
   previewUrl.value = ''
+  sealPreviewUrl.value = ''
   await loadAll()
 }
 
@@ -628,6 +710,8 @@ async function loadAll() {
     undoStack.value = []
     selectedIndex.value = -1
     await loadPreview()
+    await loadSealPageCount()
+    await loadSealPreview()
     await loadSchemes()
     // 新模板还没有绑定时，先用规则跑一遍，给出默认字段
     if (rows.value.length === 0 && grid.value.length > 0) {
@@ -675,6 +759,39 @@ async function loadPreview() {
   } catch {
     previewUrl.value = ''
   }
+}
+
+/** 总页数来自 B12 的 /page-count；接口未上线时按 1 页处理（翻页条不出现） */
+async function loadSealPageCount() {
+  previewPage.value = 1
+  previewPages.value = 1
+  try {
+    const res = await getFilePageCount(current.value.docxFileId)
+    const n = Number(res?.data)
+    if (Number.isFinite(n) && n > 0) previewPages.value = n
+  } catch {
+    // 契约为可选增强：失败就按单页
+  }
+}
+
+/** 印章页预览按当前页取图；切页只换图，不清已配置条目 */
+async function loadSealPreview() {
+  if (!current.value) return
+  try {
+    const blob = await fetchPreviewBlob(current.value.docxFileId, previewPage.value)
+    if (sealPreviewUrl.value) URL.revokeObjectURL(sealPreviewUrl.value)
+    sealPreviewUrl.value = URL.createObjectURL(blob)
+  } catch {
+    sealPreviewUrl.value = ''
+  }
+}
+
+async function onPreviewPageChange(page) {
+  const max = previewPages.value || 1
+  const next = Math.min(Math.max(1, Number(page) || 1), max)
+  if (next === previewPage.value) return
+  previewPage.value = next
+  await loadSealPreview()
 }
 
 function tokenOf(row) {
@@ -1134,6 +1251,7 @@ function placeSeal(point) {
   item.xPct = point.xPct - (Number(item.diameterPct) || 0) / 2
   item.yPct = point.yPct - dyOf(item) / 2
   clampItem(item)
+  snapRidge(item)
 }
 
 function startMove(event, idx) {
@@ -1154,6 +1272,8 @@ function startMove(event, idx) {
   const onUp = () => {
     window.removeEventListener('mousemove', onMove)
     window.removeEventListener('mouseup', onUp)
+    // 骑缝松手吸附到页缝
+    snapRidge(item)
     preview?.stopEdgeScroll?.()
   }
   window.addEventListener('mousemove', onMove)
@@ -1175,14 +1295,20 @@ function normalizeItem(raw) {
   const yPct = Number(raw.yPct ?? raw.ypct)
   const diameterMm = Number(raw.diameterMm) || 0
   const diameterPct = Number(raw.diameterPct) > 0 ? Number(raw.diameterPct) : mmToPct(diameterMm || 42)
+  const ridgeSide = ridgeSideOf(raw)
+  // 骑缝横坐标由页缝决定：老数据只存了 ridge=1，xPct 可能是任意值，载入时归位
+  let x = Number.isFinite(xPct) ? xPct : 0
+  if (ridgeSide === 'RIGHT') x = round2(100 - diameterPct / 2)
+  else if (ridgeSide === 'LEFT') x = round2(-diameterPct / 2)
   return {
     ...raw,
-    xPct: Number.isFinite(xPct) ? xPct : 0,
+    xPct: x,
     yPct: Number.isFinite(yPct) ? yPct : 0,
     diameterPct,
     diameterMm: diameterMm || Math.round((diameterPct / 100) * A4_WIDTH_MM),
-    // 后端返回 1/0，前端统一成布尔，开关和 payload 都用这一份
-    ridge: isRidge(raw),
+    ridgeSide,
+    // 兼容旧后端：ridge 布尔继续双写
+    ridge: ridgeSide !== 'NONE',
   }
 }
 
@@ -1234,6 +1360,7 @@ function addSealToScheme() {
     diameterPct: mmToPct(mm),
     diameterMm: Math.round(mm),
     opacity: 0.9,
+    ridgeSide: 'NONE',
     ridge: false,
   })
   // 加入后直接选中，右侧表单立刻能改它
@@ -1296,7 +1423,9 @@ async function saveSeal() {
         diameterPct: i.diameterPct,
         diameterMm: i.diameterMm,
         opacity: i.opacity ?? 0.9,
-        ridge: isRidge(i),
+        ridgeSide: ridgeSideOf(i),
+        // 兼容旧后端（12 批之后以 ridgeSide 为准，ridge 双写）
+        ridge: ridgeSideOf(i) !== 'NONE',
       })),
     })
     schemeId.value = res.data.id
@@ -1643,12 +1772,20 @@ async function saveSeal() {
 .seal-xy :deep(.el-input-number) {
   width: 96px;
 }
+.seal-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  /* 只让印章本身接收事件；空白点击仍交给 PagePreview 的"点一下定位" */
+  pointer-events: none;
+}
 .seal-on-page {
   position: absolute;
   cursor: move;
   opacity: 0.9;
   outline: 2px dashed transparent;
   outline-offset: 2px;
+  pointer-events: auto;
 }
 .seal-on-page.active {
   outline-color: #409eff;
@@ -1660,6 +1797,12 @@ async function saveSeal() {
 }
 .ridge-hint {
   color: #e6a23c;
+}
+.ridge-why {
+  color: #909399;
+  font-size: 11px;
+  line-height: 1.4;
+  margin-top: 2px;
 }
 </style>
 

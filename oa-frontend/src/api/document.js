@@ -105,6 +105,11 @@ export async function fetchPreviewBlob(fileId, page = 1) {
   return toBlob(res)
 }
 
+/** 文件总页数（B12 契约；未上线时调用方按 1 页兜底） */
+export function getFilePageCount(fileId) {
+  return request.get(`/document/files/${fileId}/page-count`)
+}
+
 /** 触发浏览器保存 */
 export function saveBlob(blob, fileName) {
   const url = URL.createObjectURL(blob)
