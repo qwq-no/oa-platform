@@ -79,6 +79,14 @@ public class DocLayoutField {
     private Integer sortNo;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
+
+    /**
+     * 是否命中字段字典。识别层的瞬时结果，只用于前端标注，不入库。
+     * <p>
+     * 未命中时 {@code fieldKey} 留空、中文标签原样带出，等后续用模型生成英文键。
+     */
+    @TableField(exist = false)
+    private Boolean dictMatched;
 }
 
 

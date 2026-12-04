@@ -161,6 +161,11 @@ public class LayoutService {
                     || f.getR() == null || f.getC() == null) {
                 continue;
             }
+            // 带字符区间的 CELL 是识别层"没有纸面坐标"时降级出来的锚点（原 TEXT），
+            // 它描述的是单元格里的某段文字，不是整格替换；写整格会把模板正文冲掉。
+            if (f.getCharStart() != null) {
+                continue;
+            }
             String text = compose(f, values);
             if (text.isBlank()) {
                 continue;

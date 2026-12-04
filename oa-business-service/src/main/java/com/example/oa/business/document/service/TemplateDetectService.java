@@ -67,7 +67,7 @@ public class TemplateDetectService {
     public List<DocLayoutField> detect(Long templateId) throws Exception {
         DocTemplate template = templateService.require(templateId);
         DocFile file = fileStorageService.require(template.getDocxFileId());
-        Map<String, String> labelToKey = loadLabelIndex(template.getDocType());
+        Map<String, String> labelToKey = loadLabelIndex();
 
         byte[] bytes;
         try (InputStream in = Files.newInputStream(fileStorageService.pathOf(file))) {
@@ -109,6 +109,7 @@ public class TemplateDetectService {
                     continue;
                 }
                 // 用字典给字段键兜底
+                f.setLabel(cleanDetectedLabel(f.getLabel()));
                 String key = keyOf(labelToKey, f.getLabel());
                 f.setFieldKey(key);
                 f.setContentTemplate(key == null ? null : "${" + key + "}");
@@ -122,15 +123,30 @@ public class TemplateDetectService {
         }
 
         // 统一成坐标锚点（红线）：位置由预览里的百分比决定，生成时按坐标绘制。
-        // 单元格/段落那套结构坐标不再作为锚点产出，避免两套位置并存、看起来"都对不准"。
+        // 但"有坐标"是 BOX 的前提：反查不到纸面位置的锚点如果还标 BOX，
+        // 前端会画出一个 (null,null) 的框。拿不到坐标时按结构退回 TEXT/CELL。
         for (DocLayoutField f : result) {
-            f.setBindType(DocLayoutField.BIND_BOX);
+            f.setLabel(cleanDetectedLabel(f.getLabel()));
+            boolean hasBox = f.getPosX() != null && f.getPosY() != null
+                    && f.getPosW() != null && f.getPosH() != null;
+            if (hasBox) {
+                f.setBindType(DocLayoutField.BIND_BOX);
+            } else {
+                // 拿不到纸面位置：退回结构绑定，不参与画布渲染。
+                // 本来这里应该是 TEXT（字符区间写回），但库里的
+                // ck_doc_layout_field_bind 只允许 CELL/BOX（sql/10-layout-field.sql），
+                // 本批要求零迁移，所以退到 CELL；这类锚点仍带 charStart/charLen，
+                // 等允许 TEXT 的迁移落地后再切回去。
+                f.setBindType(DocLayoutField.BIND_CELL);
+            }
             if (f.getLineRows() == null || f.getLineRows() < 1) {
                 f.setLineRows(1);
             }
             if (f.getPage() == null) {
                 f.setPage(1);
             }
+            // 命中字典才有键；未命中时键为空、标签原样带出（英文键由后续模型生成）
+            f.setDictMatched(f.getFieldKey() != null && !f.getFieldKey().isBlank());
         }
         // 按"页面 → 从上到下 → 从左到右"排序：编号要和人在纸上读的顺序一致，
         // 否则会出现 8 在左上、9 在右下这种乱序
@@ -158,7 +174,7 @@ public class TemplateDetectService {
         }
 
         for (BlankAnchorScanner.Candidate anchor : anchorScanner.scan(doc)) {
-            String label = anchor.hasLabel() ? anchor.label() : null;
+            String label = anchor.hasLabel() ? cleanDetectedLabel(anchor.label()) : null;
             String key = label == null ? null
                     : keyOf(labelToKey, label);
 
@@ -228,8 +244,9 @@ public class TemplateDetectService {
             }
 
             // 2) "标签 | 值格"：标签短且不含数字，右侧格子为空或只有下划线
-            String label = DirectionResolver.normalizeLabel(cell.getText());
-            if (label.isEmpty() || label.length() > LABEL_MAX_LEN || label.matches(".*\\d.*")) {
+            String rawLabel = cell.getText().trim();
+            String label = cleanDetectedLabel(rawLabel);
+            if (label.isEmpty() || rawLabel.length() > LABEL_MAX_LEN || label.matches(".*\\d.*")) {
                 continue;
             }
             GridCell valueCell = nextCellInRow(table, cell);
@@ -239,7 +256,7 @@ public class TemplateDetectService {
             String key = keyOf(labelToKey, label);
             // 字典查不到也保留：位置上确实要填东西，让用户在设置页指定字段，
             // 比"整张表只识别出两三个"好（现在主流程是坐标框，字段名可以后补）
-            DocLayoutField field = build(table.getIndex(), valueCell, key, cell.getText(),
+            DocLayoutField field = build(table.getIndex(), valueCell, key, label,
                     key == null ? null : "${" + key + "}");
             applyStyleFrom(cells, valueCell, field, cell);
             result.add(field);
@@ -471,13 +488,58 @@ public class TemplateDetectService {
     private String compact(String text) {
         return text.replaceAll("[\\s\\-_.·:：/()（）\\[\\]【】]+", "");
     }
-    private Map<String, String> loadLabelIndex(String docType) {
-        Map<String, String> index = new LinkedHashMap<>();
-        if (docType == null) {
-            return index;
+
+    /**
+     * 识别出的标签清洗：先压掉连续重复片段，再按最长有效前缀截断到 {@link #LABEL_MAX_LEN}。
+     * <p>
+     * 真实模板里同一单元格的文字会被多段合并，标签会变成
+     * {@code 开题综述开题综述开题综述}；这种标签既不能入库也没法给人看。
+     * 判据：整条标签若正好是某个片段的 N 次重复（N≥2、片段≥2 字），只留一份。
+     */
+    static String cleanDetectedLabel(String raw) {
+        if (raw == null) {
+            return null;
         }
-        List<DocFieldDict> list = fieldDictMapper.selectList(new LambdaQueryWrapper<DocFieldDict>()
-                .eq(DocFieldDict::getDocType, docType));
+        String text = raw.replaceAll("\\s+", " ").trim();
+        if (text.isEmpty()) {
+            return text;
+        }
+        String collapsed = collapseRepeats(text);
+        if (collapsed.length() > LABEL_MAX_LEN) {
+            return collapsed.substring(0, LABEL_MAX_LEN).trim();
+        }
+        return collapsed;
+    }
+
+    /** 整串 = 同一片段重复 N 次时压成一份；否则原样返回 */
+    private static String collapseRepeats(String text) {
+        int n = text.length();
+        for (int unitLen = 2; unitLen <= n / 2; unitLen++) {
+            if (n % unitLen != 0) {
+                continue;
+            }
+            String unit = text.substring(0, unitLen);
+            boolean repeated = true;
+            for (int at = unitLen; at < n; at += unitLen) {
+                if (!text.regionMatches(at, unit, 0, unitLen)) {
+                    repeated = false;
+                    break;
+                }
+            }
+            if (repeated) {
+                return unit;
+            }
+        }
+        return text;
+    }
+    /**
+     * 字段字典（全局一张表，不再按 docType 过滤）。
+     * <p>
+     * 字段在模板之间是重复的，按类型切只会让命中率下降；索引同时收中文键与别名（synonyms）。
+     */
+    private Map<String, String> loadLabelIndex() {
+        Map<String, String> index = new LinkedHashMap<>();
+        List<DocFieldDict> list = fieldDictMapper.selectList(new LambdaQueryWrapper<>());
         for (DocFieldDict dict : list) {
             put(index, dict.getLabel(), dict.getFieldKey());
             for (String synonym : parseSynonyms(dict.getSynonyms())) {
