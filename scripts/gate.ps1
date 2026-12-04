@@ -141,13 +141,20 @@ if ($E2E) {
         Axis '端到端' $false ('服务未起（端口 {0} 不通，先跑 start-all.ps1）' -f ($down -join '/'))
         Skip 'UI 脚本' ('服务未起（端口 {0} 不通）' -f ($down -join '/'))
     } else {
-        $r = RunTo 'e2e' { pwsh -NoProfile -File scripts/e2e-document.ps1 }
-        if ($r.Text -match '结果：(\d+) 通过\s*/\s*(\d+) 失败') {
-            $pass = [int]$Matches[1]; $fail = [int]$Matches[2]
-            Axis '端到端' ($r.Exit -eq 0 -and $fail -eq 0 -and $pass -gt 0) ('{0} 通过 / {1} 失败' -f $pass, $fail)
-            if ($r.Exit -ne 0 -or $fail -ne 0) { TailLog $r.File 25 }
+        # 端到端 = 主链路（17 项）+ 两页骑缝（B15），任一失败该轴 FAIL
+        $r1 = RunTo 'e2e' { pwsh -NoProfile -File scripts/e2e-document.ps1 }
+        $r2 = RunTo 'e2e-ridge' { pwsh -NoProfile -File scripts/e2e-ridge.ps1 }
+        $p1 = $null; $f1 = 0; $p2 = $null; $f2 = 0
+        if ($r1.Text -match '结果：(\d+) 通过\s*/\s*(\d+) 失败') { $p1 = [int]$Matches[1]; $f1 = [int]$Matches[2] }
+        if ($r2.Text -match '结果：(\d+) 通过\s*/\s*(\d+) 失败') { $p2 = [int]$Matches[1]; $f2 = [int]$Matches[2] }
+        if ($null -eq $p1) {
+            Axis '端到端' $false ("e2e-document 未能解析结果（exit={0}）" -f $r1.Exit); TailLog $r1.File 25
+        } elseif ($null -eq $p2) {
+            Axis '端到端' $false ("e2e-ridge 未能解析结果（exit={0}）" -f $r2.Exit); TailLog $r2.File 25
         } else {
-            Axis '端到端' $false ("未能解析结果（exit={0}）" -f $r.Exit); TailLog $r.File 25
+            $ok = ($r1.Exit -eq 0 -and $r2.Exit -eq 0 -and $f1 -eq 0 -and $f2 -eq 0 -and ($p1 + $p2) -gt 0)
+            Axis '端到端' $ok ('{0}+{1} 项，合计 {2} 通过 / {3} 失败' -f $p1, $p2, ($p1 + $p2), ($f1 + $f2))
+            if (-not $ok) { TailLog $r1.File 25; TailLog $r2.File 25 }
         }
 
         $uiTotal = 0
