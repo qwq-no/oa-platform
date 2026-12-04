@@ -10,7 +10,7 @@ oa-frontend/dist/
 
 ### Playwright（B14：独立 e2e 包与可配证据目录）###
 e2e/node_modules/
-docs/evidence/_pw/
+docs/evidence/_*/
 /test-results/
 *.local
 npm-debug.log*
