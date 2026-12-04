@@ -1,7 +1,8 @@
 # =============================================================
 # 统一门禁入口：一条命令跑完"编译 / 后端全量 / 前端单测 / 静态检查"
 #   pwsh scripts/gate.ps1            默认档（不需要服务）
-#   pwsh scripts/gate.ps1 -E2E       加跑 端到端 + UI 脚本（需要 start-all.ps1 已起服务）
+#   pwsh scripts/gate.ps1 -E2E       加跑 端到端 + UI（Playwright 印章方案 + shortcuts，需要 start-all.ps1 已起服务）
+#   pwsh scripts/gate.ps1 -E2E -OutDir docs/evidence/_tmp   指定 UI 截图目录（默认 docs/evidence/_gate）
 #   pwsh scripts/gate.ps1 -SkipBuild 跳过编译轴
 #   pwsh scripts/gate.ps1 -Package   编译轴用 package（会重写 jar；服务在跑时可能撞锁）
 #
@@ -12,7 +13,9 @@
 param(
     [switch]$E2E,
     [switch]$SkipBuild,
-    [switch]$Package
+    [switch]$Package,
+    # UI 轴（Playwright）的截图/产物目录，相对仓库根或绝对路径；默认 docs/evidence/_gate
+    [string]$OutDir
 )
 
 $ErrorActionPreference = 'Continue'
@@ -157,21 +160,35 @@ if ($E2E) {
             if (-not $ok) { TailLog $r1.File 25; TailLog $r2.File 25 }
         }
 
-        $uiTotal = 0
+        # UI 轴两段：Playwright（印章方案，B14 接管）+ 旧 node 脚本（shortcuts，未迁移）
+        # 截图/产物目录由 -OutDir 决定（默认 docs/evidence/_gate），避免每跑一次就制造 B11 的二进制 diff
         $uiFail = 0
         $parts = @()
-        foreach ($script in @('ui-seal-scheme.mjs', 'ui-shortcuts.mjs')) {
-            $name = [IO.Path]::GetFileNameWithoutExtension($script)
-            $r = RunTo $name { node (Join-Path $Root "scripts\$script") }
-            $p = ([regex]::Matches($r.Text, '\[PASS\]')).Count
-            $f = ([regex]::Matches($r.Text, '\[FAIL\]')).Count
-            $uiTotal += $p
-            $uiFail += $f
-            $each = $p + $f
-            $parts += ('{0} {1}/{2}' -f $name.Replace('ui-', ''), $p, $each)
-            if ($r.Exit -ne 0 -or $f -gt 0) { TailLog $r.File 20 }
+        $env:PW_OUT_DIR = if ($OutDir) { $OutDir } else { 'docs/evidence/_gate' }
+
+        $r = RunTo 'playwright' { npx --prefix e2e playwright test --reporter=line }
+        # 数字优先数 spec 的 [PASS] 行（一个 test 里有 N 条断言，和迁移前的口径一致）；
+        # 万一 reporter 不输出 [PASS]，退回数 "N passed"（那是 test 数，不是断言数）
+        $pwPass = ([regex]::Matches($r.Text, '\[PASS\]')).Count
+        $pwFail = ([regex]::Matches($r.Text, '\[FAIL\]')).Count
+        if ($pwPass -eq 0) {
+            foreach ($m in [regex]::Matches($r.Text, '(\d+) passed')) { $pwPass += [int]$m.Groups[1].Value }
         }
-        Axis 'UI 脚本' ($uiFail -eq 0 -and $uiTotal -gt 0) ($parts -join '，')
+        if ($pwFail -eq 0) {
+            foreach ($m in [regex]::Matches($r.Text, '(\d+) failed')) { $pwFail += [int]$m.Groups[1].Value }
+        }
+        $uiFail += $pwFail
+        $parts += ('pw {0}' -f $pwPass)
+        if ($r.Exit -ne 0 -or $pwFail -gt 0 -or $pwPass -eq 0) { TailLog $r.File 25 }
+
+        $r = RunTo 'shortcuts' { node scripts/ui-shortcuts.mjs }
+        $scPass = ([regex]::Matches($r.Text, '\[PASS\]')).Count
+        $scFail = ([regex]::Matches($r.Text, '\[FAIL\]')).Count
+        $uiFail += $scFail
+        $parts += ('shortcuts {0}' -f $scPass)
+        if ($r.Exit -ne 0 -or $scFail -gt 0) { TailLog $r.File 20 }
+
+        Axis 'UI 脚本' ($uiFail -eq 0 -and $pwPass -gt 0 -and $scPass -gt 0) ($parts -join ' + ')
     }
 }
 
