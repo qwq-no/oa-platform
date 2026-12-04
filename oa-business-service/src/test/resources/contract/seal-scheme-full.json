@@ -14,7 +14,7 @@
       "diameterPct": 20.000,
       "diameterMm": 42.0,
       "opacity": 0.9,
-      "ridge": 0
+      "ridgeSide": "NONE"
     },
     {
       "id": 22,
@@ -26,7 +26,7 @@
       "diameterPct": 20.000,
       "diameterMm": 42.0,
       "opacity": 0.9,
-      "ridge": 1
+      "ridgeSide": "RIGHT"
     }
   ]
 }

@@ -53,7 +53,9 @@ public class DocSealSchemeController {
                         num(m.get("page")) == null ? 1 : num(m.get("page")).intValue(),
                         dec(m.get("xPct")), dec(m.get("yPct")),
                         dec(m.get("diameterPct")), dec(m.get("diameterMm")), dec(m.get("opacity")),
-                        bool(m.get("ridge"))));
+                        bool(m.get("ridge")),
+                        // 新契约：NONE/RIGHT/LEFT；旧 body 只有 ridge=1 时服务端按 RIGHT 处理
+                        m.get("ridgeSide") == null ? null : m.get("ridgeSide").toString()));
             }
         }
         return Result.success(schemeService.save(templateId, id, name, items));

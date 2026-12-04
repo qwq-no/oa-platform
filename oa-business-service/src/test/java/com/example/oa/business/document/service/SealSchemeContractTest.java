@@ -41,7 +41,7 @@ class SealSchemeContractTest {
         item.setDiameterPct(new BigDecimal("20.000"));
         item.setDiameterMm(new BigDecimal("42.0"));
         item.setOpacity(new BigDecimal("0.9"));
-        item.setRidge(0);
+        item.setRidgeSide("NONE");
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("id", 1L);

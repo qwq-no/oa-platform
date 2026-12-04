@@ -1,6 +1,7 @@
 package com.example.oa.business.document.service;
 
 import com.example.oa.business.document.entity.DocFile;
+import com.example.oa.business.document.support.PdfPages;
 import com.example.oa.common.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -57,6 +58,17 @@ public class PreviewService {
         } catch (Exception e) {
             log.warn("预览渲染失败: {}", e.getMessage());
             throw new BusinessException("预览渲染失败: " + e.getMessage());
+        }
+    }
+
+    /** 文档页数：预览与盖章共用同一份实现（docx 先转 PDF 再数） */
+    public int pageCount(DocFile file) {
+        try {
+            return PdfPages.count(readAsPdf(file));
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BusinessException("读取 PDF 页数失败: " + e.getMessage());
         }
     }
 

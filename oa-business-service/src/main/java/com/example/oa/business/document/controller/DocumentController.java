@@ -82,6 +82,15 @@ public class DocumentController {
         response.getOutputStream().write(png);
     }
 
+    /** 文件页数：前端翻页/骑缝校验用；权限与 preview 完全一致 */
+    @RequirePermission("document:use")
+    @GetMapping("/files/{id}/page-count")
+    public Result<Integer> pageCount(@PathVariable Long id) {
+        DocFile file = fileStorageService.require(id);
+        accessGuard.check(file);
+        return Result.success(previewService.pageCount(file));
+    }
+
     @GetMapping("/files/{id}/download")
     public void download(@PathVariable Long id, HttpServletResponse response) throws IOException {
         DocFile file = fileStorageService.require(id);

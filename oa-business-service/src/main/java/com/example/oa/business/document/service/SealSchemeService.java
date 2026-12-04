@@ -7,6 +7,7 @@ import com.example.oa.business.document.entity.DocSealScheme;
 import com.example.oa.business.document.entity.DocSealSchemeItem;
 import com.example.oa.business.document.mapper.DocSealSchemeItemMapper;
 import com.example.oa.business.document.mapper.DocSealSchemeMapper;
+import com.example.oa.business.document.support.PdfPages;
 import com.example.oa.common.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,11 +20,10 @@ import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.file.Files;
-import org.apache.pdfbox.Loader;
-import org.apache.pdfbox.pdmodel.PDDocument;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -44,15 +44,27 @@ public class SealSchemeService {
     private final FileStorageService fileStorageService;
     private final DocumentAccessGuard accessGuard;
 
+    /** 骑缝方向：普通章 / 跨右缘（page + page+1）/ 跨左缘（page-1 + page） */
+    public enum RidgeSide {
+        NONE, RIGHT, LEFT
+    }
+
     /** 方案里的一个章（接口层入参） */
     public record ItemInput(Long sealId, Integer page, BigDecimal xPct, BigDecimal yPct,
                             BigDecimal diameterPct, BigDecimal diameterMm, BigDecimal opacity,
-                            Boolean ridge) {
+                            Boolean ridge, String ridgeSide) {
+
+        /** 兼容 B04 及更早的调用方：只有旧 ridge 布尔 */
+        public ItemInput(Long sealId, Integer page, BigDecimal xPct, BigDecimal yPct,
+                         BigDecimal diameterPct, BigDecimal diameterMm, BigDecimal opacity,
+                         Boolean ridge) {
+            this(sealId, page, xPct, yPct, diameterPct, diameterMm, opacity, ridge, null);
+        }
 
         /** 兼容 B03 及更早的调用方：不传 ridge 就是普通条目 */
         public ItemInput(Long sealId, Integer page, BigDecimal xPct, BigDecimal yPct,
                          BigDecimal diameterPct, BigDecimal diameterMm, BigDecimal opacity) {
-            this(sealId, page, xPct, yPct, diameterPct, diameterMm, opacity, null);
+            this(sealId, page, xPct, yPct, diameterPct, diameterMm, opacity, null, null);
         }
     }
 
@@ -134,15 +146,36 @@ public class SealSchemeService {
             item.setDiameterMm(in.diameterMm());
             item.setDiameterPct(diameterPctOf(in.diameterPct(), in.diameterMm()));
             item.setOpacity(in.opacity() == null ? BigDecimal.ONE : in.opacity());
-            // 只允许 0/1；null 当普通条目
-            int ridge = Boolean.TRUE.equals(in.ridge()) ? 1 : 0;
-            if (ridge == 1 && (in.page() == null || in.page() < 1)) {
+            RidgeSide side = sideOf(in.ridgeSide(), in.ridge());
+            int page = item.getPage();
+            if (side == RidgeSide.RIGHT && page < 1) {
                 throw new BusinessException("骑缝章的页码必须从 1 开始");
             }
-            item.setRidge(ridge);
+            if (side == RidgeSide.LEFT && page < 2) {
+                throw new BusinessException("左骑缝需要第 " + (page - 1) + " 页，当前是第 " + page + " 页");
+            }
+            item.setRidgeSide(side.name());
+            // ridge 只为兼容旧数据/旧查询保留，方向以 ridgeSide 为准
+            item.setRidge(side == RidgeSide.NONE ? 0 : 1);
             out.add(item);
         }
         return out;
+    }
+
+    /** 旧 ridge 布尔 + 新 ridgeSide 字符串统一成一个方向；非法值直接拒绝 */
+    private RidgeSide sideOf(String ridgeSide, Boolean legacyRidge) {
+        if (ridgeSide == null || ridgeSide.isBlank()) {
+            return Boolean.TRUE.equals(legacyRidge) ? RidgeSide.RIGHT : RidgeSide.NONE;
+        }
+        try {
+            return RidgeSide.valueOf(ridgeSide.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException("ridgeSide 只能是 NONE/RIGHT/LEFT，当前是 " + ridgeSide);
+        }
+    }
+
+    private RidgeSide sideOf(DocSealSchemeItem item) {
+        return sideOf(item.getRidgeSide(), Integer.valueOf(1).equals(item.getRidge()));
     }
 
     /** 百分比直径的口径：有 pct 就用 pct；否则按 mm（缺省 42mm）折算到 210mm 页宽 */
@@ -190,28 +223,22 @@ public class SealSchemeService {
                 ? item.getDiameterMm()
                 : item.getDiameterPct().multiply(PAGE_W_MM).divide(HUNDRED, 6, RoundingMode.HALF_UP);
         BigDecimal hMm = wMm.multiply(aspectOf(seal));
-        if (isRidge(item)) {
+        RidgeSide side = sideOf(item);
+        if (side != RidgeSide.NONE) {
+            // 两半同 y、同宽、不留缝：RIGHT 露在 page 右缘 + page+1 左缘；LEFT 露在 page 左缘 + page-1 右缘
             BigDecimal half = wMm.divide(BigDecimal.valueOf(2), 6, RoundingMode.HALF_UP);
+            int cut = side == RidgeSide.RIGHT ? item.getPage() : item.getPage() - 1;
             return List.of(
-                    new Rect(item.getPage(), seal.getName(),
-                            PAGE_W_MM.subtract(half), yMm, half, hMm),
-                    new Rect(item.getPage() + 1, seal.getName(),
-                            BigDecimal.ZERO, yMm, half, hMm));
+                    new Rect(cut, seal.getName(), PAGE_W_MM.subtract(half), yMm, half, hMm),
+                    new Rect(cut + 1, seal.getName(), BigDecimal.ZERO, yMm, half, hMm));
         }
         BigDecimal xMm = item.getPosX().multiply(PAGE_W_MM).divide(HUNDRED, 6, RoundingMode.HALF_UP);
         return List.of(new Rect(item.getPage(), seal.getName(), xMm, yMm, wMm, hMm));
     }
 
-    private boolean isRidge(DocSealSchemeItem item) {
-        return Integer.valueOf(1).equals(item.getRidge());
-    }
-
+    /** 页数实现只有一份，在 {@link PdfPages}（预览接口也用它） */
     private int pageCountOf(byte[] pdf) {
-        try (PDDocument doc = Loader.loadPDF(pdf)) {
-            return doc.getNumberOfPages();
-        } catch (Exception e) {
-            throw new BusinessException("读取 PDF 页数失败: " + e.getMessage());
-        }
+        return PdfPages.count(pdf);
     }
 
     /** 图高 / 图宽：方形章是 1，长方形按图片真实比例 */
@@ -258,8 +285,9 @@ public class SealSchemeService {
             BigDecimal wMm = item.getDiameterMm() != null ? item.getDiameterMm() : seal.getWidthMm();
             BigDecimal hMm = item.getDiameterMm() != null ? item.getDiameterMm() : seal.getHeightMm();
             int page = item.getPage() == null ? 1 : item.getPage();
-            if (isRidge(item)) {
-                // 骑缝：第 page 页右缘露左半，第 page+1 页左缘露右半
+            RidgeSide side = sideOf(item);
+            if (side == RidgeSide.RIGHT) {
+                // 骑缝（右）：第 page 页右缘露左半，第 page+1 页左缘露右半
                 if (page < 1) {
                     throw new BusinessException("骑缝章的页码必须从 1 开始");
                 }
@@ -270,6 +298,19 @@ public class SealSchemeService {
                 pdf = stampService.stampClipped(pdf, sealService.imageOf(seal), page, item.getPosY(),
                         wMm, hMm, item.getDiameterPct(), item.getOpacity(), StampService.Half.LEFT);
                 pdf = stampService.stampClipped(pdf, sealService.imageOf(seal), page + 1, item.getPosY(),
+                        wMm, hMm, item.getDiameterPct(), item.getOpacity(), StampService.Half.RIGHT);
+            } else if (side == RidgeSide.LEFT) {
+                // 骑缝（左）：第 page 页左缘露右半，第 page-1 页右缘露左半
+                if (page - 1 < 1) {
+                    throw new BusinessException("左骑缝需要第 " + (page - 1) + " 页，当前是第 " + page + " 页");
+                }
+                if (page > totalPages) {
+                    throw new BusinessException("左骑缝需要第 " + (page - 1) + " 页和第 " + page
+                            + " 页，文档只有 " + totalPages + " 页");
+                }
+                pdf = stampService.stampClipped(pdf, sealService.imageOf(seal), page - 1, item.getPosY(),
+                        wMm, hMm, item.getDiameterPct(), item.getOpacity(), StampService.Half.LEFT);
+                pdf = stampService.stampClipped(pdf, sealService.imageOf(seal), page, item.getPosY(),
                         wMm, hMm, item.getDiameterPct(), item.getOpacity(), StampService.Half.RIGHT);
             } else {
                 pdf = stampService.stamp(pdf, sealService.imageOf(seal), page,
@@ -294,6 +335,10 @@ public class SealSchemeService {
             }
             if (item.getRidge() == null) {
                 item.setRidge(0);
+            }
+            // 存量行只有 ridge（迁移前）或 ridge_side 为空：统一补齐方向，前端只认 ridgeSide
+            if (item.getRidgeSide() == null || item.getRidgeSide().isBlank()) {
+                item.setRidgeSide(sideOf(item.getRidgeSide(), Integer.valueOf(1).equals(item.getRidge())).name());
             }
         }
         Map<String, Object> body = new LinkedHashMap<>();

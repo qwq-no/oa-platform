@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
 
@@ -40,6 +41,16 @@ public class DocSealSchemeItem {
 
     private BigDecimal opacity;
 
-    /** 1 = 骑缝章：本章跨 page 与 page+1 的页缝，两页各显示一半 */
+    /** 1 = 骑缝章（兼容旧字段）：具体方向看 {@link #ridgeSide}。对外 JSON 只暴露 ridgeSide */
+    @JsonIgnore
     private Integer ridge;
+
+    /**
+     * 骑缝方向：NONE 普通章 / RIGHT 跨 page 右缘与 page+1 左缘 / LEFT 跨 page 左缘与 page-1 右缘。
+     * <p>
+     * 与旧 {@code ridge} 双写：0/1 由本字段推导，老数据只有 ridge=1 时按 RIGHT 处理。
+     */
+    @JsonProperty("ridgeSide")
+    @TableField("ridge_side")
+    private String ridgeSide;
 }

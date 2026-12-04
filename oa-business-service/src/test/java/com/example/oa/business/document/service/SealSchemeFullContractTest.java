@@ -60,9 +60,9 @@ class SealSchemeFullContractTest {
         scheme.setSortNo(2);
         when(schemeMapper.selectList(any())).thenReturn(List.of(scheme));
 
-        // 条目 22 故意是"存量行"：diameterPct 为 null，靠 view() 补成 20.000
-        DocSealSchemeItem normal = item(21L, "70.480", "79.120", new BigDecimal("20.000"), 0);
-        DocSealSchemeItem ridge = item(22L, "44.000", "60.000", null, 1);
+        // 条目 22 故意是"存量行"：diameterPct 为 null，靠 view() 补成 20.000；ridgeSide 直接给 RIGHT
+        DocSealSchemeItem normal = item(21L, "70.480", "79.120", new BigDecimal("20.000"), "NONE");
+        DocSealSchemeItem ridge = item(22L, "44.000", "60.000", null, "RIGHT");
         when(itemMapper.selectList(any())).thenReturn(List.of(normal, ridge));
 
         List<Map<String, Object>> result = service.list(12L);
@@ -70,7 +70,7 @@ class SealSchemeFullContractTest {
         return mapper.valueToTree(result.get(0));
     }
 
-    private DocSealSchemeItem item(long id, String xPct, String yPct, BigDecimal diameterPct, Integer ridge) {
+    private DocSealSchemeItem item(long id, String xPct, String yPct, BigDecimal diameterPct, String ridgeSide) {
         DocSealSchemeItem it = new DocSealSchemeItem();
         it.setId(id);
         it.setSchemeId(7L);
@@ -81,7 +81,7 @@ class SealSchemeFullContractTest {
         it.setDiameterPct(diameterPct);
         it.setDiameterMm(new BigDecimal("42.0"));
         it.setOpacity(new BigDecimal("0.9"));
-        it.setRidge(ridge);
+        it.setRidgeSide(ridgeSide);
         return it;
     }
 
@@ -100,7 +100,7 @@ class SealSchemeFullContractTest {
         for (JsonNode item : actual.get("items")) {
             assertThat(ContractJson.keys(item)).containsExactly(
                     "diameterMm", "diameterPct", "id", "opacity", "page",
-                    "ridge", "schemeId", "sealId", "xPct", "yPct");
+                    "ridgeSide", "schemeId", "sealId", "xPct", "yPct");
         }
     }
 
@@ -119,7 +119,7 @@ class SealSchemeFullContractTest {
 
         assertThat(item.get("diameterPct").isNull()).isFalse();
         assertThat(ContractJson.normalize(item.get("diameterPct"))).isEqualTo("20");
-        assertThat(ContractJson.normalize(item.get("ridge"))).isEqualTo("0");
+        assertThat(ContractJson.normalize(item.get("ridgeSide"))).isEqualTo("NONE");
     }
 
     @Test
