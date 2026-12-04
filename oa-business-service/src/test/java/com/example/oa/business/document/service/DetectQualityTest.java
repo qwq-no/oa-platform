@@ -58,7 +58,7 @@ class DetectQualityTest {
         when(fileStorage.pathOf(any())).thenReturn(FIXTURE);
 
         DocFieldDictMapper dictMapper = mock(DocFieldDictMapper.class);
-        when(dictMapper.selectList(any())).thenReturn(List.of(
+        when(dictMapper.selectByTemplateId(any())).thenReturn(List.of(
                 dict("CONTRACT", "合同编号", "contractNo", "[\"合同编号\",\"合同号\"]"),
                 dict("BL", "船名", "vessel", "[\"Ocean Vessel\",\"Vessel\"]")));
 

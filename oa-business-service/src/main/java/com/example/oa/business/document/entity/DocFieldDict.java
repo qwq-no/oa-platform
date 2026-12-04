@@ -19,6 +19,15 @@ public class DocFieldDict {
     @TableId(type = IdType.AUTO)
     private Long id;
 
+    /**
+     * 所属模板；{@code null} = 种子行（供新建模板复制，不参与任何模板的匹配）。
+     * <p>
+     * B25 起字典按模板隔离：别名有语境，同一个词在不同文件里近义词不同。
+     * 唯一键为 {@code (template_id, field_key)}。
+     */
+    private Long templateId;
+
+    /** 单据类型：保留作历史/种子归类，不再参与匹配（匹配只看 templateId）。 */
     private String docType;
     private String fieldKey;
     private String label;

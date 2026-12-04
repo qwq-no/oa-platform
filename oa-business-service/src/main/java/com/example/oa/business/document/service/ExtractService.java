@@ -115,7 +115,7 @@ public class ExtractService {
             }
             List<GridTable> tables = model.getTables();
 
-            Map<String, DocFieldDict> dict = loadDict(docType);
+            Map<String, DocFieldDict> dict = loadDict(templateId);
             List<String> fieldKeys = requiredFieldKeys(template);
             List<FieldSpec> specs = buildSpecs(fieldKeys, dict);
 
@@ -249,7 +249,7 @@ public class ExtractService {
                 .eq(DocExtractResult::getTaskId, task.getId())
                 .orderByAsc(DocExtractResult::getId));
 
-        Map<String, DocFieldDict> dict = loadDict(task.getDocType());
+        Map<String, DocFieldDict> dict = loadDict(task.getTemplateId());
 
         ExtractResultVO vo = new ExtractResultVO();
         vo.setTaskId(task.getId());
@@ -396,9 +396,9 @@ public class ExtractService {
         return new ArrayList<>(keys);
     }
 
-    private Map<String, DocFieldDict> loadDict(String docType) {
-        List<DocFieldDict> list = fieldDictMapper.selectList(new LambdaQueryWrapper<DocFieldDict>()
-                .eq(DocFieldDict::getDocType, docType));
+    private Map<String, DocFieldDict> loadDict(Long templateId) {
+        // B25：字典按模板取；种子行（template_id IS NULL）只供复制，不参与抽取
+        List<DocFieldDict> list = fieldDictMapper.selectByTemplateId(templateId);
         Map<String, DocFieldDict> map = new LinkedHashMap<>();
         list.forEach(d -> map.put(DirectionResolver.normalizeKey(d.getFieldKey()), d));
         return map;

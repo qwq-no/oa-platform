@@ -68,7 +68,7 @@ public class TemplateDetectService {
     public List<DocLayoutField> detect(Long templateId) throws Exception {
         DocTemplate template = templateService.require(templateId);
         DocFile file = fileStorageService.require(template.getDocxFileId());
-        Map<String, String> labelToKey = loadLabelIndex();
+        Map<String, String> labelToKey = loadLabelIndex(templateId);
 
         byte[] bytes;
         try (InputStream in = Files.newInputStream(fileStorageService.pathOf(file))) {
@@ -599,13 +599,15 @@ public class TemplateDetectService {
         return text;
     }
     /**
-     * 字段字典（全局一张表，不再按 docType 过滤）。
+     * 字段字典（B25：按模板取，一个模板一个字典）。
      * <p>
-     * 字段在模板之间是重复的，按类型切只会让命中率下降；索引同时收中文键与别名（synonyms）。
+     * 别名有语境：同一个词在不同文件里近义词不同，所以只认本模板的字典行
+     * （{@code template_id = templateId}）；{@code template_id IS NULL} 的种子行不参与匹配。
+     * 索引同时收中文标签与别名（synonyms）。
      */
-    private Map<String, String> loadLabelIndex() {
+    private Map<String, String> loadLabelIndex(Long templateId) {
         Map<String, String> index = new LinkedHashMap<>();
-        List<DocFieldDict> list = fieldDictMapper.selectList(new LambdaQueryWrapper<>());
+        List<DocFieldDict> list = fieldDictMapper.selectByTemplateId(templateId);
         for (DocFieldDict dict : list) {
             put(index, dict.getLabel(), dict.getFieldKey());
             for (String synonym : parseSynonyms(dict.getSynonyms())) {

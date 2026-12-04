@@ -8,8 +8,10 @@ import com.example.oa.business.document.extract.model.GridTable;
 import com.example.oa.business.document.entity.DocTemplate;
 import com.example.oa.business.document.service.FileStorageService;
 import com.example.oa.business.document.service.LayoutService;
+import com.example.oa.business.document.service.DocFieldDictService;
 import com.example.oa.business.document.service.TemplateDetectService;
 import com.example.oa.business.document.service.TemplateService;
+import com.example.oa.business.document.vo.DictCopyResultVO;
 import com.example.oa.business.document.vo.FileVO;
 import com.example.oa.common.annotation.RequirePermission;
 import com.example.oa.common.result.Result;
@@ -48,6 +50,7 @@ public class DocumentLayoutController {
     private final FileStorageService fileStorageService;
     private final DocGridParser gridParser;
     private final TemplateDetectService detectService;
+    private final DocFieldDictService dictService;
 
     /** 当前模板的绑定列表 */
     @RequirePermission("document:use")
@@ -76,6 +79,34 @@ public class DocumentLayoutController {
     public Result<Void> delete(@PathVariable Long id) {
         layoutService.delete(id);
         return Result.success();
+    }
+
+    /**
+     * 从源模板复制字典到本模板（B25）。
+     * <p>
+     * 逐条确认：{@code selectedIds} 是用户勾中的源行 id；{@code confirm=true} 才执行，
+     * 少了 confirm 会被拒（这是任务书要求的"需要用户点一次同意"）。
+     */
+    @RequirePermission("document:extract")
+    @PostMapping("/templates/{templateId}/dict/copy-from/{sourceId}")
+    public Result<DictCopyResultVO> copyDict(@PathVariable Long templateId,
+                                             @PathVariable Long sourceId,
+                                             @RequestBody(required = false) Map<String, Object> body) {
+        Map<String, Object> payload = body == null ? Map.of() : body;
+        List<Long> selectedIds = new ArrayList<>();
+        if (payload.get("selectedIds") instanceof List<?> raw) {
+            for (Object item : raw) {
+                if (item instanceof Number number) {
+                    selectedIds.add(number.longValue());
+                } else if (item != null && !String.valueOf(item).isBlank()) {
+                    selectedIds.add(Long.valueOf(String.valueOf(item).trim()));
+                }
+            }
+        }
+        Object confirm = payload.get("confirm");
+        boolean confirmed = Boolean.TRUE.equals(confirm)
+                || (confirm != null && "true".equalsIgnoreCase(String.valueOf(confirm).trim()));
+        return Result.success(dictService.copyFrom(templateId, sourceId, selectedIds, confirmed));
     }
 
     /** 模板底稿的网格：所有单元格的 t/r/c 与文本，供前端点选绑定 */

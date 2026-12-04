@@ -55,7 +55,7 @@ class TemplateDetectGeoTest {
             when(fileStorage.pathOf(any())).thenReturn(temp);
 
             DocFieldDictMapper dictMapper = mock(DocFieldDictMapper.class);
-            when(dictMapper.selectList(any())).thenReturn(List.of());
+            when(dictMapper.selectByTemplateId(any())).thenReturn(List.of());
 
             AiKeySuggester suggester = mock(AiKeySuggester.class);
             when(suggester.suggest(any())).thenReturn(java.util.Map.of());

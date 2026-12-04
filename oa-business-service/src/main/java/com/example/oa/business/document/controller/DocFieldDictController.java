@@ -19,6 +19,9 @@ import java.util.Map;
 
 /**
  * 字段字典维护（HTTP 层：只管入参与 Result 包装，规则在 {@link DocFieldDictService}）。
+ * <p>
+ * B25 起字典属于模板：{@code templateId} 优先，{@code docType} 只为兼容旧前端而保留
+ * （读的是种子行；两个都不给就报错）。
  */
 @RestController
 @RequestMapping("/document/field-dict")
@@ -29,8 +32,9 @@ public class DocFieldDictController {
 
     @GetMapping
     @RequirePermission("document:extract")
-    public Result<List<DocFieldDict>> list(@RequestParam String docType) {
-        return Result.success(dictService.list(docType));
+    public Result<List<DocFieldDict>> list(@RequestParam(required = false) Long templateId,
+                                           @RequestParam(required = false) String docType) {
+        return Result.success(dictService.list(templateId, docType));
     }
 
     @PostMapping

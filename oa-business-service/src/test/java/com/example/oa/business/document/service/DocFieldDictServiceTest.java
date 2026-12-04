@@ -2,6 +2,8 @@ package com.example.oa.business.document.service;
 
 import com.example.oa.business.document.entity.DocFieldDict;
 import com.example.oa.business.document.mapper.DocFieldDictMapper;
+import com.example.oa.business.document.mapper.DocLayoutFieldMapper;
+import com.example.oa.business.document.mapper.DocTemplateMapper;
 import com.example.oa.common.exception.BusinessException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -28,12 +30,16 @@ import static org.mockito.Mockito.when;
 class DocFieldDictServiceTest {
 
     private DocFieldDictMapper dictMapper;
+    private DocTemplateMapper templateMapper;
+    private DocLayoutFieldMapper layoutFieldMapper;
     private DocFieldDictService service;
 
     @BeforeEach
     void setUp() {
         dictMapper = Mockito.mock(DocFieldDictMapper.class);
-        service = new DocFieldDictService(dictMapper, new ObjectMapper());
+        templateMapper = Mockito.mock(DocTemplateMapper.class);
+        layoutFieldMapper = Mockito.mock(DocLayoutFieldMapper.class);
+        service = new DocFieldDictService(dictMapper, templateMapper, layoutFieldMapper, new ObjectMapper());
     }
 
     @Test
@@ -83,8 +89,10 @@ class DocFieldDictServiceTest {
 
     @Test
     void 新建字段时键名小写且排到同类型最后() {
-        when(dictMapper.selectOne(any())).thenReturn(null);
-        when(dictMapper.selectCount(any())).thenReturn(2L);
+        // B25 起不带 templateId 的写法落"种子行"（template_id IS NULL），按 docType 唯一
+        when(dictMapper.selectSeedByDocTypeAndKey("invoice", "pol")).thenReturn(null);
+        when(dictMapper.selectSeedsByDocType("invoice")).thenReturn(List.of(
+                new DocFieldDict(), new DocFieldDict()));
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("docType", " invoice ");
@@ -97,6 +105,7 @@ class DocFieldDictServiceTest {
         verify(dictMapper).insert(captor.capture());
         assertThat(captor.getValue().getDocType()).isEqualTo("invoice");
         assertThat(captor.getValue().getFieldKey()).isEqualTo("pol");
+        assertThat(captor.getValue().getTemplateId()).isNull();
         // 别名去重后只剩一条
         assertThat(saved.getSynonyms()).isEqualTo("[\"port of loading\",\"pol\"]");
         assertThat(saved.getSortNo()).isEqualTo(3);

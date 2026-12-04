@@ -60,7 +60,7 @@ class DetectAiSuggestTest {
         when(fileStorage.pathOf(any())).thenReturn(docx);
 
         DocFieldDictMapper dictMapper = mock(DocFieldDictMapper.class);
-        when(dictMapper.selectList(any())).thenReturn(dicts);
+        when(dictMapper.selectByTemplateId(any())).thenReturn(dicts);
 
         AnchorGeoLocator geo = mock(AnchorGeoLocator.class);
         when(geo.locate(any(), anyList(), anyString())).thenReturn(0);
