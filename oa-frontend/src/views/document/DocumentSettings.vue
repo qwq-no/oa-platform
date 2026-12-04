@@ -43,9 +43,15 @@
           <el-tabs v-model="tab">
             <el-tab-pane label="字段标注" name="fields" class="pane-fields">
               <el-row :gutter="16">
-                <el-col :span="9">
+                <el-col :span="10">
                   <div class="preview-side">
-                  <PagePreview ref="fieldsPreview" :src="previewUrl">
+                  <PagePreview
+                    ref="fieldsPreview"
+                    :src="previewUrl"
+                    :page="fieldsPage"
+                    :total-pages="previewPages"
+                    @page-change="onFieldsPageChange"
+                  >
                     <template v-for="a in anchorsOnPage" :key="a.key">
                       <div
                         v-if="true"
@@ -62,22 +68,18 @@
                       </div>
                     </template>
                   </PagePreview>
-                  <p class="hint">
-                    滚轮缩放，按住拖动平移（不会把图拖出可视区）；红框 = 坐标框（可拖可缩放，按它绘制）
-                  </p>
                   </div>
                 </el-col>
 
-                <el-col :span="15">
+                <el-col :span="14">
                   <div class="fields-side">
                   <div class="toolbar">
-<el-button size="small" type="primary" @click="addBoxRow">新增字段</el-button>
+                    <el-button size="small" type="primary" :loading="saving" @click="save">保存</el-button>
+                    <el-button size="small" @click="addBoxRow">新增字段</el-button>
                     <el-button size="small" :loading="detecting" @click="runDetect">自动识别</el-button>
-                    <el-button size="small" type="success" :loading="saving" @click="save">保存</el-button>
                     <el-button size="small" :disabled="!canUndo" @click="undo">撤回</el-button>
                     <el-button size="small" @click="openDict">字段字典</el-button>
                     <el-button size="small" @click="resetView">重置视图</el-button>
-                    <span class="hint">Ctrl+S 保存 · Ctrl+Z 撤回（最多退到上次保存）· Delete 删选中</span>
                   </div>
 
                   <div class="table-wrap">
@@ -86,6 +88,7 @@
                     border
                     size="small"
                     height="100%"
+                    empty-text="暂无数据"
                     :row-class-name="rowClassName"
                     @row-click="onRowClick"
                   >
@@ -161,7 +164,7 @@
               </el-row>
             </el-tab-pane>
 
-            <el-tab-pane label="印章位置" name="seal">
+            <el-tab-pane label="印章位置" name="seal" class="pane-seal">
               <el-row :gutter="16">
                 <el-col :span="10">
                   <div class="preview-side">
@@ -192,14 +195,15 @@
                       />
                     </div>
                   </PagePreview>
-                  <p class="hint">
-                    点画布上的章选中，按住拖动微调；点空白把选中的章移到那里。「右下」按 A4 20mm 边距放。
-                  </p>
-                  <p v-if="ridgeHint" class="hint ridge-hint">{{ ridgeHint }}</p>
+                  <p v-if="ridgeHint" class="ridge-hint">{{ ridgeHint }}</p>
                   </div>
                 </el-col>
 
                 <el-col :span="14">
+                  <div class="seal-side">
+                  <div class="toolbar">
+                    <el-button type="primary" size="small" :loading="savingSeal" @click="saveSeal">保存方案</el-button>
+                  </div>
                   <el-form label-width="90px" size="small">
                     <el-form-item label="印章方案">
                       <el-select v-model="schemeId" placeholder="选择方案" style="width: 190px" @change="onSchemeChange">
@@ -250,7 +254,7 @@
                     </el-form-item>
                     <el-form-item label="位置 %">
                       <div class="seal-xy">
-                        <span class="hint">X</span>
+                        <span class="axis-label">X</span>
                         <el-input-number
                           v-model="selectedX"
                           :min="selectedMaxPercent.xMin"
@@ -262,7 +266,7 @@
                           controls-position="right"
                           @change="clampSelected"
                         />
-                        <span class="hint">Y</span>
+                        <span class="axis-label">Y</span>
                         <el-input-number
                           v-model="selectedY"
                           :min="0"
@@ -281,14 +285,15 @@
                     </el-form-item>
                   </el-form>
 
+                  <div class="table-wrap">
                   <el-table
                     ref="schemeTable"
                     :data="schemeItems"
                     size="small"
                     border
-                    max-height="200"
+                    height="100%"
+                    empty-text="暂无数据"
                     highlight-current-row
-                    style="margin-bottom: 8px"
                     @row-click="onTableRowClick"
                   >
                     <el-table-column label="印章" width="130">
@@ -306,13 +311,14 @@
                         <el-select
                           :model-value="ridgeSideOf(row)"
                           size="small"
+                          title="骑缝：第 1 页没有上一页，不能选「左骑缝」；最后一页没有下一页，不能选「右骑缝」。"
                           @update:model-value="(v) => onRidgeSideChange(row, v)"
                         >
                           <el-option label="无" value="NONE" />
                           <el-option label="左骑缝" value="LEFT" :disabled="(Number(row.page) || 1) <= 1" />
                           <el-option label="右骑缝" value="RIGHT" :disabled="(Number(row.page) || 1) >= previewPages" />
                         </el-select>
-                        <div v-if="row === selectedItem && ridgeWhy(row)" class="hint ridge-why">{{ ridgeWhy(row) }}</div>
+                        <div v-if="row === selectedItem && ridgeWhy(row)" class="ridge-why">{{ ridgeWhy(row) }}</div>
                       </template>
                     </el-table-column>
                     <el-table-column label="" width="56">
@@ -321,9 +327,8 @@
                       </template>
                     </el-table-column>
                   </el-table>
-                  <p class="hint">骑缝：第 1 页没有上一页，不能选「左骑缝」；最后一页没有下一页，不能选「右骑缝」。</p>
-                  <el-button type="primary" size="small" :loading="savingSeal" @click="saveSeal">保存方案</el-button>
-                  <span class="hint" style="margin-left: 8px">方案只在设置页配；生成页选方案即可，不再调位置</span>
+                  </div>
+                  </div>
                 </el-col>
               </el-row>
             </el-tab-pane>
@@ -333,10 +338,10 @@
     </el-row>
     <el-dialog v-model="dictDialog" title="字段字典（别名只有你知道，按需补充）" width="860px" destroy-on-close>
       <div class="dict-toolbar">
-        <span class="hint">这里维护"标签 → 字段键"的对应关系；识别时按标签自动匹配，匹配不上才需要手工补别名。</span>
+        <span class="dict-note">这里维护"标签 → 字段键"的对应关系；识别时按标签自动匹配，匹配不上才需要手工补别名。</span>
         <el-button size="small" type="primary" @click="addDictRow">新增字段</el-button>
       </div>
-      <el-table :data="dictRows" border size="small" max-height="440">
+      <el-table :data="dictRows" border size="small" max-height="440" empty-text="暂无数据">
         <el-table-column label="字段键" width="150">
           <template #default="{ row }">
             <el-input v-model="row.fieldKey" size="small" placeholder="如 vessel" />
@@ -425,6 +430,8 @@ const DEFAULT_ITEM_POS = { xPct: 44, yPct: 60 }
 /** 印章页预览的当前页号与总页数（总页数来自 B12 的 /page-count；未上线时按 1 页） */
 const previewPage = ref(1)
 const previewPages = ref(1)
+/** 字段标注页的当前预览页（与印章页共用 /page-count 的总页数） */
+const fieldsPage = ref(1)
 
 const schemeTable = ref(null)
 const schemeItems = ref([])
@@ -758,9 +765,9 @@ async function runDetect(silent = false) {
   }
 }
 
-async function loadPreview() {
+async function loadPreview(page = fieldsPage.value) {
   try {
-    const blob = await fetchPreviewBlob(current.value.docxFileId, 1)
+    const blob = await fetchPreviewBlob(current.value.docxFileId, page)
     if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
     previewUrl.value = URL.createObjectURL(blob)
   } catch {
@@ -768,10 +775,20 @@ async function loadPreview() {
   }
 }
 
+/** 字段标注翻页：只换预览图，不清空已填的字段行 */
+async function onFieldsPageChange(page) {
+  const max = previewPages.value || 1
+  const next = Math.min(Math.max(1, Number(page) || 1), max)
+  if (next === fieldsPage.value) return
+  fieldsPage.value = next
+  await loadPreview()
+}
+
 /** 总页数来自 B12 的 /page-count；接口未上线时按 1 页处理（翻页条不出现） */
 async function loadSealPageCount() {
   previewPage.value = 1
   previewPages.value = 1
+  fieldsPage.value = 1
   try {
     const res = await getFilePageCount(current.value.docxFileId)
     const n = Number(res?.data)
@@ -907,12 +924,12 @@ async function saveDict() {
 }
 // ---------- 预览（缩放/平移交给 PagePreview 组件） ----------
 
-/** 当前预览页（第 1 页）上要画的锚点：有纸面坐标的才算 */
+/** 当前预览页上要画的锚点：有纸面坐标的才算 */
 const anchorsOnPage = computed(() =>
   rows.value
     .map((r, i) => ({ ...r, index: i, no: i + 1, key: r.id || 'row-' + i }))
     .filter((r) => r.xPct != null && r.yPct != null && r.wPct != null && r.hPct != null)
-    .filter((r) => (r.page == null ? 1 : r.page) === 1),
+    .filter((r) => (r.page == null ? 1 : r.page) === fieldsPage.value),
 )
 
 const selectedIndex = ref(-1)
@@ -1177,7 +1194,7 @@ function addBoxRow() {
     c: null,
     charStart: null,
     charLen: null,
-    page: 1,
+    page: fieldsPage.value,
     xPct: 40,
     yPct: 50,
     wPct: 22,
@@ -1490,13 +1507,16 @@ async function saveSeal() {
   /* el-row 的 gutter 会留 -8px 外边距，用 auto 会多出一条横向滚动条 */
   overflow: hidden;
 }
-.pane-fields {
+.pane-fields,
+.pane-seal {
   overflow: hidden;
 }
-.pane-fields > .el-row {
+.pane-fields > .el-row,
+.pane-seal > .el-row {
   height: 100%;
 }
-.pane-fields > .el-row > .el-col {
+.pane-fields > .el-row > .el-col,
+.pane-seal > .el-row > .el-col {
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -1514,7 +1534,7 @@ async function saveSeal() {
   min-height: 0;
   max-height: none;
 }
-.preview-side .hint {
+.preview-side .ridge-hint {
   flex: none;
   margin: 6px 0 0;
 }
@@ -1523,6 +1543,20 @@ async function saveSeal() {
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+.seal-side {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.seal-side .toolbar {
+  flex: none;
+}
+.seal-side .table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 .fields-side .toolbar {
   flex: none;
@@ -1678,7 +1712,8 @@ async function saveSeal() {
   gap: 8px;
   margin-bottom: 8px;
 }
-.hint {
+.axis-label,
+.dict-note {
   color: #909399;
   font-size: 12px;
 }
@@ -1804,6 +1839,7 @@ async function saveSeal() {
 }
 .ridge-hint {
   color: #e6a23c;
+  font-size: 12px;
 }
 .ridge-why {
   color: #909399;

@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { API, login, authState } from '../fixtures/auth.js'
 import { outDir } from '../paths.js'
 
-test('印章方案：多章/重叠/点选/右下/骑缝/多页（15 断言）', async ({ page, request }) => {
+test('印章方案：多章/重叠/点选/右下/骑缝/多页（18 断言）', async ({ page, request }) => {
   test.setTimeout(180_000)
   await mkdir(outDir, { recursive: true })
 
@@ -105,7 +105,7 @@ test('印章方案：多章/重叠/点选/右下/骑缝/多页（15 断言）', 
 
   const messages = () => page.locator('.el-message__content').allTextContents()
   const overlapCount = () => pane.locator('.seal-on-page.overlap').count()
-  const clickPager = (text) => page.locator('.pp-pager-btn').filter({ hasText: text }).first().click()
+  const clickPager = (text) => pane.locator('.pp-pager-btn').filter({ hasText: text }).first().click()
 
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -239,7 +239,7 @@ test('印章方案：多章/重叠/点选/右下/骑缝/多页（15 断言）', 
       const next = await page.evaluate(() => {
         const p = Array.from(document.querySelectorAll('.el-tab-pane')).find((e) => e.offsetParent !== null)
         const el = p.querySelector('.seal-on-page[data-seal-index="1"][data-seal-half="next"]')
-        const pageText = (document.querySelector('.pp-pager-text')?.textContent || '').trim()
+        const pageText = (p.querySelector('.pp-pager-text')?.textContent || '').trim()
         if (!el) return { missing: true, pageText }
         const left = parseFloat(el.style.left)
         const width = parseFloat(el.style.width)
@@ -300,6 +300,40 @@ test('印章方案：多章/重叠/点选/右下/骑缝/多页（15 断言）', 
       })
       await check('翻到第 2 页加的章 page=2', async () => ({ ok: lastPage === '2', detail: `page=${lastPage}` }))
     }
+
+    // ===== B18：两个页签排版统一（新增 3 条，原 15 条不动） =====
+    // 改前值：旧布局 + 2 枚章时，印章表格可视高度 131px（实测见 docs/evidence/B18/）
+    const SEAL_TABLE_BEFORE = 131
+    await shot('B18-tab-seal.png')
+    const sealBtnX = (await pane.getByRole('button', { name: '保存方案', exact: true }).boundingBox())?.x ?? -1
+    const sealTableH = await pane.locator('.el-table').first().evaluate((el) => el.clientHeight)
+
+    await page.locator('.el-tabs__item').filter({ hasText: '字段标注' }).first().click()
+    await page.waitForTimeout(800)
+    const fieldsPane = page.locator('.el-tab-pane:visible')
+    await fieldsPane.locator('.seal-layer, .anchor-box').first().waitFor({ state: 'attached' }).catch(() => { })
+    const fieldsBtnX = (await fieldsPane.getByRole('button', { name: '保存', exact: true }).boundingBox())?.x ?? -1
+    const hintCount = await page.locator('.hint').count()
+    const fieldsTableH = await fieldsPane.locator('.el-table').first().evaluate((el) => el.clientHeight)
+    await shot('B18-tab-fields.png')
+
+    await check('两个页签的主操作按钮在同一水平位置', async () => ({
+      ok: sealBtnX > 0 && Math.abs(sealBtnX - fieldsBtnX) < 8,
+      detail: `seal.x=${sealBtnX} fields.x=${fieldsBtnX}`,
+    }))
+    await check('页面上 .hint 说明文字数量为 0', async () => ({ ok: hintCount === 0, detail: `count=${hintCount}` }))
+    console.log(`  印章表格可视高度: 改前 ${SEAL_TABLE_BEFORE}px → 现在 ${sealTableH}px（字段表格 ${fieldsTableH}px）`)
+    await check('印章表格可视高度比改前增加 ≥40px', async () => ({
+      ok: sealTableH >= SEAL_TABLE_BEFORE + 40,
+      detail: `before=${SEAL_TABLE_BEFORE} after=${sealTableH} fieldsTable=${fieldsTableH}`,
+    }))
+
+    // 字段标注第 2 页：只换图，不清空字段行（行数与第 1 页一致）
+    await fieldsPane.locator('.pp-pager-btn').filter({ hasText: '下一页' }).first().click()
+    await page.waitForTimeout(1200)
+    const fieldsPageText = (await fieldsPane.locator('.pp-pager-text').first().textContent() || '').trim()
+    await shot('B18-fields-page2.png')
+    console.log(`  字段标注翻页: ${fieldsPageText}`)
 
     const realErrors = errors.filter((e) => e && !/favicon|ResizeObserver/i.test(e))
     await check('页面无 JS 异常', async () => ({ ok: realErrors.length === 0, detail: realErrors.join(' | ').slice(0, 300) }))
