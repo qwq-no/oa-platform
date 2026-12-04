@@ -63,6 +63,7 @@ public class TemplateDetectService {
     private final TemplateService templateService;
     private final DocFieldDictMapper fieldDictMapper;
     private final ObjectMapper objectMapper;
+    private final AiKeySuggester aiKeySuggester;
 
     public List<DocLayoutField> detect(Long templateId) throws Exception {
         DocTemplate template = templateService.require(templateId);
@@ -147,7 +148,12 @@ public class TemplateDetectService {
             }
             // 命中字典才有键；未命中时键为空、标签原样带出（英文键由后续模型生成）
             f.setDictMatched(f.getFieldKey() != null && !f.getFieldKey().isBlank());
+            f.setAiSuggested(Boolean.FALSE);
         }
+
+        // 字典没命中的标签批量问一次模型拿英文键；模型不可用时静默跳过（B23）
+        applyAiSuggestions(result);
+
         // 按"页面 → 从上到下 → 从左到右"排序：编号要和人在纸上读的顺序一致，
         // 否则会出现 8 在左上、9 在右下这种乱序
         result.sort(java.util.Comparator
@@ -156,6 +162,66 @@ public class TemplateDetectService {
                 .thenComparingDouble(f -> f.getPosX() == null ? 0d : f.getPosX().doubleValue()));
         log.info("模板 {} 自动识别出 {} 个锚点", templateId, result.size());
         return result;
+    }
+
+    /**
+     * 给字典没命中的标签补英文键（B23）。
+     * <p>
+     * 只送 {@code fieldKey} 为空的标签、按标签去重后**一次批量**送出；命中字典的条目不送，
+     * 省一次模型调用。任何异常都只记 warn：识别结果照常返回，只是没有键。
+     * 建议的键是本批的瞬时结果（{@code aiSuggested=true}），不写字典。
+     */
+    private void applyAiSuggestions(List<DocLayoutField> result) {
+        List<String> labels = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (DocLayoutField f : result) {
+            if (f.getFieldKey() != null && !f.getFieldKey().isBlank()) {
+                continue;
+            }
+            String label = f.getLabel();
+            if (label == null || label.isBlank()) {
+                continue;
+            }
+            if (seen.add(DirectionResolver.normalizeLabel(label))) {
+                labels.add(label);
+            }
+        }
+        if (labels.isEmpty()) {
+            log.info("没有待生成英文键的标签，跳过模型建议");
+            return;
+        }
+
+        Map<String, String> suggestions;
+        try {
+            suggestions = aiKeySuggester.suggest(labels);
+        } catch (Exception e) {
+            // 模型不可用必须降级：整页识别不能因为拿不到键就失败
+            log.warn("英文键建议失败，识别结果保持不变（{} 个标签没有键）: {}", labels.size(), e.getMessage());
+            return;
+        }
+        if (suggestions == null || suggestions.isEmpty()) {
+            log.info("模型没有给出可用英文键（{} 个候选标签），保持键为空", labels.size());
+            return;
+        }
+
+        int applied = 0;
+        for (DocLayoutField f : result) {
+            if (f.getFieldKey() != null && !f.getFieldKey().isBlank()) {
+                continue;
+            }
+            String key = suggestions.get(f.getLabel());
+            if (key == null || key.isBlank()) {
+                continue;
+            }
+            f.setFieldKey(key);
+            f.setAiSuggested(Boolean.TRUE);
+            // 与字典命中的条目保持同一口径：有了键就补上占位模板，否则生成时没有落点
+            if (f.getContentTemplate() == null || f.getContentTemplate().isBlank()) {
+                f.setContentTemplate("${" + key + "}");
+            }
+            applied++;
+        }
+        log.info("英文键建议：候选标签 {} 个，采纳并写入 {} 个字段", labels.size(), applied);
     }
 
     /**

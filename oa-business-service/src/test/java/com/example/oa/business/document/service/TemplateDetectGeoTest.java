@@ -57,13 +57,16 @@ class TemplateDetectGeoTest {
             DocFieldDictMapper dictMapper = mock(DocFieldDictMapper.class);
             when(dictMapper.selectList(any())).thenReturn(List.of());
 
+            AiKeySuggester suggester = mock(AiKeySuggester.class);
+            when(suggester.suggest(any())).thenReturn(java.util.Map.of());
+
             PdfConvertService convert = new PdfConvertService();
             setField(convert, "gotenbergUrl", "http://localhost:3000");
             setField(convert, "timeoutSeconds", 60);
 
             TemplateDetectService service = new TemplateDetectService(
                     new DocGridParser(), new BlankAnchorScanner(), new AnchorGeoLocator(convert),
-                    fileStorage, templateService, dictMapper, new ObjectMapper());
+                    fileStorage, templateService, dictMapper, new ObjectMapper(), suggester);
 
             List<DocLayoutField> fields = service.detect(1L);
 

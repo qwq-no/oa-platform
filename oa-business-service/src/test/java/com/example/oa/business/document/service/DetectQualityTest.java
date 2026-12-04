@@ -80,9 +80,13 @@ class DetectQualityTest {
         });
         when(geo.detectCellAnchors(any(), anyString())).thenReturn(List.of());
 
+        // B23：模型建议不参与本测试（离线），返回空建议，键保持为空
+        AiKeySuggester suggester = mock(AiKeySuggester.class);
+        when(suggester.suggest(anyList())).thenReturn(java.util.Map.of());
+
         TemplateDetectService service = new TemplateDetectService(
                 new DocGridParser(), new BlankAnchorScanner(), geo,
-                fileStorage, templateService, dictMapper, new ObjectMapper());
+                fileStorage, templateService, dictMapper, new ObjectMapper(), suggester);
         fields = service.detect(18L);
     }
 

@@ -87,6 +87,14 @@ public class DocLayoutField {
      */
     @TableField(exist = false)
     private Boolean dictMatched;
+
+    /**
+     * 字段键是否来自模型建议（B23）。识别层的瞬时结果，同 {@code dictMatched} 不入库。
+     * <p>
+     * 只给建议、不自动写字典：用户在设置页确认后才落库（下一批做界面）。
+     */
+    @TableField(exist = false)
+    private Boolean aiSuggested;
 }
 
 
