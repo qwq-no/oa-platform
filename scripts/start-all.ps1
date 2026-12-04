@@ -23,7 +23,21 @@ $Services = @(
 )
 
 function Test-Port([int]$Port) {
-    return [bool](Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)
+    # 真实握手：Get-NetTCPConnection 在受限环境对已监听端口返回 0 行，会误判"没起"。
+    # localhost 依次覆盖 IPv4 / IPv6（vite 只监听 [::1]），再兜底显式 127.0.0.1。
+    foreach ($hostName in @('localhost', '127.0.0.1', '::1')) {
+        $client = New-Object Net.Sockets.TcpClient
+        try {
+            if ($client.ConnectAsync($hostName, $Port).Wait(500) -and $client.Connected) {
+                return $true
+            }
+        } catch {
+            # 这个地址族不通就换下一个
+        } finally {
+            $client.Close()
+        }
+    }
+    return $false
 }
 
 function Wait-Port([int]$Port, [string]$Name, [int]$TimeoutSeconds = 120) {

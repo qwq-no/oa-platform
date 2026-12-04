@@ -3,6 +3,7 @@
 #   pwsh scripts/gate.ps1            默认档（不需要服务）
 #   pwsh scripts/gate.ps1 -E2E       加跑 端到端 + UI 脚本（需要 start-all.ps1 已起服务）
 #   pwsh scripts/gate.ps1 -SkipBuild 跳过编译轴
+#   pwsh scripts/gate.ps1 -Package   编译轴用 package（会重写 jar；服务在跑时可能撞锁）
 #
 # 每轴一行：  PASS|FAIL  轴名  数字
 # 末尾：      gate: 通过 N/M 轴，用时 Xs
@@ -10,7 +11,8 @@
 # =============================================================
 param(
     [switch]$E2E,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$Package
 )
 
 $ErrorActionPreference = 'Continue'
@@ -27,7 +29,7 @@ New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 
 function Axis($Name, $Ok, $Num) {
     $script:Axes++
-    $cn = '{0,-10}' -f $Name
+    $cn = '{0,-14}' -f $Name
     if ($Ok) {
         $script:Passed++
         Write-Host ("PASS  {0}{1}" -f $cn, $Num) -ForegroundColor Green
@@ -38,7 +40,7 @@ function Axis($Name, $Ok, $Num) {
 }
 
 function Skip($Name, $Why) {
-    Write-Host ("SKIP  {0}{1}" -f ('{0,-10}' -f $Name), $Why) -ForegroundColor Yellow
+    Write-Host ("SKIP  {0}{1}" -f ('{0,-14}' -f $Name), $Why) -ForegroundColor Yellow
 }
 
 function TailLog($Path, $Lines = 25) {
@@ -80,12 +82,16 @@ if ($E2E) { Write-Host '== 档位 ==  L2（含端到端 + UI）' -ForegroundColo
 else { Write-Host '== 档位 ==  L1（零端到端）' -ForegroundColor Cyan }
 
 # ---- 轴 1：编译 -----------------------------------------------------------
+# 默认只 compile：不写 jar，就不会在服务运行时把 jar 重命名打挂（B10 修的坑）
 if ($SkipBuild) {
     Skip '编译' '-SkipBuild'
 } else {
-    $r = RunTo 'compile' { mvn -B -q -DskipTests package }
-    if ($r.Exit -eq 0) { Axis '编译' $true 'exit=0' }
-    else { Axis '编译' $false ("exit={0}" -f $r.Exit); TailLog $r.File 30 }
+    $goal = 'compile'
+    $label = '编译(compile)'
+    if ($Package) { $goal = 'package'; $label = '编译(package)' }
+    $r = RunTo 'compile' { mvn -B -q -DskipTests $goal }
+    if ($r.Exit -eq 0) { Axis $label $true 'exit=0' }
+    else { Axis $label $false ("exit={0}" -f $r.Exit); TailLog $r.File 30 }
 }
 
 # ---- 轴 2：后端全量 -------------------------------------------------------

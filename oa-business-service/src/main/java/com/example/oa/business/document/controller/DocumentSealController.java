@@ -6,7 +6,6 @@ import com.example.oa.business.document.entity.DocSeal;
 import com.example.oa.business.document.entity.DocSealPos;
 import com.example.oa.business.document.entity.DocSealApply;
 import com.example.oa.business.document.entity.DocSigned;
-import com.example.oa.business.document.mapper.DocSignedMapper;
 import com.example.oa.business.document.service.DocumentAccessGuard;
 import com.example.oa.business.document.service.FileStorageService;
 import com.example.oa.business.document.service.SealApplyService;
@@ -78,7 +77,6 @@ public class DocumentSealController {
     private final FileStorageService fileStorageService;
     private final DocumentAccessGuard accessGuard;
     private final SealApplyService sealApplyService;
-    private final DocSignedMapper docSignedMapper;
     private final EmployeeFeignClient employeeFeignClient;
 
     // ---------- 印章 ----------
@@ -210,7 +208,7 @@ public class DocumentSealController {
         record.setSignedAt(LocalDateTime.now());
         record.setVerifyStatus(DocSigned.VALID);
         record.setCreatedAt(LocalDateTime.now());
-        docSignedMapper.insert(record);
+        signService.record(record);
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("file", fileView(saved));
@@ -224,15 +222,11 @@ public class DocumentSealController {
 
     @GetMapping("/verify/{signedId}")
     public Result<Map<String, Object>> verify(@PathVariable Long signedId) throws IOException {
-        DocSigned record = docSignedMapper.selectById(signedId);
-        if (record == null) {
-            throw new BusinessException("签名记录不存在: " + signedId);
-        }
+        DocSigned record = signService.requireSigned(signedId);
         byte[] pdf = Files.readAllBytes(fileStorageService.root().resolve(record.getFilePath()).normalize());
         SignService.VerifyResult result = signService.verify(pdf);
 
-        record.setVerifyStatus(result.valid() ? DocSigned.VALID : DocSigned.INVALID);
-        docSignedMapper.updateById(record);
+        signService.updateVerifyStatus(record, result.valid());
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("valid", result.valid());

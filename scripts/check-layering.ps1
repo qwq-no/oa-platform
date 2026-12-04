@@ -4,7 +4,7 @@
 #
 # 四项规则：
 #   1 反向依赖   oa-ai-service/src 不得出现 com.example.oa.business
-#   2 分层越界   *Controller.java 不得 import ...mapper.（白名单 3 个，只锁增量）
+#   2 分层越界   *Controller.java 不得 import ...mapper.（一个都不许，白名单已清空）
 #   3 证据入库   git ls-files docs/evidence 里不得有 .log（.gitignore 会吞掉）
 #   4 冲突标记   src/**/*.java 里不得有 <<<<<<< 或 >>>>>>>
 #
@@ -51,11 +51,9 @@ if ($aiFiles.Count -eq 0) {
     }
 }
 
-# ---- 规则 2：Controller 直连 mapper（白名单）------------------------
-# 白名单 = 本批之前就存在的债，只锁"不许新增"，不要求本批重构。
-# 前 2 个是任务书列出的；ProfileController 是 B08 扫全模块时新发现的同类存量
-# （oa-system-service，import EmployeeMapper/UserMapper），一并锁住，另开批次再收编。
-$Whitelist = @('DocFieldDictController', 'DocumentSealController', 'ProfileController')
+# ---- 规则 2：Controller 直连 mapper（一个都不许）----------------------
+# B10 已把 3 个历史违规收编进 Service，白名单清空：新增一处即红。
+$Whitelist = @()
 $controllers = @()
 foreach ($m in $modules) { $controllers += @(Get-ChildItem (Join-Path $m.FullName 'src') -Recurse -Filter *Controller.java -File -ErrorAction SilentlyContinue) }
 $bad = @()
@@ -66,7 +64,7 @@ foreach ($c in $controllers) {
     foreach ($h in $hits) { $bad += , @{ Where = ("{0}:{1}" -f (Rel $h.Path), $h.LineNumber); Line = $h.Line.Trim(); Class = $cls } }
 }
 if ($bad.Count -eq 0) {
-    Ok '2 分层越界' "扫 $($controllers.Count) 个 Controller，新增 0 处直连 mapper（白名单 $($Whitelist -join '/')）"
+    Ok '2 分层越界' "扫 $($controllers.Count) 个 Controller，直连 mapper 0 处（白名单 0 个，一个都不许）"
 } else {
     foreach ($b in $bad) { Report '2 分层越界' $b.Where ("$($b.Class) 直连 mapper，未在白名单：" + $b.Line) }
 }

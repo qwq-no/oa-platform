@@ -1,5 +1,7 @@
 package com.example.oa.business.document.service;
 
+import com.example.oa.business.document.entity.DocSigned;
+import com.example.oa.business.document.mapper.DocSignedMapper;
 import com.example.oa.common.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -52,6 +54,7 @@ import java.util.List;
 public class SignService {
 
     private final CertService certService;
+    private final DocSignedMapper docSignedMapper;
 
     public record SignResult(byte[] pdf, String signer, Date signedAt, String certFingerprint) {
     }
@@ -165,6 +168,28 @@ public class SignService {
         return String.format("%s|%s|%s", result.signer(),
                 result.signedAt() == null ? "-" : result.signedAt().toString(),
                 result.certFingerprint() == null ? "-" : result.certFingerprint().substring(0, 16));
+    }
+
+    // ---------- 签名记录（Controller 不再直接碰 mapper） ----------
+
+    /** 落一条签名记录，返回带主键的那条（Controller 要用 id 回给前端） */
+    public DocSigned record(DocSigned record) {
+        docSignedMapper.insert(record);
+        return record;
+    }
+
+    public DocSigned requireSigned(Long id) {
+        DocSigned record = docSignedMapper.selectById(id);
+        if (record == null) {
+            throw new BusinessException("签名记录不存在: " + id);
+        }
+        return record;
+    }
+
+    /** 验签后回写状态：VALID / INVALID 由这里定，调用方只给"验签是否通过" */
+    public void updateVerifyStatus(DocSigned record, boolean valid) {
+        record.setVerifyStatus(valid ? DocSigned.VALID : DocSigned.INVALID);
+        docSignedMapper.updateById(record);
     }
 
     static byte[] utf8(String s) {

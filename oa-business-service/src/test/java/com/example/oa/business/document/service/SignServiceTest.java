@@ -1,5 +1,6 @@
 package com.example.oa.business.document.service;
 
+import com.example.oa.business.document.mapper.DocSignedMapper;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -7,6 +8,7 @@ import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import javax.imageio.ImageIO;
@@ -33,7 +35,7 @@ class SignServiceTest {
         CertService certService = new CertService();
         ReflectionTestUtils.setField(certService, "certPath", tempDir.resolve("signer.p12").toString());
         ReflectionTestUtils.setField(certService, "subject", "CN=Test Signer, O=OA, C=CN");
-        signService = new SignService(certService);
+        signService = new SignService(certService, Mockito.mock(DocSignedMapper.class));
         stampService = new StampService();
     }
 
