@@ -18,6 +18,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.UrlResource;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -127,6 +128,14 @@ public class DocumentController {
     @GetMapping("/templates")
     public Result<List<DocTemplate>> listTemplates(@RequestParam(required = false) String docType) {
         return Result.success(templateService.list(docType));
+    }
+
+    /** 物理删除模板并级联清理方案/布局/抽取任务；底稿文件保留（见 TemplateService.delete） */
+    @RequirePermission("document:use")
+    @DeleteMapping("/templates/{id}")
+    public Result<Void> deleteTemplate(@PathVariable Long id) {
+        templateService.delete(id);
+        return Result.success(null);
     }
 
     // ---------- 抽取与校对 ----------

@@ -39,7 +39,12 @@ class TemplateServiceNameUniqueTest {
     void setUp() {
         mapper = Mockito.mock(DocTemplateMapper.class);
         fileStorageService = Mockito.mock(FileStorageService.class);
-        service = new TemplateService(mapper, fileStorageService, new ObjectMapper());
+        service = new TemplateService(mapper, fileStorageService, new ObjectMapper(),
+                Mockito.mock(com.example.oa.business.document.mapper.DocSealSchemeMapper.class),
+                Mockito.mock(com.example.oa.business.document.mapper.DocSealSchemeItemMapper.class),
+                Mockito.mock(com.example.oa.business.document.mapper.DocLayoutFieldMapper.class),
+                Mockito.mock(com.example.oa.business.document.mapper.DocExtractTaskMapper.class),
+                Mockito.mock(com.example.oa.business.document.mapper.DocExtractResultMapper.class));
         docx = Mockito.mock(MultipartFile.class);
         when(docx.isEmpty()).thenReturn(false);
         when(docx.getOriginalFilename()).thenReturn("tpl.docx");
