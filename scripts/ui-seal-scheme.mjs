@@ -346,7 +346,7 @@ async function main() {
     if (!canPage) {
       skip('开「骑缝」→ 画布半宽且贴右缘', '需要 ≥2 页模板且 B12 /page-count 上线')
       skip('翻到下一页 → 骑缝章在左缘露出另一半', '同上')
-      skip('保存后接口里该条目 ridge=1', '同上')
+      skip('保存后接口里该条目 ridgeSide=RIGHT', '同上')
       skip('翻到第 2 页加的章 page=2', '同上')
       skip('第 1 页「左骑缝」选项禁用', '同上')
     } else {
@@ -361,15 +361,23 @@ async function main() {
         const width = parseFloat(el.style.width);
         return JSON.stringify({
           left, width,
-          rightEdge: Math.min(100, left + width),
+          rightEdge: left + width,
           visibleWidth: Math.min(100, left + width) - Math.max(0, left),
           hint: (pane.querySelector('.ridge-hint')?.textContent || '').trim(),
         });
       })()`))
       check('开「骑缝」→ 画布半宽且贴右缘',
-        picked === 'ok' && !ridge.missing && Math.abs(ridge.visibleWidth - 10) < 0.1
-          && Math.abs(ridge.rightEdge - 100) < 0.05 && ridge.hint.includes('右骑缝'),
+        picked === 'ok' && !ridge.missing
+          && Math.abs(ridge.left - 90) < 0.05 && Math.abs(ridge.width - 20) < 0.05
+          && Math.abs(ridge.rightEdge - 110) < 0.05 && Math.abs(ridge.visibleWidth - 10) < 0.1
+          && ridge.hint.includes('右骑缝'),
         JSON.stringify({ picked, ...ridge }))
+      const dirText = await evalJs(`(() => {
+        const pane = ${paneExpr};
+        const row = pane.querySelectorAll('.el-table__body tbody tr')[1];
+        return row ? (row.querySelector('.el-select')?.textContent || '').trim() : '';
+      })()`)
+      check('表格方向列显示「右骑缝」', dirText.includes('右骑缝'), `text=${dirText}`)
       await shot('B11-page1-right.png')
 
       // B11：翻页按钮 + 下一页左缘的另一半
@@ -388,7 +396,9 @@ async function main() {
         });
       })()`))
       check('翻到下一页 → 骑缝章在左缘露出另一半',
-        !next.missing && next.pageText.includes('第 2/') && next.left < 0 && Math.abs(next.visibleWidth - 10) < 0.1,
+        !next.missing && next.pageText.includes('第 2/')
+          && Math.abs(next.left + 10) < 0.05 && Math.abs(next.width - 20) < 0.05
+          && Math.abs(next.visibleWidth - 10) < 0.1,
         JSON.stringify(next))
       await shot('B11-page2-left.png')
 
@@ -411,7 +421,7 @@ async function main() {
       `msg=${JSON.stringify(savedMsgs)} saved=${!!saved} items=${saved ? (saved.items || []).length : 0}`)
     if (canPage) {
       const ridgeItem = (saved?.items || []).find((i) => i.ridgeSide === 'RIGHT' || i.ridge === 1 || i.ridge === true)
-      check('保存后接口里该条目 ridge=1', !!ridgeItem, `items=${JSON.stringify(saved?.items || [])}`)
+      check('保存后接口里该条目 ridgeSide=RIGHT', !!ridgeItem, `items=${JSON.stringify(saved?.items || [])}`)
     }
     console.log(`  接口条目: ${JSON.stringify(saved?.items || [])}`)
     await shot('B11-saved.png')

@@ -253,7 +253,7 @@
                         <span class="hint">X</span>
                         <el-input-number
                           v-model="selectedX"
-                          :min="0"
+                          :min="selectedMaxPercent.xMin"
                           :max="selectedMaxPercent.x"
                           :step="0.5"
                           :precision="2"
@@ -461,12 +461,19 @@ const selectedY = computed({
   },
 })
 
-/** 选中条目能放的最大左上角百分比 */
+/**
+ * X/Y 输入框的合法范围。
+ * 骑缝的 x 范围必须放宽到 [-w/2, 100-w/2]：否则禁用态的数字框会把吸附后的
+ * 90 夹回 80（Element Plus 在 modelValue 超过 max 时会回写 max）。
+ */
 const selectedMaxPercent = computed(() => {
   const item = selectedItem.value
-  if (!item) return { x: 100, y: 100 }
+  if (!item) return { x: 100, xMin: 0, y: 100 }
+  const d = Number(item.diameterPct) || 0
+  const ridge = ridgeSideOf(item) !== 'NONE'
   return {
-    x: round2(Math.max(0, 100 - (Number(item.diameterPct) || 0))),
+    x: round2(ridge ? 100 - d / 2 : Math.max(0, 100 - d)),
+    xMin: round2(ridge ? -d / 2 : 0),
     y: round2(Math.max(0, 100 - dyOf(item))),
   }
 })

@@ -72,6 +72,16 @@ async function main() {
     await send('Page.navigate', { url: WEB + '/document/settings' })
     await sleep(3500)
 
+    // 模板列表第一个可能变成 TPL-MULTI（没有字段锚点）；本脚本依赖订舱托书的锚点
+    const picked = await evalJs(`(() => {
+      const el = Array.from(document.querySelectorAll('.tpl-item'))
+        .find((e) => (e.querySelector('.name')?.textContent || '').trim() === '订舱托书');
+      if (!el) return false;
+      el.click();
+      return true;
+    })()`)
+    if (picked) await sleep(2500)
+
     const box = JSON.parse(await evalJs(`(() => {
       const el = document.querySelector('.anchor-box');
       if (!el) return 'null';

@@ -76,6 +76,16 @@ async function main() {
     await send('Page.navigate', { url: WEB + '/document/settings' })
     await sleep(3500)
 
+    // 模板列表第一个可能变成 TPL-MULTI（没有字段锚点）；本脚本依赖订舱托书的字段行
+    const picked = await evalJs(`(() => {
+      const el = Array.from(document.querySelectorAll('.tpl-item'))
+        .find((e) => (e.querySelector('.name')?.textContent || '').trim() === '订舱托书');
+      if (!el) return false;
+      el.click();
+      return true;
+    })()`)
+    if (picked) await sleep(2500)
+
     // 键盘事件直接在页面里派发：我们的监听挂在 window 上，语义一致且不弹浏览器对话框
     const key = (k, opts = {}) => evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', ${JSON.stringify({
       key: k, bubbles: true, cancelable: true, ...opts,
