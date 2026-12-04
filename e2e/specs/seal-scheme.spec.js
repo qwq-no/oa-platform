@@ -1,7 +1,7 @@
 /**
  * 印章方案画布（自 ui-seal-scheme.mjs 迁移）：多章 / 重叠提示 / 点选 / 右下 / 跨页页对 / 多页预览。
  * 断言语义与原脚本一致（15 条），B18 排版 3 条，B20 跨页页对 3 条 → 共 21 条；
- * 模板取「页数最多」的那一个（当前为 TPL-RIDGE-E2E，2 页）。
+ * 模板取「页数最多」的那一个；末页断言按分页器实测页数走，不写死 2 页。
  * 证据目录由 PW_OUT_DIR 控制，默认 docs/evidence/_pw。
  */
 import { test } from '@playwright/test'
@@ -315,25 +315,34 @@ test('印章方案：多章/重叠/点选/右下/跨页/多页（21 断言）', 
     console.log(`  接口条目: ${JSON.stringify(saved?.items || [])}`)
     await shot('B14-saved.png')
 
-    // B11：保存后再翻到第 2 页加章 → page 必须取当前预览页
+    // B11：保存后翻到最后一页再加章 → page 必须取当前预览页
     if (canPage) {
-      await clickPager('下一页')
-      await page.waitForTimeout(1200)
+      // 末页取分页器上的总页数：写死「点一次下一页」在 3 页模板上只会落在中间页
+      const pagerText = (await pane.locator('.pp-pager-text').first().textContent()) || ''
+      const pagerMatch = pagerText.match(/\/\s*(\d+)\s*页/)
+      const lastTotal = Math.max(pagerMatch ? Number(pagerMatch[1]) : chosenPages, 1)
+      for (let i = 1; i < lastTotal; i++) {
+        await clickPager('下一页')
+        await page.waitForTimeout(700)
+      }
+      await page.waitForTimeout(800)
       await pane.getByRole('button', { name: '加入本方案', exact: true }).click()
       await page.waitForTimeout(500)
-      const lastPage = await page.evaluate(() => {
-        const p = Array.from(document.querySelectorAll('.el-tab-pane')).find((e) => e.offsetParent !== null)
-        const rows = p.querySelectorAll('.el-table__body tbody tr')
-        const last = rows[rows.length - 1]
-        return last ? (last.querySelectorAll('td')[1]?.textContent || '').trim() : ''
-      })
-      await check('翻到第 2 页加的章 page=2', async () => ({ ok: lastPage === '2', detail: `page=${lastPage}` }))
+      const lastRow = pane.locator('.el-table__body tbody tr').last()
+      await lastRow.locator('td').first().click() // 选中末行：原因按行显示，先选中再读
+      await page.waitForTimeout(300)
+      const lastPage = ((await lastRow.locator('td').nth(1).textContent()) || '').trim()
+      await check(`翻到第 ${lastTotal} 页加的章 page=${lastTotal}`, async () => ({
+        ok: lastPage === String(lastTotal), detail: `page=${lastPage} total=${lastTotal}`,
+      }))
 
       // B20：最后一页没有 N+1，开关必须禁用，原因按行显示
-      const lastDisabled = await ridgeDisabled(2)
-      const lastWhy = (await pane.locator('.ridge-why').first().textContent().catch(() => '') || '').trim()
+      const lastSwitchClass = (await lastRow.locator('.el-switch').first().getAttribute('class')) || ''
+      const lastDisabled = lastSwitchClass.includes('is-disabled')
+      const lastWhy = ((await lastRow.locator('.ridge-why').first().textContent().catch(() => '')) || '').trim()
       await check('最后一页不能开跨页', async () => ({
-        ok: lastDisabled && lastWhy.includes('不能跨页'), detail: `disabled=${lastDisabled} why=${lastWhy}`,
+        ok: lastDisabled && lastWhy.includes('不能跨页'),
+        detail: `total=${lastTotal} disabled=${lastDisabled} why=${lastWhy}`,
       }))
     }
 

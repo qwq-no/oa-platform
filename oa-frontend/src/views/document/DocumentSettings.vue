@@ -319,7 +319,7 @@
                           />
                           <span v-if="ridgeSideOf(row) !== 'NONE'" class="ridge-pair">{{ ridgePairText(row) }}</span>
                         </div>
-                        <div v-if="row === selectedItem && ridgeWhy(row)" class="ridge-why">{{ ridgeWhy(row) }}</div>
+                        <div v-if="ridgeWhy(row)" class="ridge-why">{{ ridgeWhy(row) }}</div>
                       </template>
                     </el-table-column>
                     <el-table-column label="" width="56">
