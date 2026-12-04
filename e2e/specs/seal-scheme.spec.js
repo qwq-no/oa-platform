@@ -1,0 +1,317 @@
+/**
+ * 印章方案画布（自 ui-seal-scheme.mjs 迁移）：多章 / 重叠提示 / 点选 / 右下 / 骑缝方向 / 多页预览。
+ * 断言语义与原脚本一致（15 条）；模板取「页数最多」的那一个（当前为 TPL-MULTI，2 页）。
+ * 证据目录由 PW_OUT_DIR 控制，默认 docs/evidence/_pw。
+ */
+import { test } from '@playwright/test'
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { API, login, authState } from '../fixtures/auth.js'
+import { outDir } from '../paths.js'
+
+test('印章方案：多章/重叠/点选/右下/骑缝/多页（15 断言）', async ({ page, request }) => {
+  test.setTimeout(180_000)
+  await mkdir(outDir, { recursive: true })
+
+  const auth = await login(request)
+  const authHeader = { Authorization: `Bearer ${auth.accessToken}` }
+  const getJson = async (url) => (await request.fetch(url, { headers: authHeader })).json()
+
+  // 优先选页数最多的模板；/page-count 缺席时退回第一个模板、按 1 页处理
+  const templates = (await getJson(`${API}/document/templates`)).data || []
+  if (!templates.length) throw new Error('没有模板，无法测印章方案')
+  let chosen = templates[0]
+  let chosenPages = 1
+  let contractReady = false
+  for (const t of templates) {
+    const r = await request.fetch(`${API}/document/files/${t.docxFileId}/page-count`, { headers: authHeader })
+    if (!r.ok()) break
+    const n = Number((await r.json())?.data) || 0
+    if (n > 0) contractReady = true
+    if (n > chosenPages) {
+      chosen = t
+      chosenPages = n
+    }
+  }
+  const canPage = chosenPages >= 2
+  console.log(`模板: ${chosen.name}（${chosenPages} 页）｜page-count 契约: ${contractReady ? '已上线' : '未上线'}`)
+
+  const schemeName = `B14-${Date.now()}`
+  let createdSchemeId = null
+  const schemesNow = async () => (await getJson(`${API}/document/seal-schemes?templateId=${chosen.id}`)).data || []
+
+  const results = []
+  const check = async (name, fn) => {
+    await test.step(name, async () => {
+      let ok = false
+      let detail = ''
+      try {
+        const r = await fn()
+        ok = !!r.ok
+        detail = r.detail || ''
+      } catch (e) {
+        detail = e.message
+      }
+      console.log(`  [${ok ? 'PASS' : 'FAIL'}] ${name}${ok ? '' : '  ' + detail}`)
+      results.push({ name, ok })
+    })
+  }
+  const shot = async (name) => {
+    await page.screenshot({ path: join(outDir, name) })
+    console.log(`  截图: ${join(outDir, name)}`)
+  }
+
+  const pane = page.locator('.el-tab-pane:visible')
+  const row = (i) => pane.locator('.el-table__body tbody tr').nth(i)
+  const dropOptions = () => page.locator('.el-select-dropdown:visible .el-select-dropdown__item')
+  const option = (label) => dropOptions().filter({ hasText: label }).first()
+
+  /** 打开某行的骑缝下拉并选项；返回 ok / disabled / no-select / no-opt */
+  const chooseRidge = async (rowIdx, label) => {
+    await row(rowIdx).locator('.el-select__wrapper').first().click()
+    await page.waitForTimeout(350)
+    const opt = option(label)
+    if (!(await opt.count())) return 'no-opt'
+    if ((await opt.getAttribute('class') || '').includes('is-disabled')) return 'disabled'
+    await opt.click()
+    return 'ok'
+  }
+
+  /** 打开某行的骑缝下拉，只读选项是否禁用，然后 Esc 关闭 */
+  const readRidgeOption = async (rowIdx, label) => {
+    await row(rowIdx).locator('td').first().click()
+    await page.waitForTimeout(250)
+    await row(rowIdx).locator('.el-select__wrapper').first().click()
+    await page.waitForTimeout(350)
+    const opt = option(label)
+    if (!(await opt.count())) return 'no-opt'
+    const state = (await opt.getAttribute('class') || '').includes('is-disabled') ? 'disabled' : 'enabled'
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(300)
+    return state
+  }
+
+  const state = () => page.evaluate(() => {
+    const p = Array.from(document.querySelectorAll('.el-tab-pane')).find((e) => e.offsetParent !== null)
+    const imgs = Array.from(p.querySelectorAll('.seal-on-page'))
+    const rows = Array.from(p.querySelectorAll('.el-table__body tbody tr'))
+    return JSON.stringify({
+      seals: imgs.length,
+      rows: rows.length,
+      current: rows.findIndex((tr) => tr.classList.contains('current-row')),
+      styles: imgs.map((el) => ({ left: el.style.left, top: el.style.top, width: el.style.width })),
+    })
+  }).then(JSON.parse)
+
+  const messages = () => page.locator('.el-message__content').allTextContents()
+  const overlapCount = () => pane.locator('.seal-on-page.overlap').count()
+  const clickPager = (text) => page.locator('.pp-pager-btn').filter({ hasText: text }).first().click()
+
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+
+  try {
+    await authState(page, auth)
+    await page.goto('/document/settings')
+    await page.locator('.tpl-item').first().waitFor()
+
+    // 多页模板不是默认第一个时，先点左侧列表切过去
+    if (chosen.id !== templates[0].id) {
+      await page.locator('.tpl-item').filter({ hasText: chosen.name }).first().click()
+      await page.waitForTimeout(1500)
+    }
+
+    // 切到「印章位置」页签
+    await page.locator('.el-tabs__item').filter({ hasText: '印章位置' }).first().click()
+    await pane.locator('.seal-layer').waitFor()
+    await page.waitForTimeout(500)
+
+    // 新建一个空方案再逐枚加入，避免依赖库里已有方案的数据
+    await pane.getByRole('button', { name: '新建', exact: true }).click()
+    await page.waitForTimeout(400)
+    const nameInput = pane.locator('.el-form-item').filter({ hasText: '方案名' }).first().locator('input')
+    await nameInput.fill(schemeName)
+    await nameInput.blur()
+    for (let i = 0; i < 2; i++) {
+      await pane.getByRole('button', { name: '加入本方案', exact: true }).click()
+      await page.waitForTimeout(400)
+    }
+
+    let s = await state()
+    console.log(`初始: 画布 ${s.seals} 枚 / 表格 ${s.rows} 行`)
+    await check('画布章数 == 方案条目数（2 枚）', async () => ({
+      ok: s.seals === 2 && s.rows === 2, detail: JSON.stringify({ seals: s.seals, rows: s.rows }),
+    }))
+
+    // B05：两章同位置 → 画布红框
+    const overlapBefore = await overlapCount()
+    await check('重叠章带 .overlap 红框（2 枚）', async () => ({ ok: overlapBefore === 2, detail: `overlap=${overlapBefore}` }))
+
+    // B05：有重叠时点保存 → 前端拦下，不发请求、不落库
+    await pane.getByRole('button', { name: '保存方案', exact: true }).click()
+    await page.waitForTimeout(600)
+    const msgs = await messages()
+    const overlapMsg = (msgs || []).find((m) => m.includes('重叠了') && m.includes('第 1 页')) || ''
+    const blockedSave = (await schemesNow()).find((x) => x.name === schemeName)
+    await check('重叠时点「保存方案」→ 提示且未落库', async () => ({
+      ok: !!overlapMsg && !blockedSave,
+      detail: `msg=${overlapMsg || JSON.stringify(msgs)} saved=${!!blockedSave}`,
+    }))
+    console.log(`  提示原文: ${overlapMsg || '(无)'}`)
+    await shot('B14-overlap.png')
+
+    // B05：挪开第二枚 → 红框消失
+    await pane.getByRole('button', { name: '右下', exact: true }).click()
+    await page.waitForTimeout(500)
+    const overlapAfter = await overlapCount()
+    await check('挪开后 .overlap 红框消失', async () => ({ ok: overlapAfter === 0, detail: `overlap=${overlapAfter}` }))
+    await shot('B14-no-overlap.png')
+
+    // 1) 点第 2 个章 → 表格当前行索引 1
+    await page.locator('.seal-on-page[data-seal-index="1"]').first().click({ force: true })
+    await page.waitForTimeout(300)
+    s = await state()
+    await check('点第 2 个章 → 表格当前行索引为 1', async () => ({ ok: s.current === 1, detail: `current=${s.current}` }))
+    await shot('B14-two-seals.png')
+
+    // 2) 改 X 输入框（+5）→ 该章 style.left 变化，且变化量约 5
+    const beforeX = parseFloat(s.styles[1].left)
+    // 与原脚本一致：走原生 setter（el-input-number 的 aria-disabled 停在初值 true，
+    // Playwright 的 fill 会据此判不可编辑；实际 input.disabled=false、类名无 is-disabled）
+    await page.evaluate((v) => {
+      const p = Array.from(document.querySelectorAll('.el-tab-pane')).find((e) => e.offsetParent !== null)
+      const input = p.querySelectorAll('.seal-xy .el-input-number input')[0]
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+      setter.call(input, v)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      input.blur()
+    }, String((beforeX + 5).toFixed(2)))
+    await page.waitForTimeout(500)
+    s = await state()
+    const afterX = parseFloat(s.styles[1].left)
+    await check('改 X 输入框（+5）→ 该章 style.left 变化', async () => ({
+      ok: Math.abs(afterX - (beforeX + 5)) < 0.05, detail: `${beforeX} -> ${afterX}`,
+    }))
+
+    // 3) 点「右下」→ 选中章 x=70.48 / y=79.12（容差 ±0.02）
+    await pane.getByRole('button', { name: '右下', exact: true }).click()
+    await page.waitForTimeout(500)
+    s = await state()
+    const x = parseFloat(s.styles[1].left)
+    const y = parseFloat(s.styles[1].top)
+    await check('「右下」→ x=70.48 / y=79.12', async () => ({
+      ok: Math.abs(x - 70.48) <= 0.02 && Math.abs(y - 79.12) <= 0.02, detail: `x=${x} y=${y}`,
+    }))
+    await shot('B14-bottom-right.png')
+
+    // B06/B11：骑缝只对多页文档有意义（第 1 页不能左、最后一页不能右）
+    if (canPage) {
+      const picked = await chooseRidge(1, '右骑缝')
+      await page.waitForTimeout(400)
+      const ridge = await page.evaluate(() => {
+        const p = Array.from(document.querySelectorAll('.el-tab-pane')).find((e) => e.offsetParent !== null)
+        const el = p.querySelector('.seal-on-page[data-seal-index="1"][data-seal-half="own"]')
+        if (!el) return { missing: true }
+        const left = parseFloat(el.style.left)
+        const width = parseFloat(el.style.width)
+        return {
+          left, width,
+          rightEdge: left + width,
+          visibleWidth: Math.min(100, left + width) - Math.max(0, left),
+          hint: (p.querySelector('.ridge-hint')?.textContent || '').trim(),
+        }
+      })
+      await check('开「骑缝」→ 画布半宽且贴右缘', async () => ({
+        ok: picked === 'ok' && !ridge.missing
+          && Math.abs(ridge.left - 90) < 0.05 && Math.abs(ridge.width - 20) < 0.05
+          && Math.abs(ridge.rightEdge - 110) < 0.05 && Math.abs(ridge.visibleWidth - 10) < 0.1
+          && ridge.hint.includes('右骑缝'),
+        detail: JSON.stringify({ picked, ...ridge }),
+      }))
+      const dirText = (await row(1).locator('.el-select').first().textContent() || '').trim()
+      await check('表格方向列显示「右骑缝」', async () => ({ ok: dirText.includes('右骑缝'), detail: `text=${dirText}` }))
+      await shot('B14-page1-right.png')
+
+      // B11：翻页按钮 + 下一页左缘的另一半
+      await clickPager('下一页')
+      await page.waitForTimeout(1200)
+      const next = await page.evaluate(() => {
+        const p = Array.from(document.querySelectorAll('.el-tab-pane')).find((e) => e.offsetParent !== null)
+        const el = p.querySelector('.seal-on-page[data-seal-index="1"][data-seal-half="next"]')
+        const pageText = (document.querySelector('.pp-pager-text')?.textContent || '').trim()
+        if (!el) return { missing: true, pageText }
+        const left = parseFloat(el.style.left)
+        const width = parseFloat(el.style.width)
+        return { pageText, left, width, visibleWidth: Math.min(100, left + width) - Math.max(0, left) }
+      })
+      await check('翻到下一页 → 骑缝章在左缘露出另一半', async () => ({
+        ok: !next.missing && next.pageText.includes('第 2/')
+          && Math.abs(next.left + 10) < 0.05 && Math.abs(next.width - 20) < 0.05
+          && Math.abs(next.visibleWidth - 10) < 0.1,
+        detail: JSON.stringify(next),
+      }))
+      await shot('B14-page2-left.png')
+
+      // B11：回第 1 页，左骑缝选项应禁用
+      await clickPager('上一页')
+      await page.waitForTimeout(1200)
+      const leftOption = await readRidgeOption(0, '左骑缝')
+      const why = (await pane.locator('.ridge-why').first().textContent().catch(() => '') || '').trim()
+      await check('第 1 页「左骑缝」选项禁用', async () => ({ ok: leftOption === 'disabled', detail: `option=${leftOption} why=${why}` }))
+    } else {
+      for (const name of ['开「骑缝」→ 画布半宽且贴右缘', '表格方向列显示「右骑缝」', '翻到下一页 → 骑缝章在左缘露出另一半',
+        '第 1 页「左骑缝」选项禁用', '保存后接口里该条目 ridgeSide=RIGHT', '翻到第 2 页加的章 page=2']) {
+        console.log(`  [WAIT] ${name}  （需要 ≥2 页模板且 B12 /page-count 上线）`)
+      }
+    }
+
+    // B05：挪开后保存成功，后端能查到这条方案（脚本最后会删掉它）
+    await pane.getByRole('button', { name: '保存方案', exact: true }).click()
+    await page.waitForTimeout(1500)
+    const savedMsgs = await messages()
+    const savedOk = (savedMsgs || []).some((m) => m.includes('方案已保存'))
+    const saved = (await schemesNow()).find((x) => x.name === schemeName)
+    if (saved) createdSchemeId = saved.id
+    await check('挪开后保存成功且 API 可查到 2 条', async () => ({
+      ok: savedOk && !!saved && (saved.items || []).length === 2,
+      detail: `msg=${JSON.stringify(savedMsgs)} saved=${!!saved} items=${saved ? (saved.items || []).length : 0}`,
+    }))
+    if (canPage) {
+      const ridgeItem = (saved?.items || []).find((i) => i.ridgeSide === 'RIGHT' || i.ridge === 1 || i.ridge === true)
+      await check('保存后接口里该条目 ridgeSide=RIGHT', async () => ({
+        ok: !!ridgeItem, detail: `items=${JSON.stringify(saved?.items || [])}`,
+      }))
+    }
+    console.log(`  接口条目: ${JSON.stringify(saved?.items || [])}`)
+    await shot('B14-saved.png')
+
+    // B11：保存后再翻到第 2 页加章 → page 必须取当前预览页
+    if (canPage) {
+      await clickPager('下一页')
+      await page.waitForTimeout(1200)
+      await pane.getByRole('button', { name: '加入本方案', exact: true }).click()
+      await page.waitForTimeout(500)
+      const lastPage = await page.evaluate(() => {
+        const p = Array.from(document.querySelectorAll('.el-tab-pane')).find((e) => e.offsetParent !== null)
+        const rows = p.querySelectorAll('.el-table__body tbody tr')
+        const last = rows[rows.length - 1]
+        return last ? (last.querySelectorAll('td')[1]?.textContent || '').trim() : ''
+      })
+      await check('翻到第 2 页加的章 page=2', async () => ({ ok: lastPage === '2', detail: `page=${lastPage}` }))
+    }
+
+    const realErrors = errors.filter((e) => e && !/favicon|ResizeObserver/i.test(e))
+    await check('页面无 JS 异常', async () => ({ ok: realErrors.length === 0, detail: realErrors.join(' | ').slice(0, 300) }))
+  } finally {
+    // 本 spec 自己建的临时方案，跑完删掉，不污染演示数据
+    if (createdSchemeId) {
+      try {
+        await request.delete(`${API}/document/seal-schemes/${createdSchemeId}`, { headers: authHeader })
+      } catch { }
+    }
+  }
+
+  const failed = results.filter((r) => !r.ok)
+  if (failed.length) throw new Error(`${failed.length} 条断言失败: ${failed.map((f) => f.name).join(' / ')}`)
+})
