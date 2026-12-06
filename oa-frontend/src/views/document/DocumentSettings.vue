@@ -92,9 +92,12 @@
                     :row-class-name="rowClassName"
                     @row-click="onRowClick"
                   >
-                    <el-table-column label="字段键" width="105">
+                    <el-table-column label="字段键" width="126">
                       <template #default="{ row }">
-                        <el-input v-model="row.fieldKey" size="small" placeholder="留空=常量" />
+                        <div class="key-cell">
+                          <el-input v-model="row.fieldKey" size="small" placeholder="留空=常量" @input="row.aiSuggested = false" />
+                          <span v-if="row.aiSuggested === true" class="ai-tip">AI</span>
+                        </div>
                       </template>
                     </el-table-column>
 
@@ -1224,26 +1227,32 @@ async function save() {
   }
   saving.value = true
   try {
-    const payload = rows.value.map((r) => ({
-      ...r,
-      contentTemplate: joinContent(r),
-      bold: r.bold ? 1 : 0,
-      // 坐标对所有锚点都保留：CELL/TEXT 不靠它写回，但预览上要画框
-      xPct: r.xPct,
-      yPct: r.yPct,
-      wPct: r.wPct,
-      hPct: r.hPct,
-      // CELL / TEXT 都要带位置；BOX 只认百分比
-      t: r.bindType === 'BOX' ? null : r.t,
-      r: r.bindType === 'BOX' ? null : r.r,
-      c: r.bindType === 'BOX' || r.bindType === 'TEXT' && r.t < 0 ? null : r.c,
-      charStart: r.bindType === 'TEXT' ? r.charStart : null,
-      charLen: r.bindType === 'TEXT' ? r.charLen : null,
-      lineRows: r.lineRows || 1,
-    }))
+    const payload = rows.value.map((r) => {
+      // aiSuggested 是识别/编辑期间的瞬时标记，不入库也不发给后端
+      const { aiSuggested, ...rest } = r
+      return {
+        ...rest,
+        contentTemplate: joinContent(r),
+        bold: r.bold ? 1 : 0,
+        // 坐标对所有锚点都保留：CELL/TEXT 不靠它写回，但预览上要画框
+        xPct: r.xPct,
+        yPct: r.yPct,
+        wPct: r.wPct,
+        hPct: r.hPct,
+        // CELL / TEXT 都要带位置；BOX 只认百分比
+        t: r.bindType === 'BOX' ? null : r.t,
+        r: r.bindType === 'BOX' ? null : r.r,
+        c: r.bindType === 'BOX' || r.bindType === 'TEXT' && r.t < 0 ? null : r.c,
+        charStart: r.bindType === 'TEXT' ? r.charStart : null,
+        charLen: r.bindType === 'TEXT' ? r.charLen : null,
+        lineRows: r.lineRows || 1,
+      }
+    })
     await saveLayoutFields(current.value.id, payload)
     // 保存即基准：撤不回到这次保存之前
     undoStack.value = []
+    // 保存 = 键已确认进模板，AI 小标全部消失（保存失败不会走到这里）
+    rows.value.forEach((r) => { r.aiSuggested = false })
     ElMessage.success('绑定已保存')
     await loadAll()
   } catch (e) {
@@ -1757,6 +1766,20 @@ async function saveSeal() {
   font-size: 11px;
   color: #909399;
   margin-top: 2px;
+}
+.key-cell {
+  display: flex;
+  align-items: center;
+}
+.key-cell .el-input {
+  flex: 1;
+  min-width: 0;
+}
+.ai-tip {
+  color: #f56c6c;
+  font-size: 11px;
+  margin-left: 4px;
+  line-height: 1;
 }
 .box-inputs {
   display: grid;
