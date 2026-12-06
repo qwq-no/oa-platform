@@ -82,6 +82,20 @@ if ($Stop) {
     exit 0
 }
 
+# 用户级环境变量里的 Key 在当前进程环境里可能不存在（只有新开的终端才有）。
+# 显式读一次注入本进程，子进程（ai-service）才能继承；缺了只提示，不阻塞启动。
+if (-not $env:DEEPSEEK_API_KEY) {
+    $userKey = [Environment]::GetEnvironmentVariable('DEEPSEEK_API_KEY', 'User')
+    if ($userKey) {
+        $env:DEEPSEEK_API_KEY = $userKey
+        Write-Host '  已从用户环境变量读取 DEEPSEEK_API_KEY（不回显内容）' -ForegroundColor DarkGray
+    } else {
+        Write-Host '  未发现 DEEPSEEK_API_KEY：AI 建议键会降级为空建议，启动继续' -ForegroundColor Yellow
+    }
+} else {
+    Write-Host '  DEEPSEEK_API_KEY 已在当前进程环境中' -ForegroundColor DarkGray
+}
+
 Write-Host '=== 1/5 基础设施 ===' -ForegroundColor Cyan
 Push-Location $Root
 try {

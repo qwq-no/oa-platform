@@ -23,7 +23,7 @@ public class HealthController {
     @Value("${ai.api-key:}")
     private String apiKey;
 
-    @Value("${ai.model:deepseek-chat}")
+    @Value("${ai.model:deepseek-flash}")
     private String model;
 
     @GetMapping

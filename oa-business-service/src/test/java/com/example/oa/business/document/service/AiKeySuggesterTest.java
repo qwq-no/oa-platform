@@ -62,4 +62,20 @@ class AiKeySuggesterTest {
         verify(client, times(2)).suggestKeys(captor.capture());
         assertThat(captor.getAllValues().get(0).getLabels()).containsExactly("班级");
     }
+
+    @Test
+    void 每批最多送六个标签() {
+        DocumentAiClient client = mock(DocumentAiClient.class);
+        when(client.suggestKeys(any())).thenReturn(Result.success(new SuggestKeysResponse()));
+        AiKeySuggester suggester = new AiKeySuggester(client);
+
+        // 8 个标签 → 6 + 2 两批（返工前是 50/批，输出会被截断）
+        suggester.suggest(List.of("l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8"));
+
+        ArgumentCaptor<SuggestKeysRequest> captor = ArgumentCaptor.forClass(SuggestKeysRequest.class);
+        verify(client, times(2)).suggestKeys(captor.capture());
+        assertThat(captor.getAllValues().get(0).getLabels()).hasSize(6);
+        assertThat(captor.getAllValues().get(1).getLabels()).hasSize(2);
+        assertThat(AiKeySuggester.BATCH_SIZE).isEqualTo(6);
+    }
 }

@@ -10,6 +10,9 @@ import java.util.List;
  * <p>
  * 只有通过服务端校验、且置信度 ≥ 80 的条目才会出现在 {@code suggestions} 里；
  * 低置信度与格式不合规的条目在 ai-service 就被丢弃，不透传给 business。
+ * <p>
+ * B23 返工（口径变更）：<b>不产出别名</b>。别名只有"用户手动加"与"跨文件验证后沉淀"两个来源，
+ * 模型给的近义词不可靠，所以契约里只有 {@code labelZh} 与 {@code keyEn}。
  */
 @Data
 public class SuggestKeysResponse {
@@ -24,8 +27,6 @@ public class SuggestKeysResponse {
         private String keyEn;
         /** 规范化中文名 */
         private String labelZh;
-        /** 别名，最多 8 个 */
-        private List<String> aliases = new ArrayList<>();
         /** 置信度 0-100，低于 80 的不会返回 */
         private Integer confidence;
     }

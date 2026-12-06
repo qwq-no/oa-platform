@@ -21,7 +21,7 @@ import java.util.Set;
  * <p>
  * 三条成本/稳定性约束：
  * <ol>
- *   <li><b>批量</b>：一次最多 50 个标签，绝不逐标签调用；</li>
+ *   <li><b>批量</b>：一次最多 6 个标签（B23 返工实测：50 一批时输出会被截断，6 最稳），绝不逐标签调用；</li>
  *   <li><b>缓存</b>：LRU 容量 2000，同标签第二次不再调 AI（未命中的标签也缓存，避免反复白花调用）；</li>
  *   <li><b>降级</b>：AI 不可用/超时/返回异常 → 返回已拿到的部分，调用方识别照常成功。</li>
  * </ol>
@@ -31,8 +31,8 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class AiKeySuggester {
 
-    /** ai-service 的单次上限，与 SuggestKeysController.MAX_LABELS 保持一致 */
-    static final int BATCH_SIZE = 50;
+    /** 每批标签数：B23 返工从 50 降到 6（模型的 JSON 输出在 6 条以内基本不截断） */
+    static final int BATCH_SIZE = 6;
     static final int CACHE_SIZE = 2000;
 
     private final DocumentAiClient aiClient;

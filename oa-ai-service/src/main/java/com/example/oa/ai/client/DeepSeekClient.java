@@ -35,11 +35,14 @@ public class DeepSeekClient {
     @Value("${ai.api-key:}")
     private String apiKey;
 
-    @Value("${ai.model:deepseek-chat}")
+    @Value("${ai.model:deepseek-flash}")
     private String model;
 
     @Value("${ai.timeout-seconds:60}")
     private int timeoutSeconds;
+
+    /** `/match` 等旧调用方的默认预算（B23 返工只给 suggest-keys 单独放宽，不动老接口） */
+    public static final int DEFAULT_MAX_TOKENS = 900;
 
     public record ChatResult(String content, int promptTokens, int completionTokens) {
     }
@@ -49,6 +52,14 @@ public class DeepSeekClient {
     }
 
     public ChatResult chat(String systemPrompt, String userPrompt) {
+        return chat(systemPrompt, userPrompt, DEFAULT_MAX_TOKENS);
+    }
+
+    /**
+     * @param maxTokens 本次输出预算。批量命名这类"输出条数与输入条数同阶"的任务要放大，
+     *                  否则 JSON 会被截断（B23 返工实测：900 时 10 个标签整批丢弃）
+     */
+    public ChatResult chat(String systemPrompt, String userPrompt, int maxTokens) {
         if (!configured()) {
             throw new BusinessException("未配置 DeepSeek API Key（设置环境变量 DEEPSEEK_API_KEY）");
         }
@@ -56,7 +67,7 @@ public class DeepSeekClient {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("model", model);
             payload.put("temperature", 0);
-            payload.put("max_tokens", 900);
+            payload.put("max_tokens", maxTokens);
             payload.put("response_format", Map.of("type", "json_object"));
             payload.put("messages", List.of(
                     Map.of("role", "system", "content", systemPrompt),
@@ -73,8 +84,10 @@ public class DeepSeekClient {
 
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (response.statusCode() != 200) {
-                // 常见：401 Key 无效、402 余额不足、429 限流
-                log.warn("DeepSeek 返回 {}: {}", response.statusCode(), truncate(response.body(), 200));
+                // 常见：401 Key 无效、402 余额不足、429 限流、400 模型名不存在。
+                // 必须把响应体打出来——B23 返工前这里只 warn 200 字，模型名无效时看起来像"没有建议"。
+                log.error("DeepSeek 返回 {}（model={}）: {}", response.statusCode(), model,
+                        truncate(response.body(), 800));
                 throw new BusinessException("模型调用失败（HTTP " + response.statusCode() + "）");
             }
 
