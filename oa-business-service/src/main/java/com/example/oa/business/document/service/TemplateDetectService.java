@@ -31,9 +31,14 @@ import java.io.InputStream;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -68,7 +73,8 @@ public class TemplateDetectService {
     public List<DocLayoutField> detect(Long templateId) throws Exception {
         DocTemplate template = templateService.require(templateId);
         DocFile file = fileStorageService.require(template.getDocxFileId());
-        Map<String, String> labelToKey = loadLabelIndex(templateId);
+        // B27：标签索引不再只含本模板，缺的标签会去全库找（多数优先，平手取 id 最小）
+        LabelIndex labelToKey = loadLabelIndex(templateId);
 
         byte[] bytes;
         try (InputStream in = Files.newInputStream(fileStorageService.pathOf(file))) {
@@ -230,7 +236,7 @@ public class TemplateDetectService {
      * 字段名在字典里查得到就带上 {@code field_key}，查不到也保留这条绑定——
      * 位置上确实要填东西，让人在设置页指定字段，比"什么都不显示"有用。
      */
-    private void detectInParagraphs(XWPFDocument doc, Map<String, String> labelToKey,
+    private void detectInParagraphs(XWPFDocument doc, LabelIndex labelToKey,
                                     List<DocLayoutField> result) {
         List<XWPFParagraph> bodyParagraphs = new ArrayList<>();
         for (org.apache.poi.xwpf.usermodel.IBodyElement element : doc.getBodyElements()) {
@@ -294,7 +300,7 @@ public class TemplateDetectService {
     }
 
     private void detectInTable(GridTable table, Map<String, XWPFTableCell> cells,
-                               Map<String, String> labelToKey, List<DocLayoutField> result) {
+                               LabelIndex labelToKey, List<DocLayoutField> result) {
         for (GridCell cell : table.getCells()) {
             if (!cell.hasText()) {
                 continue;
@@ -464,19 +470,22 @@ public class TemplateDetectService {
         };
     }
 
-    /** 字段字典：标签/同义词 → 字段键 */
     /**
      * 标签 → 字段键。先精确匹配；不中再去掉空格/标点做包含匹配。
      * <p>
      * 几何识别会把多行表头拼在一起（"GrossWeight 毛重（公斤）"），
      * 或者把空格吃掉（"NotifyParty"），精确匹配会漏掉一大半。
+     * <p>
+     * B27：匹配统一走 {@link LabelIndex}，键可能来自本模板，也可能来自全库复用。
+     * 模糊匹配里长度相同的候选按标签字符串字典序定序（以前依赖 Map 遍历顺序，
+     * 换个 JVM 就可能换一个键），保证同一份字典连跑两次结果一致。
      */
-    private String keyOf(Map<String, String> index, String label) {
+    private String keyOf(LabelIndex index, String label) {
         if (label == null || label.isBlank()) {
             return null;
         }
         String normalized = DirectionResolver.normalizeLabel(label);
-        String exact = index.get(normalized);
+        String exact = index.resolve(normalized);
         if (exact != null) {
             return exact;
         }
@@ -485,46 +494,53 @@ public class TemplateDetectService {
         if (compact.isEmpty()) {
             return null;
         }
-        String bestKey = null;
+        String bestLabel = null;
         int bestLen = 0;
-        for (Map.Entry<String, String> entry : index.entrySet()) {
-            String key = compact(stripBrackets(entry.getKey()));
-            if (key.length() >= 2 && compact.contains(key) && key.length() > bestLen) {
-                bestLen = key.length();
-                bestKey = entry.getValue();
+        for (String candidate : index.labels()) {
+            String text = compact(stripBrackets(candidate));
+            if (text.length() < 2 || !compact.contains(text)) {
+                continue;
+            }
+            if (text.length() > bestLen
+                    || (text.length() == bestLen && bestLabel != null && candidate.compareTo(bestLabel) < 0)) {
+                bestLen = text.length();
+                bestLabel = candidate;
             }
         }
-        if (bestKey != null) {
-            return bestKey;
+        if (bestLabel != null) {
+            return index.resolve(bestLabel);
         }
+        // 截断与拼写错误：候选先按字典序排好，同条件下结果确定
+        List<String> sorted = index.sortedLabels();
         // 标签被截断的情况（"TotalNumberofContainersor"）：字典键以它开头也算
         if (compact.length() >= 12) {
-            for (Map.Entry<String, String> entry : index.entrySet()) {
-                String key = compact(stripBrackets(entry.getKey()));
-                if (key.startsWith(compact) || compact.startsWith(key)) {
-                    return entry.getValue();
+            for (String candidate : sorted) {
+                String text = compact(stripBrackets(candidate));
+                if (text.startsWith(compact) || compact.startsWith(text)) {
+                    return index.resolve(candidate);
                 }
             }
         }
         // 模板里常有拼写错误（Freigent / Freight），允许 1~2 个字符的差异
         int bestDistance = Integer.MAX_VALUE;
-        for (Map.Entry<String, String> entry : index.entrySet()) {
-            String key = compact(stripBrackets(entry.getKey()));
-            if (key.length() < 6) {
+        String bestCandidate = null;
+        for (String candidate : sorted) {
+            String text = compact(stripBrackets(candidate));
+            if (text.length() < 6) {
                 continue;
             }
             for (String piece : compact.split("(?=[A-Z])|(?<=[A-Z])")) {
                 if (piece.length() < 6) {
                     continue;
                 }
-                int distance = editDistance(piece, key);
+                int distance = editDistance(piece, text);
                 if (distance <= 2 && distance < bestDistance) {
                     bestDistance = distance;
-                    bestKey = entry.getValue();
+                    bestCandidate = candidate;
                 }
             }
         }
-        return bestKey;
+        return bestCandidate == null ? null : index.resolve(bestCandidate);
     }
 
     /** 去掉括号及其内容 */
@@ -599,28 +615,176 @@ public class TemplateDetectService {
         return text;
     }
     /**
-     * 字段字典（B25：按模板取，一个模板一个字典）。
+     * 字段字典索引（B27：跨字典复用，口径 D-16）。
      * <p>
-     * 别名有语境：同一个词在不同文件里近义词不同，所以只认本模板的字典行
-     * （{@code template_id = templateId}）；{@code template_id IS NULL} 的种子行不参与匹配。
-     * 索引同时收中文标签与别名（synonyms）。
+     * 建立索引读两批行：本模板的字典行 + 本模板以外的全部字典行（含 {@code template_id IS NULL}
+     * 的种子行）。匹配顺序写死在 {@link LabelIndex#seal()} 里：本模板永远最高优先，
+     * 本模板没有这个标签才去全库取出现次数最多的键，次数相同取最早出现那一行（id 最小）的键。
+     * 只读：不写字典、不加缓存（写仍按模板隔离，D-14）。
      */
-    private Map<String, String> loadLabelIndex(Long templateId) {
-        Map<String, String> index = new LinkedHashMap<>();
-        List<DocFieldDict> list = fieldDictMapper.selectByTemplateId(templateId);
-        for (DocFieldDict dict : list) {
-            put(index, dict.getLabel(), dict.getFieldKey());
-            for (String synonym : parseSynonyms(dict.getSynonyms())) {
-                put(index, synonym, dict.getFieldKey());
-            }
-        }
+    private LabelIndex loadLabelIndex(Long templateId) {
+        LabelIndex index = new LabelIndex();
+        int ownRows = addRows(index, fieldDictMapper.selectByTemplateId(templateId), true);
+        int outsideRows = addRows(index, fieldDictMapper.selectOutsideTemplate(templateId), false);
+        index.seal();
+        log.info("字典索引：模板 {} 本模板 {} 行 + 全库可复用 {} 行，解析出 {} 个标签",
+                templateId, ownRows, outsideRows, index.size());
         return index;
     }
 
-    private void put(Map<String, String> index, String label, String key) {
-        String normalized = DirectionResolver.normalizeLabel(label);
-        if (!normalized.isEmpty()) {
-            index.putIfAbsent(normalized, key);
+    private int addRows(LabelIndex index, List<DocFieldDict> rows, boolean ownTemplate) {
+        if (rows == null || rows.isEmpty()) {
+            return 0;
+        }
+        for (DocFieldDict row : rows) {
+            index.add(row, ownTemplate, parseSynonyms(row.getSynonyms()));
+        }
+        return rows.size();
+    }
+
+    /**
+     * 标签 → 键的索引，带出现次数与"最早一行"。
+     * <p>
+     * 同一行里 {@code label} 与它的某个 {@code synonym} 相同时只计 1 次；
+     * 同一标签下多个键时按"次数最多 → 该键最早出现的行 id 最小"定序，
+     * 比较的是行 id，不是查询返回顺序，所以同一份字典连跑两次结果相同。
+     */
+    private static final class LabelIndex {
+
+        /** 某个键的命中统计 */
+        private static final class Hit {
+            private int count;
+            private long firstId = Long.MAX_VALUE;
+            private Long firstTemplateId;
+        }
+
+        /** 一个标签最终选中的键 */
+        private record Match(String key, int count, int total, long rowId, Long templateId,
+                             boolean fromOther, boolean tie) {
+        }
+
+        private final Map<String, Map<String, Hit>> ownByLabel = new HashMap<>();
+        private final Map<String, Map<String, Hit>> allByLabel = new HashMap<>();
+        private final Map<String, Match> resolved = new LinkedHashMap<>();
+        private final Set<String> reuseLogged = new HashSet<>();
+
+        void add(DocFieldDict row, boolean ownRow, List<String> synonyms) {
+            if (row == null || row.getFieldKey() == null || row.getFieldKey().isBlank()) {
+                return;
+            }
+            // 一行只计一次：label 与 synonym 撞车时先去重
+            Set<String> labels = new LinkedHashSet<>();
+            addNormalized(labels, row.getLabel());
+            for (String synonym : synonyms) {
+                addNormalized(labels, synonym);
+            }
+            if (ownRow) {
+                for (String label : labels) {
+                    merge(ownByLabel, label, row);
+                }
+            }
+            for (String label : labels) {
+                merge(allByLabel, label, row);
+            }
+        }
+
+        private static void addNormalized(Set<String> target, String raw) {
+            if (raw == null) {
+                return;
+            }
+            String normalized = DirectionResolver.normalizeLabel(raw);
+            if (!normalized.isEmpty()) {
+                target.add(normalized);
+            }
+        }
+
+        private static void merge(Map<String, Map<String, Hit>> target, String label, DocFieldDict row) {
+            Hit hit = target.computeIfAbsent(label, k -> new HashMap<>())
+                    .computeIfAbsent(row.getFieldKey(), k -> new Hit());
+            hit.count++;
+            long id = row.getId() == null ? Long.MAX_VALUE : row.getId();
+            if (id < hit.firstId) {
+                hit.firstId = id;
+                hit.firstTemplateId = row.getTemplateId();
+            }
+        }
+
+        /** 定稿：每个标签算出唯一答案（本模板优先 → 全库多数 → 平手取 id 最小） */
+        void seal() {
+            resolved.clear();
+            for (Map.Entry<String, Map<String, Hit>> entry : allByLabel.entrySet()) {
+                Map<String, Hit> own = ownByLabel.get(entry.getKey());
+                boolean fromOther = own == null || own.isEmpty();
+                Match match = pick(fromOther ? entry.getValue() : own, fromOther);
+                if (match != null) {
+                    resolved.put(entry.getKey(), match);
+                }
+            }
+        }
+
+        private static Match pick(Map<String, Hit> hits, boolean fromOther) {
+            String bestKey = null;
+            Hit best = null;
+            int total = 0;
+            for (Map.Entry<String, Hit> entry : hits.entrySet()) {
+                Hit hit = entry.getValue();
+                total += hit.count;
+                if (best == null || hit.count > best.count
+                        || (hit.count == best.count && hit.firstId < best.firstId)) {
+                    best = hit;
+                    bestKey = entry.getKey();
+                }
+            }
+            if (best == null) {
+                return null;
+            }
+            boolean tie = false;
+            for (Hit hit : hits.values()) {
+                if (hit != best && hit.count == best.count) {
+                    tie = true;
+                    break;
+                }
+            }
+            return new Match(bestKey, best.count, total, best.firstId, best.firstTemplateId, fromOther, tie);
+        }
+
+        /** 查键；跨字典复用时按标签记一行日志（同一标签只记一次） */
+        String resolve(String label) {
+            if (label == null) {
+                return null;
+            }
+            String normalized = DirectionResolver.normalizeLabel(label);
+            Match match = resolved.get(normalized);
+            if (match == null) {
+                return null;
+            }
+            if (match.fromOther() && reuseLogged.add(normalized)) {
+                log.info("跨字典复用：标签「{}」→ {}（次数 {}/{}，来源{}）{}",
+                        normalized, match.key(), match.count(), match.total(), sourceOf(match),
+                        match.tie() ? "，平手，取 id 最小" : "");
+            }
+            return match.key();
+        }
+
+        private static String sourceOf(Match match) {
+            return match.templateId() == null
+                    ? "种子行 " + match.rowId()
+                    : "模板 " + match.templateId() + " 行 " + match.rowId();
+        }
+
+        Set<String> labels() {
+            return resolved.keySet();
+        }
+
+        /** 字典序遍历用：截断/拼写匹配时同条件下结果确定 */
+        List<String> sortedLabels() {
+            List<String> labels = new ArrayList<>(resolved.keySet());
+            Collections.sort(labels);
+            return labels;
+        }
+
+        int size() {
+            return resolved.size();
         }
     }
 
