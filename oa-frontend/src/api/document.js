@@ -186,8 +186,13 @@ export function rejectApply(id, reason) {
 
 // ---------- 字段字典（别名由用户维护）----------
 
-export function listFieldDict(docType) {
-  return request.get('/document/field-dict', { params: { docType } })
+export function listFieldDict(params) {
+  return request.get('/document/field-dict', { params })
+}
+
+/** B26：把源模板里勾选的字典条目复制到目标模板（confirm 必须为 true） */
+export function copyTemplateDict(templateId, sourceId, payload) {
+  return request.post(`/document/templates/${templateId}/dict/copy-from/${sourceId}`, payload)
 }
 
 export function saveFieldDict(payload) {

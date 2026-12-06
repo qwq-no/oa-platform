@@ -340,9 +340,10 @@
         </el-card>
       </el-col>
     </el-row>
-    <el-dialog v-model="dictDialog" title="字段字典（别名只有你知道，按需补充）" width="860px" destroy-on-close>
+    <el-dialog v-model="dictDialog" :title="dictTitle" width="860px" destroy-on-close>
       <div class="dict-toolbar">
         <span class="dict-note">这里维护"标签 → 字段键"的对应关系；识别时按标签自动匹配，匹配不上才需要手工补别名。</span>
+        <el-button size="small" @click="openCopyDialog(current)">从其他模板复制</el-button>
         <el-button size="small" type="primary" @click="addDictRow">新增字段</el-button>
       </div>
       <el-table :data="dictRows" border size="small" max-height="440" empty-text="暂无数据">
@@ -363,7 +364,7 @@
         </el-table-column>
         <el-table-column label="" width="60">
           <template #default="{ $index }">
-            <el-button link type="danger" size="small" @click="dictRows.splice($index, 1)">删</el-button>
+            <el-button link type="danger" size="small" @click="removeDictRow($index)">删</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -372,13 +373,47 @@
         <el-button size="small" type="primary" :loading="dictSaving" @click="saveDict">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="copyDialog" :title="copyTitle" width="780px" destroy-on-close>
+      <div class="dict-toolbar">
+        <el-select
+          v-model="copySourceId"
+          placeholder="选择源模板"
+          size="small"
+          style="width: 260px"
+          @change="loadCopySource"
+        >
+          <el-option v-for="t in copySources" :key="t.id" :label="t.name" :value="t.id" />
+        </el-select>
+        <span class="dict-note">勾选要复制的条目（别名随条目整条复制）；字段名对不上或键冲突的会被跳过。</span>
+      </div>
+      <el-table
+        :data="copyRows"
+        border
+        size="small"
+        max-height="380"
+        empty-text="先选一个源模板"
+        @selection-change="onCopySelect"
+      >
+        <el-table-column type="selection" width="46" />
+        <el-table-column label="字段键" prop="fieldKey" width="150" />
+        <el-table-column label="显示名" prop="label" width="140" />
+        <el-table-column label="别名" prop="aliasText" />
+      </el-table>
+      <template #footer>
+        <el-button size="small" @click="copyDialog = false">取消</el-button>
+        <el-button size="small" type="primary" :disabled="copySelected.length === 0" :loading="copying" @click="confirmCopy">
+          确认复制（{{ copySelected.length }} 条）
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import PagePreview from '@/components/PagePreview.vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { PAGE_H_MM, PAGE_W_MM, dyOf as dyOfItem, findOverlaps, ridgeSideOf } from '@/utils/sealGeometry'
 import {
   createTemplate,
@@ -392,6 +427,8 @@ import {
   saveLayoutFields,
   listFieldDict,
   saveFieldDict,
+  copyTemplateDict,
+  deleteFieldDict,
   listSealSchemes,
   saveSealScheme,
   deleteSealScheme,
@@ -865,13 +902,17 @@ function joinContent(row) {
 const dictDialog = ref(false)
 const dictRows = ref([])
 const dictSaving = ref(false)
+/** B26：本次弹窗里删掉、但还没提交到后端的条目 id */
+const dictRemovedIds = ref([])
+const dictTitle = computed(() => (current.value ? `字段字典 · ${current.value.name}` : '字段字典'))
 
 async function openDict() {
   if (!current.value) return
   dictDialog.value = true
   dictRows.value = []
+  dictRemovedIds.value = []
   try {
-    const res = await listFieldDict(current.value.docType || 'BL')
+    const res = await listFieldDict({ templateId: current.value.id })
     dictRows.value = (res.data || []).map((d) => ({
       id: d.id,
       fieldKey: d.fieldKey,
@@ -881,6 +922,12 @@ async function openDict() {
   } catch (e) {
     ElMessage.error(e?.response?.data?.msg || '读取字典失败')
   }
+}
+
+function removeDictRow(index) {
+  const row = dictRows.value[index]
+  if (row?.id) dictRemovedIds.value.push(row.id)
+  dictRows.value.splice(index, 1)
 }
 
 function parseAlias(json) {
@@ -898,32 +945,114 @@ function addDictRow() {
 }
 
 async function saveDict() {
-  const docType = current.value?.docType || 'BL'
+  const templateId = current.value?.id
+  if (!templateId) return
   const rows = dictRows.value.filter((r) => r.fieldKey && r.fieldKey.trim())
-  if (rows.length === 0) {
+  const removed = [...dictRemovedIds.value]
+  if (rows.length === 0 && removed.length === 0) {
     ElMessage.warning('至少填一个字段键')
     return
   }
   dictSaving.value = true
   try {
+    // 先删（只删有 id 的行）；删除失败整体报错，不静默吞
+    for (const id of removed) {
+      await deleteFieldDict(id)
+    }
     for (const row of rows) {
       const aliases = row.aliasText
         .split(/[,，;；]/)
         .map((s) => s.trim())
         .filter(Boolean)
       await saveFieldDict({
-        docType,
+        templateId,
         fieldKey: row.fieldKey.trim(),
         label: row.label || row.fieldKey,
         synonyms: aliases,
       })
     }
+    dictRemovedIds.value = []
     ElMessage.success('字典已保存，重新识别即可生效')
     dictDialog.value = false
   } catch (e) {
     ElMessage.error(e?.response?.data?.msg || '保存失败')
   } finally {
     dictSaving.value = false
+  }
+}
+
+// ---------- B26：从其他模板复制字典（逐条勾选 + 一次确认）----------
+
+const copyDialog = ref(false)
+const copyTarget = ref(null)
+const copySourceId = ref(null)
+const copySources = ref([])
+const copyRows = ref([])
+const copySelected = ref([])
+const copying = ref(false)
+const copyTitle = computed(() => `从其他模板复制字段字典${copyTarget.value ? ` · ${copyTarget.value.name}` : ''}`)
+
+function openCopyDialog(target) {
+  if (!target?.id) return
+  copyTarget.value = target
+  copySourceId.value = null
+  copyRows.value = []
+  copySelected.value = []
+  copySources.value = templates.value.filter((t) => t.id !== target.id)
+  copyDialog.value = true
+}
+
+async function loadCopySource(sourceId) {
+  copyRows.value = []
+  copySelected.value = []
+  if (!sourceId) return
+  try {
+    const res = await listFieldDict({ templateId: sourceId })
+    copyRows.value = (res.data || []).map((d) => ({
+      id: d.id,
+      fieldKey: d.fieldKey,
+      label: d.label,
+      aliasText: parseAlias(d.synonyms).join(', '),
+    }))
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '读取源模板字典失败')
+  }
+}
+
+function onCopySelect(rows) {
+  copySelected.value = rows || []
+}
+
+async function confirmCopy() {
+  const target = copyTarget.value
+  const sourceId = copySourceId.value
+  if (!target?.id || !sourceId || copySelected.value.length === 0) return
+  const count = copySelected.value.length
+  try {
+    await ElMessageBox.confirm(
+      `将把 ${count} 条字段字典复制到「${target.name}」，确定继续？`,
+      '复制字段字典',
+      { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  copying.value = true
+  try {
+    const res = await copyTemplateDict(target.id, sourceId, {
+      selectedIds: copySelected.value.map((r) => r.id),
+      confirm: true,
+    })
+    const r = res.data || {}
+    const skipped = Number(r.skipped) || 0
+    const extra = skipped > 0 ? '（跳过的条目：字段名对不上或键冲突）' : ''
+    ElMessage.success(`新增 ${Number(r.copied) || 0} 条 / 并入 ${Number(r.merged) || 0} 条 / 跳过 ${skipped} 条${extra}`)
+    copyDialog.value = false
+    if (current.value?.id === target.id) await openDict()
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.msg || '复制失败')
+  } finally {
+    copying.value = false
   }
 }
 // ---------- 预览（缩放/平移交给 PagePreview 组件） ----------
@@ -1266,10 +1395,20 @@ async function uploadTemplate(file) {
   const name = file.name.replace(/\.docx$/i, '')
   uploading.value = true
   try {
-    await createTemplate(file.raw, { code: `TPL-${Date.now()}`, name, docType: 'CONTRACT' })
+    const res = await createTemplate(file.raw, { code: `TPL-${Date.now()}`, name, docType: 'CONTRACT' })
     ElMessage.success('模板已上传')
     current.value = null
     await loadTemplates()
+    // B26：新模板只问一次要不要从其他模板复制字典（问过之后不再追问）
+    const created = (res?.data?.id ? res.data : templates.value.find((t) => t.name === name))
+    if (created?.id) {
+      const yes = await ElMessageBox.confirm(
+        `是否为「${name}」从其他模板复制字段字典？`,
+        '字段字典',
+        { type: 'info', confirmButtonText: '是', cancelButtonText: '否' },
+      ).then(() => true).catch(() => false)
+      if (yes) openCopyDialog(created)
+    }
   } catch (e) {
     ElMessage.error(e?.response?.data?.msg || '上传失败')
   } finally {
