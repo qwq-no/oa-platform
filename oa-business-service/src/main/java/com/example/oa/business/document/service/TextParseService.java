@@ -72,7 +72,11 @@ public class TextParseService {
             log.info("文本规则层：命中 {}，未命中 {}，备注 {}", rule.hits().size(),
                     rule.unmatchedKeys().size(), rule.notes());
         }
-        List<ExtractTextResponse.Item> aiItems = aiTextExtractor.extract(text, toAiFields(fields));
+        Map<String, String> ruleValues = new LinkedHashMap<>();
+        for (TextRuleParser.Hit hit : rule.hits()) {
+            ruleValues.putIfAbsent(hit.key(), hit.value());
+        }
+        List<ExtractTextResponse.Item> aiItems = aiTextExtractor.extract(text, toAiFields(fields), ruleValues);
         ParseTextResultVO vo = merge(fields, rule, aiItems, text);
         log.info("文本识别：字段 {}，填充 {}（AI {}），推断 {}，未命中 {}",
                 fields.size(), vo.getItems().size(), vo.getItems().stream()

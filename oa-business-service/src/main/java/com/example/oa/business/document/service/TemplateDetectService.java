@@ -158,7 +158,7 @@ public class TemplateDetectService {
         }
 
         // 字典没命中的标签批量问一次模型拿英文键；模型不可用时静默跳过（B23）
-        applyAiSuggestions(result);
+        applyAiSuggestions(templateId, result);
 
         // 按"页面 → 从上到下 → 从左到右"排序：编号要和人在纸上读的顺序一致，
         // 否则会出现 8 在左上、9 在右下这种乱序
@@ -177,7 +177,7 @@ public class TemplateDetectService {
      * 省一次模型调用。任何异常都只记 warn：识别结果照常返回，只是没有键。
      * 建议的键是本批的瞬时结果（{@code aiSuggested=true}），不写字典。
      */
-    private void applyAiSuggestions(List<DocLayoutField> result) {
+    private void applyAiSuggestions(Long templateId, List<DocLayoutField> result) {
         List<String> labels = new ArrayList<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (DocLayoutField f : result) {
@@ -199,7 +199,7 @@ public class TemplateDetectService {
 
         Map<String, String> suggestions;
         try {
-            suggestions = aiKeySuggester.suggest(labels);
+            suggestions = aiKeySuggester.suggest(templateId, labels);
         } catch (Exception e) {
             // 模型不可用必须降级：整页识别不能因为拿不到键就失败
             log.warn("英文键建议失败，识别结果保持不变（{} 个标签没有键）: {}", labels.size(), e.getMessage());

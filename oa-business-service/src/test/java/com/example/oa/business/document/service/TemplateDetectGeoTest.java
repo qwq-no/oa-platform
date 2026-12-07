@@ -58,7 +58,7 @@ class TemplateDetectGeoTest {
             when(dictMapper.selectByTemplateId(any())).thenReturn(List.of());
 
             AiKeySuggester suggester = mock(AiKeySuggester.class);
-            when(suggester.suggest(any())).thenReturn(java.util.Map.of());
+            when(suggester.suggest(any(), any())).thenReturn(java.util.Map.of());
 
             PdfConvertService convert = new PdfConvertService();
             setField(convert, "gotenbergUrl", "http://localhost:3000");

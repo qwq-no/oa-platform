@@ -52,6 +52,31 @@ class TextRuleParserTest {
         assertThat(value(parse("姓名  小明"), "name")).isEqualTo("小明");
     }
 
+    /** B36：单个空格也算分隔符（以前只有 ≥2 个空格才认，"姓名 小明"会整段落到模型） */
+    @Test
+    void singleSpaceSeparator() {
+        TextRuleParser.Result r = parse("姓名 小明");
+        assertThat(value(r, "name")).isEqualTo("小明");
+        assertThat(r.hits().get(0).pattern()).isEqualTo("A");
+        assertThat(value(parse("姓名 张 三"), "name")).isEqualTo("张 三");
+    }
+
+    /** B36：Tab 分隔同样走规则层 */
+    @Test
+    void tabSeparator() {
+        TextRuleParser.Result r = parse("姓名\t小明");
+        assertThat(value(r, "name")).isEqualTo("小明");
+        assertThat(r.hits().get(0).pattern()).isEqualTo("A");
+    }
+
+    /** B36：单空格分隔但值里还夹着另一个标签时，宁可不取（不把下一对一起吞掉） */
+    @Test
+    void singleSpaceWithAnotherLabelIsNotGuessed() {
+        TextRuleParser.Result r = parse("姓名 张三 年龄 17");
+        assertThat(value(r, "name")).isNull();
+        assertThat(r.unmatchedKeys()).contains("name");
+    }
+
     @Test
     void valueKeepsInnerColon() {
         TextRuleParser.Result r = parse("备注：10:30 到访");

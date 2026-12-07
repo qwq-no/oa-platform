@@ -27,5 +27,10 @@ public class ExtractTextRequest {
         private String label;
         /** 该字段的别名（字典里的 synonyms） */
         private List<String> synonyms = new ArrayList<>();
+        /**
+         * 规则层已经取到的值（B36）：非空时提示词里标记为"已定值"，
+         * 模型只在原文有更准确的值时才输出纠正——少一次复述就少一份输出成本。
+         */
+        private String currentValue;
     }
 }

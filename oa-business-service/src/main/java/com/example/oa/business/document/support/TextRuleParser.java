@@ -379,6 +379,13 @@ public final class TextRuleParser {
                                     prev = null;
                                     prevKey = null;
                                     contLines = 0;
+                                } else if (isSingleSpace(rest, sep) && containsAnyLabel(flatten(normalize(value)))) {
+                                    // "备注 无 姓名 张三" 这类一行两对：单空格分隔且值里还有标签，宁可不取
+                                    notes.add("标签「" + label.text() + "」用单个空格分隔，但值里还有另一个标签，不猜："
+                                            + bodyNorm.trim());
+                                    prev = null;
+                                    prevKey = null;
+                                    contLines = 0;
                                 } else {
                                     Hit hit = new Hit(label.key(), label.text(), value,
                                             body.trim(), "A");
@@ -452,8 +459,22 @@ public final class TextRuleParser {
             return !containsLabelWithSeparator(flat);
         }
 
-        boolean containsLabelWithSeparator(String flatValue) {
+        /** 标签后是"恰好一个空格"（不是冒号、不是 Tab、不是多空格） */
+        static boolean isSingleSpace(String rest, int sep) {
+            return sep == 1 && !rest.isEmpty() && rest.charAt(0) == ' ';
+        }
+
+        /** 值里有没有任何一个已知标签（用于"单空格分隔"时的防吞噬判断） */
+        boolean containsAnyLabel(String flatValue) {
             for (String flat : labelFlats) {
+                if (!flat.isEmpty() && flatValue.contains(flat)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        boolean containsLabelWithSeparator(String flatValue) {            for (String flat : labelFlats) {
                 if (flat.isEmpty()) {
                     continue;
                 }
@@ -530,7 +551,9 @@ public final class TextRuleParser {
                 while (w < rest.length() && rest.charAt(w) == ' ') {
                     w++;
                 }
-                return w >= 2 ? w : -1;
+                // 一个空格也算分隔符（B36 修："教师姓名 李四"以前落到 AI，白花一次调用）；
+                // 但值里若还夹着另一个标签，调用方会整条丢弃，不做"猜到哪里为止"。
+                return w;
             }
             return -1;
         }

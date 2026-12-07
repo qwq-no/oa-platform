@@ -82,7 +82,7 @@ class DetectQualityTest {
 
         // B23：模型建议不参与本测试（离线），返回空建议，键保持为空
         AiKeySuggester suggester = mock(AiKeySuggester.class);
-        when(suggester.suggest(anyList())).thenReturn(java.util.Map.of());
+        when(suggester.suggest(any(), anyList())).thenReturn(java.util.Map.of());
 
         TemplateDetectService service = new TemplateDetectService(
                 new DocGridParser(), new BlankAnchorScanner(), geo,

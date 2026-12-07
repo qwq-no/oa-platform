@@ -116,7 +116,7 @@ class DetectAiSuggestTest {
     @Test
     void 未命中的标签批量调用一次并写入键() throws Exception {
         AiKeySuggester suggester = mock(AiKeySuggester.class);
-        when(suggester.suggest(anyList())).thenReturn(Map.of("班级", "className"));
+        when(suggester.suggest(any(), anyList())).thenReturn(Map.of("班级", "className"));
         Path docx = twoCellDocx("班级");
 
         List<DocLayoutField> fields = serviceFor(docx, suggester, List.of(dict("合同编号", "contractNo")))
@@ -131,14 +131,14 @@ class DetectAiSuggestTest {
         // 一次批量、只送未命中的标签；命中字典的"合同编号"不在里面
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<String>> captor = ArgumentCaptor.forClass(List.class);
-        verify(suggester, times(1)).suggest(captor.capture());
+        verify(suggester, times(1)).suggest(any(), captor.capture());
         assertThat(captor.getValue()).containsExactly("班级");
     }
 
     @Test
     void AI异常时识别照常返回且键为空() throws Exception {
         AiKeySuggester suggester = mock(AiKeySuggester.class);
-        when(suggester.suggest(anyList())).thenThrow(new IllegalStateException("ai-service 不可用"));
+        when(suggester.suggest(any(), anyList())).thenThrow(new IllegalStateException("ai-service 不可用"));
         Path docx = twoCellDocx("班级");
 
         List<DocLayoutField> fields = serviceFor(docx, suggester, List.of(dict("合同编号", "contractNo")))
@@ -149,6 +149,6 @@ class DetectAiSuggestTest {
         assertThat(field.getAiSuggested()).isFalse();
         assertThat(field.getLabel()).isEqualTo("班级");
         // 确实问过模型（走了降级分支，不是根本没调用）
-        verify(suggester, times(1)).suggest(anyList());
+        verify(suggester, times(1)).suggest(any(), anyList());
     }
 }
