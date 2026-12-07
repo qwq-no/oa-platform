@@ -251,7 +251,6 @@ try {
         '&page=1&xPct=45&yPct=62&diameterPct=14') $null $null
     $stampedId = $stamp.data.file.id
     Check '盖章成功' ($stamp.code -eq 1 -and $stampedId) $stamp.msg
-    if ($stamp.data.applyBizNo) { Write-Host ("  用印单号 " + $stamp.data.applyBizNo) }
 
     # ---------- 8. 签名 + 验签 ----------
     Section '8. 签名与验签'

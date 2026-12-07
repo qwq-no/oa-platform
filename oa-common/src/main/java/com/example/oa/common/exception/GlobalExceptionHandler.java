@@ -25,6 +25,14 @@ public class GlobalExceptionHandler {
                 .body(Result.error(e.getMessage()));
     }
 
+    @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
+    public ResponseEntity<Result<Void>> handleNotFound(org.springframework.web.servlet.resource.NoResourceFoundException e) {
+        // 没有对应 handler 的路径（接口已删/写错）应回 404，而不是被下面的兜底包成 500
+        log.warn("接口不存在: {}", e.getResourcePath());
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(Result.error("接口不存在"));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Result<Void>> handleUnknown(Exception e) {
         log.error("系统异常", e);

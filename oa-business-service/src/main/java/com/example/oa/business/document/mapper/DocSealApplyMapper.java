@@ -1,9 +1,0 @@
-package com.example.oa.business.document.mapper;
-
-import com.baomidou.mybatisplus.core.mapper.BaseMapper;
-import com.example.oa.business.document.entity.DocSealApply;
-import org.apache.ibatis.annotations.Mapper;
-
-@Mapper
-public interface DocSealApplyMapper extends BaseMapper<DocSealApply> {
-}
