@@ -168,6 +168,7 @@
           @keydown.enter.prevent="kbToggle"
           @keydown.space.prevent="kbToggle"
         >
+          <circle class="knob-hit" cx="230" cy="320" r="22" />
           <circle class="knob-ring" cx="230" cy="320" r="10" />
           <circle class="cord-knob" cx="230" cy="320" r="10" />
           <circle cx="230" cy="320" r="4" fill="color-mix(in oklab, #fff 30%, transparent)" />
@@ -379,41 +380,88 @@ function kbToggle() {
 }
 
 // ---------- 原生拖拽（替代 GSAP Draggable）----------
+const PULL_LIMIT = 120      // 用户单位，灯绳最多拉这么长
+const PULL_THRESHOLD = 56   // 用户单位，拉过即点亮
+const TAP_THRESHOLD = 10    // 用户单位，小于它算点击
+const HIT_RADIUS_PX = 22    // 命中区半径：44px 触控标准（按容器实际缩放换算）
+
 let dragStartY = 0
 let dragCurrentY = 0
 let dragging = false
+let dragPointerId = null
+
+// CSS 尺寸与 viewBox（360×470）不成比例，像素位移必须换算成用户单位
+function svgScale() {
+  const h = svgEl.value?.getBoundingClientRect().height
+  return h ? h / 470 : 1
+}
+
+// 命中区是 SVG 圆，半径也要按缩放反算，保证屏幕上始终 ~44px
+function updateHitRadius() {
+  const hit = knobEl.value?.querySelector('.knob-hit')
+  if (!hit) return
+  hit.setAttribute('r', (HIT_RADIUS_PX / svgScale()).toFixed(1))
+}
+
+let hitObserver = null
+
+function endDrag() {
+  window.removeEventListener('pointermove', onDragMove)
+  window.removeEventListener('pointerup', onDragUp)
+  window.removeEventListener('pointercancel', onDragCancel)
+  window.removeEventListener('lostpointercapture', onDragCancel)
+  if (dragPointerId !== null) {
+    try { knobEl.value?.releasePointerCapture?.(dragPointerId) } catch {}
+    dragPointerId = null
+  }
+  dragging = false
+}
 
 function onKnobDown(e) {
   if (dragging) return
   dragging = true
+  dragPointerId = e.pointerId ?? null
   dragStartY = e.clientY
   dragCurrentY = 0
-  window.addEventListener('pointermove', onDragMove)
+  try { knobEl.value?.setPointerCapture?.(e.pointerId) } catch {}
+  window.addEventListener('pointermove', onDragMove, { passive: false })
   window.addEventListener('pointerup', onDragUp)
+  window.addEventListener('pointercancel', onDragCancel)
+  window.addEventListener('lostpointercapture', onDragCancel)
 }
 
 function onDragMove(e) {
-  dragCurrentY = Math.max(0, Math.min(120, e.clientY - dragStartY))
+  if (!dragging) return
+  e.preventDefault()
+  const pulled = (e.clientY - dragStartY) / svgScale()
+  dragCurrentY = Math.max(0, Math.min(PULL_LIMIT, pulled))
   const y = 320 + dragCurrentY
   cordEl.value?.setAttribute('d', cordPath(y, dragCurrentY * 0.15))
   setKnob(y)
 }
 
 function onDragUp() {
-  window.removeEventListener('pointermove', onDragMove)
-  window.removeEventListener('pointerup', onDragUp)
-  dragging = false
-
+  if (!dragging) return
   const pulled = dragCurrentY
-  if (pulled > 50) {
+  endDrag()
+  if (pulled >= PULL_THRESHOLD) {
     emit('toggle')
     swing(pulled * 0.04)
-  } else if (pulled < 10) {
+  } else if (pulled < TAP_THRESHOLD) {
     // 轻点 = 单击
     emit('toggle')
     bounceCord(56)
     swing(2)
   }
+  bounceCord(pulled)
+  dragCurrentY = 0
+}
+
+// 手势被浏览器接管（滚动/缩放）时回弹复位，不留残值
+function onDragCancel() {
+  if (!dragging) return
+  const pulled = dragCurrentY
+  endDrag()
   bounceCord(pulled)
   dragCurrentY = 0
 }
@@ -458,8 +506,22 @@ function fadeEyes(opacity, duration) {
   gsap.to(normalEyesEl.value, { opacity, duration })
 }
 function morphMouth(d, duration) {
-  gsap.killTweensOf(mouthEl.value)
-  gsap.to(mouthEl.value, { duration, attr: { d } })
+  const el = mouthEl.value
+  if (!el) return
+  if (el.getAttribute('d') === d) return
+  // 各表情的嘴形点数/命令数不同，直接插值 d 会算出飞出去的贝塞尔控制点，
+  // 改为短暂淡出→换路径→淡入，形状始终是完整的一条嘴。
+  gsap.killTweensOf(el)
+  const fade = Math.max(duration * 0.5, 0.06)
+  gsap.set(el, { opacity: 1 })
+  gsap.to(el, {
+    opacity: 0,
+    duration: fade,
+    onComplete() {
+      el.setAttribute('d', d)
+      gsap.to(el, { opacity: 1, duration: fade })
+    },
+  })
 }
 
 function applyState(state, prevState) {
@@ -542,6 +604,11 @@ function onPointerMove(e) { updatePupils(e.clientX, e.clientY) }
 
 onMounted(() => {
   gsap.set(faceEl.value, { scale: 0, opacity: 0, svgOrigin: '180 160' })
+  updateHitRadius()
+  if (typeof ResizeObserver !== 'undefined') {
+    hitObserver = new ResizeObserver(updateHitRadius)
+    if (svgEl.value) hitObserver.observe(svgEl.value)
+  }
   window.addEventListener('pointermove', onPointerMove, { passive: true })
   window.addEventListener('pointerdown', onPointerMove, { passive: true })
   if (!REDUCED_MOTION) scheduleBlink()
@@ -549,10 +616,15 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  hitObserver?.disconnect()
+  hitObserver = null
+  endDrag()
   window.removeEventListener('pointermove', onPointerMove)
   window.removeEventListener('pointerdown', onPointerMove)
   window.removeEventListener('pointermove', onDragMove)
   window.removeEventListener('pointerup', onDragUp)
+  window.removeEventListener('pointercancel', onDragCancel)
+  window.removeEventListener('lostpointercapture', onDragCancel)
   blinkCall?.kill()
   fidgetCall?.kill()
   clearTimeout(igniteTimer)
@@ -726,6 +798,7 @@ onUnmounted(() => {
   outline: none;
 }
 .knob-group:active { cursor: grabbing; }
+.knob-hit { fill: transparent; }
 .knob-group:focus-visible .cord-knob {
   stroke: #eaedf3;
   stroke-width: 2.5;
@@ -763,7 +836,11 @@ onUnmounted(() => {
   50%      { transform: translateY(3px); }
 }
 
-@media (max-width: 820px) {
-  .lamp-area { width: 300px; height: 390px; }
+@media (max-width: 900px) {
+  .lamp-area { width: min(300px, 78vw); height: auto; aspect-ratio: 360 / 470; }
+}
+
+@media (max-width: 640px) {
+  .lamp-area { width: min(236px, 62vw); }
 }
 </style>

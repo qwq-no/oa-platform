@@ -267,6 +267,7 @@ function onKeydown(e) {
 }
 
 onMounted(() => {
+  rootClass.add('login-page')
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('keydown', onActivity, true)
   window.addEventListener('pointermove', onActivity, { passive: true })
@@ -276,6 +277,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  rootClass.remove('login-page')
   clearTimeout(toastTimer)
   clearTimeout(happyTimer)
   clearTimeout(finaleTimer)
@@ -483,6 +485,12 @@ body {
 
 #app { min-height: 100vh; }
 
+/* 登录页把滚动交还给文档：App.vue 的 height:100% 会让 body 变成内部滚动容器，
+   手机上表现为“内容超出但页面滚不动 / 顶部被裁”。类名在 mounted 时挂、卸载时摘。 */
+html.login-page,
+html.login-page body { height: auto; min-height: 100%; }
+html.login-page #app { height: auto; min-height: 100vh; min-height: 100dvh; }
+
 ::selection {
   background: color-mix(in oklab, var(--accent) 40%, transparent);
   color: var(--ink);
@@ -507,11 +515,13 @@ body {
   position: relative;
   z-index: 1;
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   padding: 40px 24px 90px;
+  padding-bottom: calc(90px + env(safe-area-inset-bottom));
 }
 
 .stage {
@@ -522,6 +532,8 @@ body {
   flex-wrap: wrap;
   width: 100%;
   max-width: 1100px;
+  /* 溢出安全的居中：有余高时自动居中，内容比视口高时贴顶，不会把顶部裁掉 */
+  margin-block: auto;
 }
 
 /* ---- 星空 ---- */
@@ -835,9 +847,31 @@ html[data-burnout] .stars {
 .btn:active:not(:disabled) { transform: translateY(1px); }
 .btn:disabled { cursor: default; filter: saturate(0.85); }
 
-@media (max-width: 820px) {
-  .wrap { padding: 24px 16px 80px; }
-  .stage { gap: 8px; }
-  .card-wrap { width: min(384px, 100%); }
+/* 平板 / 窄屏：灯在上、卡片在下，避免横向挤压 */
+@media (max-width: 900px) {
+  .wrap { padding: 24px 20px calc(28px + env(safe-area-inset-bottom)); }
+  .stage { flex-direction: column; gap: 20px; }
+  .card-wrap { width: min(420px, 100%); }
+}
+
+/* 手机：压缩纵向占用，保证灯绳和卡片按钮同屏；输入框 ≥16px 防 iOS 聚焦放大 */
+@media (max-width: 640px) {
+  .wrap { padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); }
+  .stage { gap: 14px; }
+  .card-wrap { width: 100%; }
+  .card {
+    padding: 20px 18px 16px;
+    border-radius: 16px;
+  }
+  .eyebrow { margin-bottom: 8px; }
+  .card h1 { font-size: 22px; letter-spacing: 0; }
+  .card .sub { margin-bottom: 14px; font-size: 12px; }
+  .field { margin-bottom: 12px; }
+  .field input { font-size: 16px; padding: 10px 12px; }
+  .btn { padding: 11px 14px; }
+  .toast {
+    top: calc(16px + env(safe-area-inset-top));
+    max-width: calc(100vw - 32px);
+  }
 }
 </style>
