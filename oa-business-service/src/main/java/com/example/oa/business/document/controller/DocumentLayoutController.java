@@ -1,5 +1,6 @@
 package com.example.oa.business.document.controller;
 
+import com.example.oa.business.document.dto.RenderValuesRequest;
 import com.example.oa.business.document.entity.DocFile;
 import com.example.oa.business.document.entity.DocLayoutField;
 import com.example.oa.business.document.extract.DocGridParser;
@@ -14,6 +15,7 @@ import com.example.oa.business.document.service.TemplateService;
 import com.example.oa.business.document.vo.DictCopyResultVO;
 import com.example.oa.business.document.vo.FileVO;
 import com.example.oa.common.annotation.RequirePermission;
+import com.example.oa.common.exception.BusinessException;
 import com.example.oa.common.result.Result;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -140,7 +142,25 @@ public class DocumentLayoutController {
     @PostMapping("/layout/render")
     public Result<FileVO> render(@RequestParam Long taskId,
                                  @RequestParam(defaultValue = "pdf") String format) throws Exception {
-        DocFile file = layoutService.render(taskId, format);
+        return Result.success(toVO(layoutService.render(taskId, format)));
+    }
+
+    /**
+     * 无源渲染（B34）：不传单证、不建任务，直接把值按绑定写进模板。
+     * <p>
+     * 与 {@code /layout/render} 同一段渲染主体，区别只是值从请求体来（而不是从抽取任务来）。
+     */
+    @RequirePermission("document:extract")
+    @PostMapping("/render-values")
+    public Result<FileVO> renderValues(@RequestBody RenderValuesRequest request) throws Exception {
+        if (request == null || request.getTemplateId() == null) {
+            throw new BusinessException("templateId 不能为空");
+        }
+        return Result.success(toVO(layoutService.renderWithValues(request.getTemplateId(),
+                request.getValues(), request.getFormat())));
+    }
+
+    private FileVO toVO(DocFile file) {
         FileVO vo = new FileVO();
         vo.setId(file.getId());
         vo.setFileName(file.getFileName());
@@ -148,7 +168,7 @@ public class DocumentLayoutController {
         vo.setSizeBytes(file.getSizeBytes());
         vo.setMime(file.getMime());
         vo.setDownloadUrl("/api/document/files/" + file.getId() + "/download");
-        return Result.success(vo);
+        return vo;
     }
 }
 

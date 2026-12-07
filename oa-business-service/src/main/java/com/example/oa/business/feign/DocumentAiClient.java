@@ -1,5 +1,7 @@
 package com.example.oa.business.feign;
 
+import com.example.oa.common.dto.ExtractTextRequest;
+import com.example.oa.common.dto.ExtractTextResponse;
 import com.example.oa.common.dto.MatchRequest;
 import com.example.oa.common.dto.MatchResponse;
 import com.example.oa.common.dto.SuggestKeysRequest;
@@ -26,4 +28,10 @@ public interface DocumentAiClient {
      */
     @PostMapping("/suggest-keys")
     Result<SuggestKeysResponse> suggestKeys(@RequestBody SuggestKeysRequest request);
+
+    /**
+     * 文本摘录（B34）：从一段原文里按字段摘值；只许摘录、不许改写。
+     */
+    @PostMapping("/extract-text")
+    Result<ExtractTextResponse> extractText(@RequestBody ExtractTextRequest request);
 }

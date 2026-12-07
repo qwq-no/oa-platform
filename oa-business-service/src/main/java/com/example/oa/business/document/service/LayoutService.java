@@ -135,18 +135,36 @@ public class LayoutService {
      * @param format docx 只应用 CELL 绑定；pdf 会额外应用 BOX 绑定
      */
     public DocFile render(Long taskId, String format) throws Exception {
-        String fmt = format == null || format.isBlank() ? "pdf" : format.toLowerCase();
         DocExtractTask task = extractTaskMapper.selectById(taskId);
         if (task == null) {
             throw new BusinessException("任务不存在: " + taskId);
         }
-        DocTemplate template = templateService.require(task.getTemplateId());
+        return renderWithValues(task.getTemplateId(), extractService.valuesOf(taskId), format, taskId);
+    }
+
+    /**
+     * 无源渲染（B34）：不建任务、不读 {@code doc_extract_*}，直接把给定值写进模板。
+     * <p>
+     * 渲染主体与 {@link #render(Long, String)} 完全同一段代码——同一个模板、同一批绑定、
+     * 同一套写值优先级，所以"有源/无源"产出的文件结构一致，只是值从参数来。
+     */
+    public DocFile renderWithValues(Long templateId, Map<String, String> values, String format)
+            throws Exception {
+        return renderWithValues(templateId, values, format, null);
+    }
+
+    private DocFile renderWithValues(Long templateId, Map<String, String> values, String format,
+                                     Long taskId) throws Exception {
+        String fmt = format == null || format.isBlank() ? "pdf" : format.toLowerCase();
+        DocTemplate template = templateService.require(templateId);
         List<DocLayoutField> fields = list(template.getId());
         if (fields.isEmpty()) {
             throw new BusinessException("模板还没有字段绑定，请先在设置里标注");
         }
 
-        Map<String, String> values = extractService.valuesOf(taskId);
+        if (values == null) {
+            values = Map.of();
+        }
         DocFile templateFile = fileStorageService.require(template.getDocxFileId());
 
         byte[] docx;
@@ -242,7 +260,7 @@ public class LayoutService {
         String stamp = java.time.LocalDateTime.now()
                 .format(java.time.format.DateTimeFormatter.ofPattern("MMdd-HHmmss"));
         String baseName = (template.getName() == null ? "layout" : template.getName())
-                + "-" + taskId + "-" + stamp;
+                + (taskId == null ? "" : "-" + taskId) + "-" + stamp;
         if ("docx".equals(fmt)) {
             // 写值优先级：① 标签段落末尾（"订舱操作：" 后面）② 标签下方/右侧的单元格 ③ 浮动文本框。
             // 前两种交给 Word 排版，WPS / Word / LibreOffice 打开都不会偏。
