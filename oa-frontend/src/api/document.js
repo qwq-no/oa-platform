@@ -172,6 +172,14 @@ export function renderValues({ templateId, format = 'docx', values }) {
   return request.post('/document/render-values', { templateId, format, values })
 }
 
+/**
+ * 一键生成（B38）：渲染 → PDF →（盖章）→ 签名 → 验签，一次调用拿正式件。
+ * `schemeId: null` = 不盖章；失败回 400，body 里的 `steps` 指出停在哪一步。
+ */
+export function generate({ templateId, values, schemeId = null, sign = true, format = 'pdf' }) {
+  return request.post('/document/generate', { templateId, values, schemeId, sign, format })
+}
+
 // ---------- 字段字典（别名由用户维护）----------
 
 export function listFieldDict(params) {

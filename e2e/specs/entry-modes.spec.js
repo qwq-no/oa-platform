@@ -1,8 +1,9 @@
 /**
  * B35：文档处理三模式——上传单证 / 手工填写 / 粘贴文本。
  *
- * 零真实写入：`layout-fields`（GET）、`parse-text`（POST）、`render-values`（POST）、
+ * 零真实写入：`layout-fields`（GET）、`parse-text`（POST）、`generate`（POST）、
  * `seal-schemes`（GET）全部由 `page.route` 桩掉；模板列表走真后端（只读）。
+ * B38 起生成改为一次性 `POST /document/generate`（③ 断言随之改到新契约）。
  * 断言 4 条，格式与既有 spec 一致（gate 数 `[PASS]` 行）。
  */
 import { test } from '@playwright/test'
@@ -64,7 +65,7 @@ test('三模式录入：模式切换 / 手工填表 / 粘贴识别 / 按值生�
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
 
-  const renderBodies = []
+  const genBodies = []
 
   // 路由必须在 goto 之前装
   await page.route('**/layout-fields**', (route) => {
@@ -74,9 +75,27 @@ test('三模式录入：模式切换 / 手工填表 / 粘贴识别 / 按值生�
   await page.route('**/parse-text**', (route) =>
     route.fulfill({ json: { code: 1, msg: 'ok', data: PARSE_RESULT } }),
   )
-  await page.route('**/render-values**', (route) => {
-    renderBodies.push(route.request().postData() || '')
-    return route.fulfill({ json: { code: 1, msg: 'ok', data: { id: 6, fileName: 'B35-stub.docx', sizeBytes: 2048 } } })
+  // B38：生成不再分别调 render-values，统一走 /document/generate
+  await page.route('**/document/generate**', (route) => {
+    genBodies.push(route.request().postData() || '')
+    return route.fulfill({
+      json: {
+        code: 1,
+        msg: 'ok',
+        data: {
+          fileId: 6,
+          fileName: 'B35-stub.pdf',
+          steps: [
+            { name: 'RENDER', ok: true, skipped: false },
+            { name: 'PDF', ok: true, skipped: false },
+            { name: 'STAMP', ok: true, skipped: true },
+            { name: 'SIGN', ok: true, skipped: false },
+            { name: 'VERIFY', ok: true, skipped: false },
+          ],
+          verify: { valid: true, signer: '张三', certFingerprint: 'A1B2C3D4E5F60718FFEE', message: '验签通过' },
+        },
+      },
+    })
   })
   await page.route('**/seal-schemes**', (route) =>
     route.fulfill({ json: { code: 1, msg: 'ok', data: [{ id: 9101, name: 'E2E 方案', items: [{ sealId: 1 }] }] } }),
@@ -133,24 +152,27 @@ test('三模式录入：模式切换 / 手工填表 / 粘贴识别 / 按值生�
       return { ok, detail: `行数=${pasteRows} 来源标=[${pasteTags}] 未识别="${unmatchedText}"` }
     })
 
-    // ③ 改一个值 → 点生成 → 断言 render-values 请求体
+    // ③ 改一个值 → 点生成 → 断言 generate 请求体（B38：四个旧按钮并成一个）
     await page.locator('.paste-table .el-table__body tbody tr').first().locator('input').fill('HT-9')
     await page.waitForTimeout(300)
-    await page.getByRole('button', { name: '生成文件' }).first().click()
+    await page.getByRole('button', { name: '生成', exact: true }).click()
     await page.waitForTimeout(1200)
     await shot('B35-generated.png')
-    await check('生成走 render-values（templateId / values / format）', async () => {
-      const raw = renderBodies[0] || ''
+    await check('生成走 /document/generate（templateId / values / schemeId / sign）', async () => {
+      const raw = genBodies[0] || ''
       let body = {}
       try {
         body = JSON.parse(raw)
       } catch {
         // 留空，下面按失败报
       }
+      // 桩里模板只有 1 套方案（9101）→ 自动选中；多套/没有才是 null
       const ok =
         !!raw &&
         body.templateId === chosen.id &&
-        body.format === 'docx' &&
+        body.format === 'pdf' &&
+        body.schemeId === 9101 &&
+        body.sign === true &&
         body.values &&
         body.values.contractNo === 'HT-9'
       return { ok, detail: `请求体=${raw || '（没有发出）'}` }

@@ -1,9 +1,12 @@
 /**
  * B32：文档处理页瘦身——盖章只走「模板 + 印章方案」，申请/审批/印章素材/盖章位置全删。
  *
- * 零真实写入：`/document/files`（上传）、`/document/extract`、`/document/layout/render`、
- * `/document/stamp-scheme` 全部由 `page.route` 桩掉；`/document/seal-schemes` 用可变桩
- * （先 1 套 → 自动选中；再改成 0 套 → 按钮禁用 + 提示）。模板列表走真后端（只读）。
+ * 零真实写入：`/document/files`（上传）、`/document/extract`、`/document/generate` 全部由
+ * `page.route` 桩掉；`/document/seal-schemes` 用可变桩（先 1 套 → 自动选中；再改成 0 套 →
+ * 只剩「不盖章」且请求 schemeId=null）。模板列表走真后端（只读）。
+ *
+ * B38：四个按钮并成「生成」一个（`/document/generate`），②③ 的点击与断言随之改到新流程；
+ * ①「删干净」保持原样。
  */
 import { test } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
@@ -57,7 +60,20 @@ test('工作台瘦身：删干净 / 方案默认选中并盖章 / 无方案禁�
 
   // 可变的方案桩：③ 之前改成 [] 再 reload
   let schemeStub = ONE_SCHEME
-  const stampCalls = []
+  const genBodies = []
+
+  const genResult = (stampSkipped) => ({
+    fileId: 8,
+    fileName: 'B38-stub.pdf',
+    steps: [
+      { name: 'RENDER', ok: true, skipped: false },
+      { name: 'PDF', ok: true, skipped: false },
+      { name: 'STAMP', ok: true, skipped: stampSkipped },
+      { name: 'SIGN', ok: true, skipped: false },
+      { name: 'VERIFY', ok: true, skipped: false },
+    ],
+    verify: { valid: true, signer: '张三', certFingerprint: 'A1B2C3D4E5F60718FFEE', message: '验签通过' },
+  })
 
   // 路由必须在 goto 之前装
   await page.route('**/seal-schemes**', (route) =>
@@ -71,16 +87,17 @@ test('工作台瘦身：删干净 / 方案默认选中并盖章 / 无方案禁�
     if (route.request().method() !== 'POST') return route.continue()
     return route.fulfill({ json: { code: 1, msg: 'ok', data: EXTRACT_RESULT } })
   })
-  await page.route('**/layout/render**', (route) => {
-    if (route.request().method() !== 'POST') return route.continue()
-    console.log(`  render 载荷: ${route.request().url()}`)
-    return route.fulfill({ json: { code: 1, msg: 'ok', data: { id: 6, fileName: 'B32-stub.pdf', sizeBytes: 1234 } } })
-  })
-  await page.route('**/stamp-scheme**', (route) => {
-    stampCalls.push(route.request().url())
-    return route.fulfill({
-      json: { code: 1, msg: 'ok', data: { file: { id: 8, fileName: 'B32-stamped.pdf', sizeBytes: 2345 }, fileName: 'B32-stamped.pdf' } },
-    })
+  await page.route('**/document/generate**', (route) => {
+    const raw = route.request().postData() || ''
+    genBodies.push(raw)
+    let body = {}
+    try {
+      body = JSON.parse(raw)
+    } catch {
+      // 留空
+    }
+    console.log(`  generate 载荷: ${raw}`)
+    return route.fulfill({ json: { code: 1, msg: 'ok', data: genResult(!body.schemeId) } })
   })
 
   const pickTemplate = async () => {
@@ -115,7 +132,7 @@ test('工作台瘦身：删干净 / 方案默认选中并盖章 / 无方案禁�
       }
     })
 
-    // ② 1 套方案 → 自动选中；走通「转 PDF → 直接盖章」，断言 URL 带 schemeId
+    // ② 1 套方案 → 自动选中；点「生成」一次走完，断言请求体带 schemeId=9001
     await pickTemplate()
     const schemeText = ((await page.locator('.scheme-select').textContent().catch(() => '')) || '').trim()
     await page.locator('.doc-workbench input[type="file"]').first()
@@ -123,30 +140,49 @@ test('工作台瘦身：删干净 / 方案默认选中并盖章 / 无方案禁�
     await page.waitForTimeout(400)
     await page.getByRole('button', { name: '开始识别' }).click()
     await page.getByText('3. 校对', { exact: false }).waitFor({ timeout: 20_000 })
-    await page.getByRole('button', { name: '1. 转 PDF' }).click()
-    await page.getByText('PDF 文件 ID 6', { exact: false }).waitFor({ timeout: 20_000 })
-    const stampBtn = page.getByRole('button', { name: '2. 直接盖章' })
-    const stampEnabled = await stampBtn.isEnabled().catch(() => false)
-    if (await stampBtn.count()) await stampBtn.click({ timeout: 5000 }).catch(() => {})
-    await page.waitForTimeout(1200)
+    await page.getByRole('button', { name: '生成', exact: true }).click()
+    await page.locator('.result').waitFor({ timeout: 20_000 })
+    await page.waitForTimeout(400)
     await shot('B32-stamp-by-scheme.png')
-    await check('单方案自动选中且盖章请求带 schemeId', async () => {
-      const url = stampCalls[0] || ''
-      const ok = schemeText.includes('E2E 方案') && stampEnabled && url.includes('schemeId=9001')
-      return { ok, detail: `下拉="${schemeText}" 按钮可用=${stampEnabled} 请求=${url || '（没有发出）'}` }
+    await check('单方案自动选中且生成请求带 schemeId', async () => {
+      let body = {}
+      try {
+        body = JSON.parse(genBodies[0] || '{}')
+      } catch {
+        // 留空
+      }
+      const ok = schemeText.includes('E2E 方案') && body.schemeId === 9001 && body.sign === true
+      return { ok, detail: `下拉="${schemeText}" 请求体=${genBodies[0] || '（没有发出）'}` }
     })
 
-    // ③ 0 套方案 → 按钮禁用 + 「请先去 文档设置」提示
+    // ③ 0 套方案 → 下拉只剩「不盖章」，页面不再提示「当前模板还没有印章方案」，生成请求 schemeId=null
     schemeStub = []
+    genBodies.length = 0
     await page.reload()
     await page.locator('.el-select').first().waitFor({ timeout: 20_000 })
     await pickTemplate()
+    const noSchemeText = ((await page.locator('.scheme-select').textContent().catch(() => '')) || '').trim()
+    // 手工模式填一个值即可生成（上传模式要先识别，这里不重复走识别）
+    await page.locator('.mode-group').getByText('手工填写', { exact: true }).click()
+    await page.locator('.manual-table .el-table__body tbody tr').first().waitFor({ timeout: 20_000 })
+    await page.locator('.manual-table .el-table__body tbody tr').first().locator('input').fill('HT-9')
+    await page.getByRole('button', { name: '生成', exact: true }).click().catch(() => {})
+    await page.waitForTimeout(1000)
     await shot('B32-no-scheme.png')
-    await check('无方案时禁用盖章并提示去文档设置', async () => {
-      const tip = ((await page.locator('.seal-hint').textContent().catch(() => '')) || '').trim()
-      const disabled = await page.getByRole('button', { name: '2. 直接盖章' }).isDisabled().catch(() => false)
-      const ok = disabled && tip.includes('请先去 文档设置') && tip.includes('印章位置')
-      return { ok, detail: `提示="${tip}" 按钮禁用=${disabled}` }
+    await check('无方案时只剩「不盖章」且不提示去设置', async () => {
+      const stale = await page.getByText('当前模板还没有印章方案', { exact: false }).count()
+      let body = {}
+      try {
+        body = JSON.parse(genBodies[0] || '{}')
+      } catch {
+        // 留空
+      }
+      const stampStep = ((await page.locator('.step[data-step="STAMP"] .step-state').textContent().catch(() => '')) || '').trim()
+      const ok = noSchemeText.includes('不盖章') && stale === 0 && body.schemeId === null && stampStep === '已跳过'
+      return {
+        ok,
+        detail: `下拉="${noSchemeText}" 旧文案=${stale} 请求体=${genBodies[0] || '（没有发出）'} 盖章步骤="${stampStep}"`,
+      }
     })
 
     const realErrors = errors.filter((e) => e && !/favicon|ResizeObserver/i.test(e))
