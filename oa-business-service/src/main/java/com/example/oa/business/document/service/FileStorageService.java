@@ -118,6 +118,30 @@ public class FileStorageService {
         return p;
     }
 
+    /**
+     * 删除文件（B37）：物理删 + 行标记 {@code deleted=1}。
+     * <p>
+     * 一键生成失败要"本次新建的文件一份都不留"，靠这个按逆序撤销。物理删是主要的
+     * （磁盘别堆垃圾），行只打标记——审计表里另有记录，硬删反而查不到历史。
+     */
+    public void delete(Long fileId) {
+        if (fileId == null) {
+            return;
+        }
+        DocFile file = docFileMapper.selectById(fileId);
+        if (file == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(pathOf(file));
+        } catch (Exception e) {
+            // 路径非法或文件已被手工删掉：行仍要标记，不能因为磁盘告吹就让回滚卡住
+            log.warn("删除文件失败 fileId={} path={}: {}", fileId, file.getFilePath(), e.getMessage());
+        }
+        file.setDeleted(1);
+        docFileMapper.updateById(file);
+    }
+
     public static String sha256Of(Path path) throws IOException {
         try (InputStream in = Files.newInputStream(path)) {
             return sha256Of(in);

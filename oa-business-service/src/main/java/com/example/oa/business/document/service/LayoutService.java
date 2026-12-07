@@ -156,6 +156,38 @@ public class LayoutService {
     private DocFile renderWithValues(Long templateId, Map<String, String> values, String format,
                                      Long taskId) throws Exception {
         String fmt = format == null || format.isBlank() ? "pdf" : format.toLowerCase();
+        Draft draft = draft(templateId, values, taskId);
+        if ("docx".equals(fmt)) {
+            return fileStorageService.store(docxOf(draft), draft.baseName() + ".docx",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "generated");
+        }
+        return fileStorageService.store(pdfOf(draft), draft.baseName() + ".pdf", "application/pdf", "generated");
+    }
+
+    /**
+     * 已写值的 docx 与续接上下文（B37）。
+     * <p>
+     * 一键生成要"先渲染、再转 PDF、再决定落哪几份"，且失败时一份都不留，
+     * 所以渲染与落盘拆成两步：{@link #draft} 只产字节，{@link #pdfOf} / {@link #docxOf} 才定格式。
+     */
+    public record Draft(String baseName, byte[] docx, List<DocLayoutField> fields,
+                        Map<String, String> values) {
+    }
+
+    public Draft draft(Long templateId, Map<String, String> values) throws Exception {
+        return draft(templateId, values, null);
+    }
+
+    public byte[] renderPdfBytes(Long templateId, Map<String, String> values) throws Exception {
+        return pdfOf(draft(templateId, values));
+    }
+
+    public byte[] renderDocxBytes(Long templateId, Map<String, String> values) throws Exception {
+        return docxOf(draft(templateId, values));
+    }
+
+    /** 渲染前半段：占位符、单元格、文本锚点写进 docx，但不转 PDF、不落盘 */
+    public Draft draft(Long templateId, Map<String, String> values, Long taskId) throws Exception {
         DocTemplate template = templateService.require(templateId);
         List<DocLayoutField> fields = list(template.getId());
         if (fields.isEmpty()) {
@@ -261,7 +293,16 @@ public class LayoutService {
                 .format(java.time.format.DateTimeFormatter.ofPattern("MMdd-HHmmss"));
         String baseName = (template.getName() == null ? "layout" : template.getName())
                 + (taskId == null ? "" : "-" + taskId) + "-" + stamp;
-        if ("docx".equals(fmt)) {
+        return new Draft(baseName, docx, fields, values);
+    }
+
+    /** docx 输出：浮框字段退成"标签后追加文字 / 文本框"，得 docx 字节（不落盘） */
+    public byte[] docxOf(Draft draft) throws Exception {
+        byte[] docx = draft.docx();
+        List<DocLayoutField> fields = draft.fields();
+        Map<String, String> values = draft.values();
+        String baseName = draft.baseName();
+        {
             // 写值优先级：① 标签段落末尾（"订舱操作：" 后面）② 标签下方/右侧的单元格 ③ 浮动文本框。
             // 前两种交给 Word 排版，WPS / Word / LibreOffice 打开都不会偏。
             List<DocLayoutField> pending = new ArrayList<>();
@@ -344,9 +385,16 @@ public class LayoutService {
             if (!leftovers.isEmpty()) {
                 docx = boxWriter.write(docx, leftovers);
             }
-            return fileStorageService.store(docx, baseName + ".docx",
-                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "generated");
+            return docx;
         }
+    }
+
+    /** PDF 输出：docx → LibreOffice，再把 BOX 绑定按坐标画上去（不落盘） */
+    public byte[] pdfOf(Draft draft) throws Exception {
+        byte[] docx = draft.docx();
+        List<DocLayoutField> fields = draft.fields();
+        Map<String, String> values = draft.values();
+        String baseName = draft.baseName();
 
         // 2) 转 PDF
         byte[] pdf = pdfConvertService.docxToPdf(docx, baseName + ".docx");
@@ -377,7 +425,7 @@ public class LayoutService {
             pdf = pdfLayoutRenderer.render(pdf, boxes);
         }
 
-        return fileStorageService.store(pdf, baseName + ".pdf", "application/pdf", "generated");
+        return pdf;
     }
 
     private boolean isBlankCell(GridCell cell) {

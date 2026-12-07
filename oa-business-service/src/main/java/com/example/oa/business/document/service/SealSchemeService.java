@@ -324,6 +324,29 @@ public class SealSchemeService {
         return fileStorageService.store(pdf, base + "-stamped.pdf", "application/pdf", "stamped");
     }
 
+    /**
+     * 按方案盖章，并校验方案属于该模板（B37 一键生成用）。
+     * <p>
+     * 一键生成的 schemeId 从请求来，必须和 templateId 对上：否则会把 A 模板的章盖到
+     * B 模板的文件上——两者页数与版式不同，章的位置就是错的。
+     */
+    public DocFile stampByScheme(Long fileId, Long schemeId, Long templateId) throws Exception {
+        requireOfTemplate(schemeId, templateId);
+        return stampByScheme(fileId, schemeId);
+    }
+
+    /** 方案存在且归属该模板，否则抛业务异常（一键生成的入口校验） */
+    public DocSealScheme requireOfTemplate(Long schemeId, Long templateId) {
+        DocSealScheme scheme = schemeMapper.selectById(schemeId);
+        if (scheme == null) {
+            throw new BusinessException("印章方案不存在");
+        }
+        if (templateId != null && !templateId.equals(scheme.getTemplateId())) {
+            throw new BusinessException("方案不属于该模板");
+        }
+        return scheme;
+    }
+
     private Map<String, Object> view(DocSealScheme scheme) {
         List<DocSealSchemeItem> items = itemMapper.selectList(new LambdaQueryWrapper<DocSealSchemeItem>()
                 .eq(DocSealSchemeItem::getSchemeId, scheme.getId())

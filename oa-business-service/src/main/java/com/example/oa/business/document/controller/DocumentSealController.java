@@ -9,10 +9,9 @@ import com.example.oa.business.document.service.DocumentAccessGuard;
 import com.example.oa.business.document.service.FileStorageService;
 import com.example.oa.business.document.service.SealService;
 import com.example.oa.business.document.service.SignService;
+import com.example.oa.business.document.service.SignerNameResolver;
 import com.example.oa.business.document.service.StampService;
 import com.example.oa.business.document.vo.FileVO;
-import com.example.oa.business.feign.EmployeeFeignClient;
-import com.example.oa.business.pojo.dto.EmployeeInternalDTO;
 import com.example.oa.common.annotation.OperationLog;
 import com.example.oa.common.annotation.RequirePermission;
 import com.example.oa.common.exception.BusinessException;
@@ -47,26 +46,12 @@ import java.util.Map;
 public class DocumentSealController {
 
     /**
-     * 当前登录人的人名：先按 employeeId 查内部接口，查不到再退回 userId。
+     * 当前登录人的人名：证书里的 CN 是对外可见的，写 u1 这种账号没有意义。
      * <p>
-     * 签名证书里的 CN 是对外可见的，写 u1 这种账号没有意义；但系统服务不可用时
-     * 也不能因此签不了名，所以这里只降级、不抛错。
+     * 解析逻辑与一键生成共用 {@link SignerNameResolver}（B37 抽出，行为不变）。
      */
     private String currentEmployeeName() {
-        String employeeId = UserContext.getEmployeeId();
-        if (employeeId != null && !employeeId.isBlank()) {
-            try {
-                Result<EmployeeInternalDTO> resp = employeeFeignClient.getById(employeeId);
-                if (resp != null && resp.getData() != null
-                        && resp.getData().getRealName() != null
-                        && !resp.getData().getRealName().isBlank()) {
-                    return resp.getData().getRealName();
-                }
-            } catch (Exception e) {
-                log.warn("查员工姓名失败，签名者退回 userId: {}", e.getMessage());
-            }
-        }
-        return UserContext.getUserId();
+        return signerNameResolver.resolve();
     }
 
     private final SealService sealService;
@@ -74,7 +59,7 @@ public class DocumentSealController {
     private final SignService signService;
     private final FileStorageService fileStorageService;
     private final DocumentAccessGuard accessGuard;
-    private final EmployeeFeignClient employeeFeignClient;
+    private final SignerNameResolver signerNameResolver;
 
     // ---------- 印章 ----------
 
