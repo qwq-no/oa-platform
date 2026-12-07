@@ -45,6 +45,10 @@
               <el-row :gutter="16">
                 <el-col :span="10">
                   <div class="preview-side">
+                  <!-- 未定位 = 结构绑定、没有纸面坐标，预览里本来就没有框；不显示的话像是字段凭空丢了 -->
+                  <div v-if="unlocatedRows.length" class="locate-tip">
+                    本模板有 {{ unlocatedRows.length }} 个字段未定位（第 {{ unlocatedRows.map((it) => it.no).join('、') }} 行）
+                  </div>
                   <PagePreview
                     ref="fieldsPreview"
                     :src="previewUrl"
@@ -92,6 +96,7 @@
                     :row-class-name="rowClassName"
                     @row-click="onRowClick"
                   >
+                    <el-table-column type="index" label="#" width="56" />
                     <el-table-column label="字段键" width="126">
                       <template #default="{ row }">
                         <div class="key-cell">
@@ -103,13 +108,17 @@
 
                     <el-table-column label="位置（%）" width="220">
                       <template #default="{ row }">
-                        <div class="box-inputs">
-                          <el-input-number v-model="row.xPct" :min="0" :max="100" :controls="false" size="small" />
-                          <el-input-number v-model="row.yPct" :min="0" :max="100" :controls="false" size="small" />
-                          <el-input-number v-model="row.wPct" :min="1" :max="100" :controls="false" size="small" />
-                          <el-input-number v-model="row.hPct" :min="1" :max="100" :controls="false" size="small" />
-                        </div>
-                        <div class="pos-mini">x / y / 宽 / 高</div>
+                        <!-- 没有坐标就不该有四个输入框：那是数据没定位，不是让人随便填 -->
+                        <div v-if="!hasCoord(row)" class="pos-unlocated">未定位</div>
+                        <template v-else>
+                          <div class="box-inputs">
+                            <el-input-number v-model="row.xPct" :min="0" :max="100" :controls="false" size="small" />
+                            <el-input-number v-model="row.yPct" :min="0" :max="100" :controls="false" size="small" />
+                            <el-input-number v-model="row.wPct" :min="1" :max="100" :controls="false" size="small" />
+                            <el-input-number v-model="row.hPct" :min="1" :max="100" :controls="false" size="small" />
+                          </div>
+                          <div class="pos-mini">x / y / 宽 / 高</div>
+                        </template>
                       </template>
                     </el-table-column>
 
@@ -411,7 +420,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import PagePreview from '@/components/PagePreview.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { PAGE_H_MM, PAGE_W_MM, dyOf as dyOfItem, findOverlaps, ridgeSideOf } from '@/utils/sealGeometry'
@@ -1057,12 +1066,24 @@ async function confirmCopy() {
 }
 // ---------- 预览（缩放/平移交给 PagePreview 组件） ----------
 
+/** 有纸面坐标才算能画框：四项齐全。拿不到位置的锚点后端退回结构绑定（CELL），坐标为空 */
+function hasCoord(row) {
+  return row.xPct != null && row.yPct != null && row.wPct != null && row.hPct != null
+}
+
 /** 当前预览页上要画的锚点：有纸面坐标的才算 */
 const anchorsOnPage = computed(() =>
   rows.value
     .map((r, i) => ({ ...r, index: i, no: i + 1, key: r.id || 'row-' + i }))
-    .filter((r) => r.xPct != null && r.yPct != null && r.wPct != null && r.hPct != null)
+    .filter((r) => hasCoord(r))
     .filter((r) => (r.page == null ? 1 : r.page) === fieldsPage.value),
+)
+
+/** 未定位的行（1 起的行号 + 行）：表格里标出来、预览上方计数，绝不伪造坐标 */
+const unlocatedRows = computed(() =>
+  rows.value
+    .map((r, i) => ({ no: i + 1, row: r }))
+    .filter((it) => !hasCoord(it.row)),
 )
 
 const selectedIndex = ref(-1)
@@ -1167,11 +1188,25 @@ function selectRow(index) {
 }
 
 function rowClassName({ row }) {
-  return rows.value.indexOf(row) === selectedIndex.value ? 'row-active' : ''
+  const cls = []
+  if (rows.value.indexOf(row) === selectedIndex.value) cls.push('row-active')
+  if (!hasCoord(row)) cls.push('row-unlocated')
+  return cls.join(' ')
 }
 
-function onRowClick(row) {
-  selectedIndex.value = rows.value.indexOf(row)
+/** 点表格行 = 定位预览：有坐标就跳到该行所在页并滚到框，没有坐标只选中并说清原因 */
+async function onRowClick(row) {
+  const index = rows.value.indexOf(row)
+  selectedIndex.value = index
+  if (!hasCoord(row)) {
+    ElMessage.info(`第 ${index + 1} 行没有纸面位置（结构绑定），无法在预览中定位`)
+    return
+  }
+  const page = row.page == null ? 1 : row.page
+  if (page !== fieldsPage.value) await onFieldsPageChange(page)
+  await nextTick()
+  const box = document.querySelector('.preview-side .anchor-box.active')
+  if (box) box.scrollIntoView({ block: 'center' })
 }
 
 /** 边缘判定：像素阈值，且不超过框的 1/3，保证小框中间还留得住"移动" */
@@ -1905,6 +1940,25 @@ async function saveSeal() {
   font-size: 11px;
   color: #909399;
   margin-top: 2px;
+}
+/* 结构绑定、没有纸面坐标的行：位置列显示灰字，行整体弱化（不是让人填四个框） */
+.pos-unlocated {
+  font-size: 12px;
+  color: #c0c4cc;
+  line-height: 24px;
+}
+:deep(.row-unlocated) td {
+  color: #a8abb2;
+}
+:deep(.row-unlocated) {
+  background: #fafafa;
+}
+/* 未定位计数：预览上方一行灰字，紧挨翻页条那侧 */
+.locate-tip {
+  flex: none;
+  margin: 0 0 6px;
+  color: #909399;
+  font-size: 12px;
 }
 .key-cell {
   display: flex;
