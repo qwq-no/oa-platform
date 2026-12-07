@@ -54,7 +54,9 @@ public class ParagraphFieldExtractor {
                 if (rawLabel.isEmpty() || value.isEmpty()) {
                     continue;
                 }
-                String label = DirectionResolver.normalizeLabel(rawLabel);
+                // B39：与表格路径同一口径，抹掉空格/点号再比——段落里写成 "OceanVessel" 的
+                // 标签同样要能对上字典里的 "Ocean Vessel"
+                String label = DirectionResolver.compactLabel(rawLabel);
                 for (FieldSpec spec : specs) {
                     if (done.contains(spec.getKey()) || !matches(spec, label)) {
                         continue;
@@ -80,7 +82,7 @@ public class ParagraphFieldExtractor {
 
     private boolean matches(FieldSpec spec, String label) {
         return spec.getLabels().stream()
-                .map(DirectionResolver::normalizeLabel)
+                .map(DirectionResolver::compactLabel)
                 .anyMatch(l -> !l.isEmpty() && l.equals(label));
     }
 }

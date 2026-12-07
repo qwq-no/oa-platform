@@ -21,6 +21,12 @@ import java.util.regex.Matcher;
  * <b>精度优先</b>：只认精确标签，不做"包含匹配"。理由是同义词永远补不全，
  * 而模糊匹配会把 "Port of Loading" 错配给字段 port —— 错值比空值危险得多。
  * 语义等价的判断（如 To the Order of ≈ Consignee）交给模型层，规则层宁可返回 UNRECOGNIZED。
+ * <p>
+ * B39：比对用 {@link DirectionResolver#compactLabel} 而不是 {@code normalizeLabel}。
+ * 单证表格里的标签常把空格/点号省掉（{@code OceanVessel (船名)}、{@code VoyNo. (航次)}），
+ * 而字典写的是 {@code Ocean Vessel}、{@code Voy No.}；只去括号注解、不抹空格时这两串永远不相等，
+ * 结果就是 vessel/voyage/pol/pod 四个字段在 docx 上固定漏抽（它们是字典里唯一带空格标签的字段）。
+ * 抹掉分隔符后仍然是"整串相等"，不引入子串匹配——精度口径不变。
  */
 @Component
 public class RuleFieldExtractor {
@@ -29,7 +35,7 @@ public class RuleFieldExtractor {
         Set<String> knownLabels = new LinkedHashSet<>();
         for (FieldSpec spec : specs) {
             for (String label : spec.getLabels()) {
-                knownLabels.add(DirectionResolver.normalizeLabel(label));
+                knownLabels.add(DirectionResolver.compactLabel(label));
             }
         }
 
@@ -112,19 +118,19 @@ public class RuleFieldExtractor {
 
     /** 候选是"别的字段的标签"时跳过，避免把下一个字段名当成值 */
     private boolean isAnotherLabel(GridCell candidate, FieldSpec spec, Set<String> knownLabels) {
-        String text = DirectionResolver.normalizeLabel(candidate.getText());
+        String text = DirectionResolver.compactLabel(candidate.getText());
         if (!knownLabels.contains(text)) {
             return false;
         }
         return !spec.getLabels().stream()
-                .map(DirectionResolver::normalizeLabel)
+                .map(DirectionResolver::compactLabel)
                 .anyMatch(text::equals);
     }
 
     private boolean matchesExactly(GridCell cell, FieldSpec spec) {
-        String text = DirectionResolver.normalizeLabel(cell.getText());
+        String text = DirectionResolver.compactLabel(cell.getText());
         return spec.getLabels().stream()
-                .map(DirectionResolver::normalizeLabel)
+                .map(DirectionResolver::compactLabel)
                 .anyMatch(text::equals);
     }
 }
