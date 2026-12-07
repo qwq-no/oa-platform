@@ -162,9 +162,15 @@ export function verifySign(signedId) {
   return request.get(`/document/verify/${signedId}`)
 }
 
-// 用印申请与审批接口（createSealApply / listMyApplies / listPendingApplies /
-// approveApply / rejectApply）在 B32 从前端下线：工作台只走「模板 + 印章方案」，
-// 审批入口迁到文档设置（后续批次）。后端接口暂留。
+/** 无源录入：把一段文本按模板字段识别成值（只读，零写库） */
+export function parseText(templateId, text) {
+  return request.post('/document/parse-text', { templateId, text })
+}
+
+/** 无源渲染：不传单证、不建任务，直接把 fieldKey → 值写进模板（docx / pdf） */
+export function renderValues({ templateId, format = 'docx', values }) {
+  return request.post('/document/render-values', { templateId, format, values })
+}
 
 // ---------- 字段字典（别名由用户维护）----------
 
