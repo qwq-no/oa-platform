@@ -16,8 +16,8 @@
     pwsh scripts/commit-layer.ps1 -Layer 后端 -Batch 22 -Message "B22 chore(scripts): 新增分路径提交脚本"
 
 .NOTES
-    白名单硬编码在本文件里（可读性优先）。仓库级文件（.gitignore、AGENTS.md、本脚本）
-    与 docs/evidence/ 两层共用：它们不属于某一层，但两层都可能改到。
+    白名单硬编码在本文件里（可读性优先）。仓库级文件（.gitignore、README.md、
+    docker-compose.yml、本脚本）两层共用：它们不属于某一层，但两层都可能改到。
 #>
 #Requires -Version 7.0
 [CmdletBinding()]
@@ -46,9 +46,11 @@ Push-Location $repoRoot
 try {
     # 注意：根 AGENTS.md 被 .gitignore 忽略（本地约定文件），故不在白名单里；
     # 白名单只收已跟踪或本批新建的路径，否则 pathspec 会报 "did not match"。
+    # B29 / D-17 起 docs/ 整体不入库，白名单不再含 docs/evidence/
     $shared = @(
-        'docs/evidence/'           # 证据两层都会写
         '.gitignore'
+        'README.md'
+        'docker-compose.yml'       # 容器编排不属于某一层，两层都可能改
         'scripts/commit-layer.ps1' # 自举：本脚本自己也要能被提交
     )
 

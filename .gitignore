@@ -58,8 +58,9 @@ nacos-logs/
 .codegraph/
 reports/
 
-### 内部协作工作区（计划/开发/台账，不入库；对外交接在 docs/协作交接/）###
-docs/协作/
+### 文档目录整体不入库（D-17：仓库公开；论文/计划/证据/模板样本都留在本地）
+### 运行时证据仍写在 docs/evidence/ 下，只是不进 git
+docs/
 
 ### Env files ###
 .env

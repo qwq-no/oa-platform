@@ -130,9 +130,11 @@ npm run dev    # http://localhost:5173，自动代理 /api → Gateway
 | `DB_HOST` | `localhost` | MySQL 地址 |
 | `DB_PORT` | `3306` | MySQL 端口 |
 | `DB_USER` | `root` | MySQL 用户 |
-| `DB_PASSWORD` | `change-me` | MySQL 密码 |
+| `DB_PASSWORD` | **无默认值（必填）** | MySQL 密码，通过环境变量设置；仓库里不写真实口令 |
 
-Docker 部署时由 `docker-compose.yml` 自动注入，无需手动设置。
+Docker 部署时由 `docker-compose.yml` 注入（默认值仅为占位符 `change-me`，真实口令**必须**由环境变量提供）。
+`start-all.ps1` 会先读当前进程的 `DB_PASSWORD`，没有则读一次用户级环境变量；两处都没有就报错退出。
+设置方式：`setx DB_PASSWORD <你的口令>`（新终端生效）。
 
 ## 功能模块
 

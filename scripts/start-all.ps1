@@ -96,6 +96,23 @@ if (-not $env:DEEPSEEK_API_KEY) {
     Write-Host '  DEEPSEEK_API_KEY 已在当前进程环境中' -ForegroundColor DarkGray
 }
 
+# 数据库口令（B29 / D-17：仓库里不写真实口令，只认环境变量）。
+# 与 Key 不同，这个缺了服务直接连不上库，所以必须报错退出，不能降级。
+if (-not $env:DB_PASSWORD) {
+    $userDbPassword = [Environment]::GetEnvironmentVariable('DB_PASSWORD', 'User')
+    if ($userDbPassword) {
+        $env:DB_PASSWORD = $userDbPassword
+        Write-Host '  已从用户环境变量读取 DB_PASSWORD（不回显内容）' -ForegroundColor DarkGray
+    } else {
+        Write-Host '  [失败] 未发现 DB_PASSWORD：数据库连不上，启动终止。' -ForegroundColor Red
+        Write-Host '         请在用户级环境变量里设置：setx DB_PASSWORD <口令>（新终端生效）' -ForegroundColor Yellow
+        Write-Host '         或临时用：$env:DB_PASSWORD = "<口令>" 后再跑本脚本' -ForegroundColor Yellow
+        exit 1
+    }
+} else {
+    Write-Host '  DB_PASSWORD 已在当前进程环境中' -ForegroundColor DarkGray
+}
+
 Write-Host '=== 1/5 基础设施 ===' -ForegroundColor Cyan
 Push-Location $Root
 try {
