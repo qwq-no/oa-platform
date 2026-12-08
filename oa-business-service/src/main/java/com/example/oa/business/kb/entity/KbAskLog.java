@@ -33,6 +33,10 @@ public class KbAskLog {
     /** 实际送进生成的材料，逗号分隔 */
     private String usedChunkIds;
     private String answer;
+    /** B51：答案汉字数（拒答记 0），用于统计"答案是不是太长" */
+    private Integer answerLen;
+    /** B51：模型原始输出的段数（1 = 本来就是一段话） */
+    private Integer answerParagraphs;
     /** 校验后的引用，逗号分隔 */
     private String citations;
     private Integer refused;

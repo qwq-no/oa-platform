@@ -5,10 +5,12 @@ import com.example.oa.business.kb.client.KbModelClient;
 import com.example.oa.business.kb.dto.KbAskRequest;
 import com.example.oa.business.kb.entity.KbAskLog;
 import com.example.oa.business.kb.mapper.KbAskLogMapper;
+import com.example.oa.business.kb.support.AnswerShaper;
 import com.example.oa.business.kb.support.CitationChecker;
 import com.example.oa.business.kb.support.KbDegradation;
 import com.example.oa.business.kb.support.KbEventStream;
 import com.example.oa.business.kb.support.KbModelException;
+import com.example.oa.business.kb.support.ReasoningFilter;
 import com.example.oa.business.kb.support.RefusalReason;
 import com.example.oa.business.kb.support.RetrievalMode;
 import com.example.oa.business.kb.support.StageTimer;
@@ -115,7 +117,7 @@ public class KbAskService {
         ctx.citations = valid;
         ctx.refused = false;
         ctx.vo.setRefused(false);
-        ctx.vo.setAnswer(gen.answer());
+        ctx.vo.setAnswer(shapeAnswer(ctx, gen.answer(), valid));
         ctx.vo.setAnalysis(gen.analysis());
         ctx.vo.setCitations(valid);
         ctx.vo.setSources(toSources(judged.kept()));
@@ -175,7 +177,8 @@ public class KbAskService {
             ctx.citations = valid;
             ctx.refused = false;
             ctx.vo.setRefused(false);
-            ctx.vo.setAnswer(gen.answer());
+            // 流式下正文已经逐字推给前端了，这里收口的是落库/最终事件里的文本（B51）
+            ctx.vo.setAnswer(shapeAnswer(ctx, gen.answer(), valid));
             ctx.vo.setCitations(valid);
             ctx.vo.setSources(toSources(judged.kept()));
             stream.event("sources", Map.of("items", ctx.vo.getSources()));
@@ -308,6 +311,26 @@ public class KbAskService {
         return request;
     }
 
+    /**
+     * B51：答案收成一段话（去 Markdown 标记、多段合并），并量汉字数。
+     * 超过硬上限 {@link AnswerShaper#HARD_HANZI} 只记 WARN，<b>不截断</b>——
+     * 硬截会切坏句子，超长本身是"提示词没收敛"的信号，要能从日志里发现。
+     */
+    private String shapeAnswer(AskContext ctx, String raw, List<Long> valid) {
+        AnswerShaper.Shaped shaped = AnswerShaper.shape(false, raw);
+        if (shaped.tooLong()) {
+            log.warn("答案超长：{} 个汉字（硬上限 {}），题={}",
+                    shaped.hanzi(), AnswerShaper.HARD_HANZI, ctx.question);
+        }
+        if (!shaped.singleParagraph()) {
+            log.info("答案原本 {} 段，已合并为一段（B51）", shaped.paragraphs());
+        }
+        log.info("答案形态：{} 汉字 / 原 {} 段 / 引用 {}",
+                shaped.hanzi(), shaped.paragraphs(), valid == null ? 0 : valid.size());
+        ctx.shaped = shaped;
+        return shaped.text();
+    }
+
     // ---------------------------------------------------------------- 生成
 
     private Generation generateOnce(String question, List<KbIndexService.Retrieved> kept, boolean deepThink) {
@@ -333,17 +356,31 @@ public class KbAskService {
     private Generation generateStream(String question, List<KbIndexService.Retrieved> kept,
                                       boolean deepThink, KbEventStream stream, AskContext ctx) {
         AtomicBoolean emitted = new AtomicBoolean(false);
+        // B51：思考首句经常是"复述提示词里的格式要求"，先攒首句再决定丢不丢（只丢首句）
+        ReasoningFilter reasoningFilter = new ReasoningFilter();
         KbModelClient.StreamOutcome outcome = modelClient.answerStream(
                 answerRequest(question, kept, true, deepThink), delta -> {
                     if (!delta.reasoning().isEmpty()) {
                         if (deepThink) {
-                            stream.event("reasoning", Map.of("delta", delta.reasoning()));
+                            String clean = reasoningFilter.feed(delta.reasoning());
+                            if (!clean.isEmpty()) {
+                                stream.event("reasoning", Map.of("delta", clean));
+                            }
                         }
                     } else if (!delta.content().isEmpty()) {
                         emitted.set(true);
                         stream.event("answer", Map.of("delta", delta.content()));
                     }
                 });
+        if (deepThink) {
+            String tail = reasoningFilter.flush();
+            if (!tail.isEmpty()) {
+                stream.event("reasoning", Map.of("delta", tail));
+            }
+            if (reasoningFilter.droppedFirst()) {
+                log.info("思考首句是提示词复述，已丢弃（B51）");
+            }
+        }
         if (outcome.ok()) {
             return new Generation(true, "", outcome.text(), outcome.citations(), outcome.usage(),
                     null, false);
@@ -439,9 +476,14 @@ public class KbAskService {
             row.setQuestion(truncate(ctx.question, 2000));
             row.setCandidates(MAPPER.writeValueAsString(ctx.trace));
             row.setUsedChunkIds(joinIds(chunkIds(ctx.kept)));
-            row.setAnswer(ctx.vo.getAnswer());
+            boolean refused = ctx.vo.isRefused() || ctx.refused;
+            // 拒答不写正文与长度：answer_len 的均值只统计真正给出的答案（B51）
+            AnswerShaper.Shaped shaped = AnswerShaper.shape(refused, ctx.vo.getAnswer());
+            row.setAnswer(shaped.text());
+            row.setAnswerLen(shaped.hanzi());
+            row.setAnswerParagraphs(shaped.paragraphs());
             row.setCitations(joinIds(ctx.citations));
-            row.setRefused(ctx.vo.isRefused() || ctx.refused ? 1 : 0);
+            row.setRefused(refused ? 1 : 0);
             row.setRefuseReason(ctx.vo.getRefuseReason());
             KbUsageVO usage = ctx.usage == null ? new KbUsageVO() : ctx.usage;
             row.setPromptTokens(usage.getPromptTokens());
@@ -554,6 +596,8 @@ public class KbAskService {
         String answer;
         boolean degraded;
         boolean refused = true;
+        /** B51：收口后的答案（正文 / 汉字数 / 原始段数），落库用 */
+        AnswerShaper.Shaped shaped;
 
         AskContext(String question, String userId) {
             this.question = question;

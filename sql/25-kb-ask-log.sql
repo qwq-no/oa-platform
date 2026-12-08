@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS kb_ask_log (
     candidates        JSON                  DEFAULT NULL COMMENT '[{chunkId,bm25Score,rank,kept,reason}]',
     used_chunk_ids    VARCHAR(512)          DEFAULT NULL COMMENT '实际送进生成的块 id，逗号分隔',
     answer            MEDIUMTEXT            DEFAULT NULL COMMENT '答案正文（拒答时为空）',
+    answer_len        INT          NOT NULL DEFAULT 0 COMMENT 'B51 答案汉字数（拒答记 0）',
+    answer_paragraphs INT          NOT NULL DEFAULT 0 COMMENT 'B51 模型原始输出段数（1=一段话）',
     citations         VARCHAR(512)          DEFAULT NULL COMMENT '引用校验后的块 id，逗号分隔',
     refused           TINYINT      NOT NULL DEFAULT 0 COMMENT '是否拒答',
     refuse_reason     VARCHAR(64)           DEFAULT NULL COMMENT 'NO_MATERIAL/ALL_INVALID_CITATION/MODEL_REFUSED/DEGRADED',
@@ -43,3 +45,28 @@ CREATE TABLE IF NOT EXISTS kb_ask_log (
     PRIMARY KEY (id),
     KEY idx_kb_ask_user_time (user_id, created_at)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT ='知识库问答日志';
+
+-- ---------------------------------------------------------------------------
+-- B51：加两列量化"答案形态"（D-21）。本批任务书要求"迁移零"，所以不新建 27 号文件，
+-- 直接在 25 里补齐：新库走上面的 CREATE TABLE，老库走下面的条件 ALTER，两条路都幂等。
+--   answer_len        汉字数（拒答 = 0）
+--   answer_paragraphs 模型原始段数（1 = 本来一段话）
+-- ---------------------------------------------------------------------------
+
+SET @ddl = (SELECT IF(COUNT(*) = 0,
+    'ALTER TABLE kb_ask_log ADD COLUMN answer_len INT NOT NULL DEFAULT 0 COMMENT ''B51 答案汉字数（拒答记 0）'' AFTER answer',
+    'SELECT ''answer_len 已存在''')
+    FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'kb_ask_log' AND COLUMN_NAME = 'answer_len');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @ddl = (SELECT IF(COUNT(*) = 0,
+    'ALTER TABLE kb_ask_log ADD COLUMN answer_paragraphs INT NOT NULL DEFAULT 0 COMMENT ''B51 模型原始输出段数（1=一段话）'' AFTER answer_len',
+    'SELECT ''answer_paragraphs 已存在''')
+    FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'kb_ask_log' AND COLUMN_NAME = 'answer_paragraphs');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
