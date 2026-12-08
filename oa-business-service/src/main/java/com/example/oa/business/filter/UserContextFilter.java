@@ -146,6 +146,13 @@ public class UserContextFilter extends OncePerRequestFilter {
         return new ArrayList<>(perms);
     }
 
+    /**
+     * 独立模式（直连 8082、不经网关）下的角色→权限表。
+     * <p>
+     * 只对「角色名」生效，与库里 sys_menu 的权限行是两套来源：网关模式用
+     * {@code X-User-Permissions}（来自 sys_menu），直连模式用这张表。新增权限码时
+     * 两处都要加，否则直连会 403 而经网关却是通的——很难查。
+     */
     private Map<String, List<String>> getRolePermissionMap() {
         Map<String, List<String>> map = new LinkedHashMap<>();
         map.put("admin", List.of("employee:list",
@@ -155,7 +162,8 @@ public class UserContextFilter extends OncePerRequestFilter {
                 "attendance:checkin", "attendance:list", "attendance:config",
                 "leave:apply", "leave:list", "leave:approve", "leave:status",
                 "notification:list", "notification:publish", "dashboard:view",
-                "document:use", "document:extract", "seal:apply", "seal:manage", "seal:use", "sign:use"));
+                "document:use", "document:extract", "seal:apply", "seal:manage", "seal:use", "sign:use",
+                "kb:ask", "kb:manage"));
         map.put("general_manager", List.of("employee:list",
                 "department:list",
                 "role:list",
@@ -163,25 +171,29 @@ public class UserContextFilter extends OncePerRequestFilter {
                 "attendance:checkin", "attendance:list", "attendance:config",
                 "leave:apply", "leave:list", "leave:approve", "leave:status",
                 "notification:list", "notification:publish", "dashboard:view",
-                "document:use", "document:extract", "seal:apply", "seal:manage", "seal:use", "sign:use"));
+                "document:use", "document:extract", "seal:apply", "seal:manage", "seal:use", "sign:use",
+                "kb:ask", "kb:manage"));
         map.put("hr", List.of("employee:list",
                 "department:list",
                 "attendance:checkin", "attendance:list", "attendance:config",
                 "leave:apply", "leave:list", "leave:status",
                 "notification:list", "notification:publish", "dashboard:view",
                 "role:list",
-                "document:use", "document:extract", "seal:apply", "seal:manage", "seal:use"));
+                "document:use", "document:extract", "seal:apply", "seal:manage", "seal:use",
+                "kb:ask"));
         map.put("manager", List.of(
                 "attendance:checkin", "attendance:list",
                 "leave:apply", "leave:list", "leave:approve", "leave:status",
                 "notification:list", "notification:publish", "dashboard:view",
                 "department:list",
-                "document:use", "document:extract", "seal:apply"));
+                "document:use", "document:extract", "seal:apply",
+                "kb:ask"));
         map.put("employee", List.of(
                 "attendance:checkin", "attendance:list",
                 "leave:apply", "leave:list",
                 "notification:list",
-                "document:use", "document:extract", "seal:apply"));
+                "document:use", "document:extract", "seal:apply",
+                "kb:ask"));
         return map;
     }
 

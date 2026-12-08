@@ -33,6 +33,10 @@ document:
     enabled: ${DOC_LLM_ENABLED:false}
     max-candidates: ${DOC_LLM_MAX_CANDIDATES:60}
 
+# 知识库：语料目录（不入库，见 D-17；批量生成后由 /kb/import 导入）
+kb:
+  data-dir: ${KB_DATA_DIR:./data/kb}
+
 jwt:
   secret: "oa-platform-secret-key-min-32-chars!!"
   ttl-minutes: 30
