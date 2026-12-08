@@ -167,8 +167,9 @@ test('登录页台灯：移动端布局 / 点击 / 拖拽 / 登录动画（12 �
     const m320 = await metrics()
     await check('320×568：无横向滚动，卡片可完整滚入视口', async () => {
       const beforeTop = (await page.evaluate(() => document.querySelector('.card').getBoundingClientRect().top))
-      await page.locator('.card').scrollIntoViewIfNeeded()
-      await page.waitForTimeout(150)
+      // 显式滚到底：scrollIntoViewIfNeeded 觉得"已部分可见"时可能不动，机器慢时会假红
+      await page.evaluate(() => document.querySelector('.card').scrollIntoView({ block: 'end' }))
+      await page.waitForTimeout(300)
       const m = await metrics()
       const ok = m.scrollWidth <= m.clientWidth && beforeTop < m.vh && m.card.bottom <= m.vh + 1 && m.card.top >= -1
       return { ok, detail: `scrollW=${m.scrollWidth}/${m.clientWidth} 卡片[${m.card.top.toFixed(0)},${m.card.bottom.toFixed(0)}] vh=${m.vh}` }

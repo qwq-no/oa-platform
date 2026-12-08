@@ -45,6 +45,7 @@ test('文档设置手机端：模板抽屉 / 表格不固定操作列 / 堆叠 /
 
   const metrics = () => page.evaluate(() => {
     const wrap = document.querySelector('.pane-fields .table-wrap')
+    const sc = wrap?.querySelector('.el-scrollbar__wrap')
     const prev = document.querySelector('.pane-fields .preview-col')?.getBoundingClientRect()
     const fields = document.querySelector('.pane-fields .fields-col')?.getBoundingClientRect()
     const d = document.scrollingElement
@@ -52,7 +53,7 @@ test('文档设置手机端：模板抽屉 / 表格不固定操作列 / 堆叠 /
       page: { sw: d.scrollWidth, cw: d.clientWidth },
       prev: prev ? { bottom: prev.bottom, right: prev.right, w: prev.width } : null,
       fields: fields ? { top: fields.top, left: fields.left, w: fields.width } : null,
-      table: wrap ? { sw: wrap.scrollWidth, cw: wrap.clientWidth } : null,
+      table: sc ? { sw: sc.scrollWidth, cw: sc.clientWidth } : null,
       fixedRight: document.querySelectorAll('.pane-fields .el-table-fixed-column--right').length,
     }
   })
@@ -108,10 +109,10 @@ test('文档设置手机端：模板抽屉 / 表格不固定操作列 / 堆叠 /
     await page.waitForTimeout(800)
     const m = await page.evaluate(() => {
       const d = document.scrollingElement
-      const wrap = document.querySelector('.pane-seal .table-wrap')
+      const sc = document.querySelector('.pane-seal .table-wrap .el-scrollbar__wrap')
       return {
         page: { sw: d.scrollWidth, cw: d.clientWidth },
-        table: wrap ? { sw: wrap.scrollWidth, cw: wrap.clientWidth } : null,
+        table: sc ? { sw: sc.scrollWidth, cw: sc.clientWidth } : null,
       }
     })
     await shot('B45-settings-seal.png')

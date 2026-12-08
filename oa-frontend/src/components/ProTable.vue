@@ -1,5 +1,15 @@
 <script setup>
+import { ref, onMounted, onUnmounted } from 'vue'
 import { Search, Refresh, Plus, Edit, Delete } from '@element-plus/icons-vue'
+
+// 手机档操作列不固定：否则右滑时它会单独浮在右边，盖住数据
+const narrowMq = window.matchMedia('(max-width: 767px)')
+const isNarrow = ref(narrowMq.matches)
+function onNarrowChange(e) {
+  isNarrow.value = e.matches
+}
+onMounted(() => narrowMq.addEventListener('change', onNarrowChange))
+onUnmounted(() => narrowMq.removeEventListener('change', onNarrowChange))
 
 defineProps({
   // 卡片标题
@@ -118,7 +128,7 @@ function onDialogCancel() { emit('dialog-cancel') }
           v-if="showEdit || showDelete || $slots.actions"
           label="操作"
           width="180"
-          fixed="right"
+          :fixed="isNarrow ? false : 'right'"
         >
           <template #default="scope">
             <slot name="actions" v-bind="scope">

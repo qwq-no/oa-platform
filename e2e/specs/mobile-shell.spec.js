@@ -12,7 +12,7 @@ import { outDir } from '../paths.js'
 
 test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 })
 
-test('移动端基线：抽屉 / 表格横滚 / 弹窗 / 320 / 桌面（6 断言）', async ({ page, request }) => {
+test('移动端基线：抽屉 / 表格横滚 / 弹窗 / 320 / 桌面（7 断言）', async ({ page, request }) => {
   test.setTimeout(150_000)
   await mkdir(outDir, { recursive: true })
 
@@ -89,19 +89,42 @@ test('移动端基线：抽屉 / 表格横滚 / 弹窗 / 320 / 桌面（6 断言
   await page.goto('/employee/list')
   await page.locator('.el-table__row').first().waitFor()
   await page.waitForTimeout(500)
-  await check('375×667 员工列表：整页不横滚，表格在 .table-wrap 内横滚', async () => {
+  await check('375×667 员工列表：整页不横滚，表格内滚且操作列不固定', async () => {
     const m = await page.evaluate(() => {
       const w = document.querySelector('.table-wrap')
+      const sc = w.querySelector('.el-scrollbar__wrap')
       const d = document.scrollingElement
       return {
         page: { sw: d.scrollWidth, cw: d.clientWidth },
         wrap: { sw: w.scrollWidth, cw: w.clientWidth },
+        sc: { sw: sc.scrollWidth, cw: sc.clientWidth },
         rows: document.querySelectorAll('.el-table__row').length,
+        fixedCells: w.querySelectorAll('.el-table-fixed-column--right').length,
+        stickyCells: [...w.querySelectorAll('.el-table__cell')].filter((el) => getComputedStyle(el).position === 'sticky').length,
       }
     })
-    const ok = m.page.sw <= m.page.cw && m.wrap.sw > m.wrap.cw && m.rows > 0
+    // 滚到最右：操作列的「编辑」应该跟着滑进来，而不是一直浮在右边
+    const scrolled = await page.evaluate(() => {
+      const w = document.querySelector('.table-wrap')
+      const sc = w.querySelector('.el-scrollbar__wrap')
+      sc.scrollLeft = sc.scrollWidth
+      const btn = document.querySelector('.table-wrap .el-table__row button')
+      const r = w.getBoundingClientRect()
+      const b = btn?.getBoundingClientRect()
+      return {
+        sl: sc.scrollLeft,
+        btnInside: !!b && b.left >= r.left && b.right <= r.right + 1,
+        btnText: btn?.textContent?.trim(),
+      }
+    })
+    await page.waitForTimeout(300)
     await shot('B43-mobile-table.png')
-    return { ok, detail: `页面=${m.page.sw}/${m.page.cw} 表格=${m.wrap.sw}/${m.wrap.cw} rows=${m.rows}` }
+    const ok = m.page.sw <= m.page.cw && m.sc.sw > m.sc.cw && m.rows > 0
+      && m.fixedCells === 0 && m.stickyCells === 0 && scrolled.btnInside
+    return {
+      ok,
+      detail: `页面=${m.page.sw}/${m.page.cw} 内滚=${m.sc.sw}/${m.sc.cw} rows=${m.rows} fixed=${m.fixedCells}/sticky=${m.stickyCells} 滚到=${scrolled.sl} 按钮=${scrolled.btnText}`,
+    }
   })
 
   await check('375×667：新增弹窗宽度 ≤ 视口 92%', async () => {
@@ -143,6 +166,26 @@ test('移动端基线：抽屉 / 表格横滚 / 弹窗 / 320 / 桌面（6 断言
     return {
       ok: Math.abs(before - 220) < 1 && Math.abs(after - 64) < 1 && s1.w <= s1.cw && s2.w <= s2.cw && hamburger === 0,
       detail: `宽 ${before}→${after} 页面=${s1.w}/${s1.cw},${s2.w}/${s2.cw} 汉堡=${hamburger}`,
+    }
+  })
+
+  await check('1440×900 桌面员工列表：操作列仍 fixed，整页不横滚', async () => {
+    await page.goto('/employee/list')
+    await page.locator('.el-table__row').first().waitFor()
+    await page.waitForTimeout(500)
+    const m = await page.evaluate(() => {
+      const w = document.querySelector('.table-wrap')
+      const d = document.scrollingElement
+      return {
+        fixedCells: w.querySelectorAll('.el-table-fixed-column--right').length,
+        page: { sw: d.scrollWidth, cw: d.clientWidth },
+        wrap: { sw: w.scrollWidth, cw: w.clientWidth },
+      }
+    })
+    await shot('B43-desktop-table.png')
+    return {
+      ok: m.fixedCells > 0 && m.page.sw <= m.page.cw,
+      detail: `fixed=${m.fixedCells} 页面=${m.page.sw}/${m.page.cw} 表格=${m.wrap.sw}/${m.wrap.cw}`,
     }
   })
 

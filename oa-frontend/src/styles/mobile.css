@@ -73,8 +73,25 @@
     overflow-y: hidden;
   }
 
-  .table-wrap > .el-table {
-    min-width: 640px;
+  /* 固定列（Element Plus 用 position:sticky + inline right:0）在手机上会单独浮在右边，
+     盖住滑到下面的数据；手机档统一改成普通单元格，跟着表格一起横向滚。
+     EP 自带规则是 `.el-table__body-wrapper tr td.el-table-fixed-column--right`（带 !important），
+     这里用同等特异度 + 更晚加载覆盖；ProTable/DocumentSettings 另有 :fixed 条件，这里是兜底。 */
+  .el-table .el-table__header-wrapper tr td.el-table-fixed-column--right,
+  .el-table .el-table__header-wrapper tr th.el-table-fixed-column--right,
+  .el-table .el-table__body-wrapper tr td.el-table-fixed-column--right,
+  .el-table .el-table__body-wrapper tr th.el-table-fixed-column--right,
+  .el-table .el-table__footer-wrapper tr td.el-table-fixed-column--right,
+  .el-table .el-table__footer-wrapper tr th.el-table-fixed-column--right,
+  .el-table .el-table__header-wrapper tr td.el-table-fixed-column--left,
+  .el-table .el-table__header-wrapper tr th.el-table-fixed-column--left,
+  .el-table .el-table__body-wrapper tr td.el-table-fixed-column--left,
+  .el-table .el-table__body-wrapper tr th.el-table-fixed-column--left,
+  .el-table .el-table__footer-wrapper tr td.el-table-fixed-column--left,
+  .el-table .el-table__footer-wrapper tr th.el-table-fixed-column--left {
+    position: static !important;
+    right: auto !important;
+    left: auto !important;
   }
 
   /* 工具栏 / 搜索表单换行：字段各占一行，按钮跟在最后一行 */

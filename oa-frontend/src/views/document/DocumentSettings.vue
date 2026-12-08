@@ -2212,9 +2212,6 @@ async function saveSeal() {
     overflow-y: hidden;
     -webkit-overflow-scrolling: touch;
   }
-  .doc-settings .table-wrap > .el-table {
-    min-width: 720px;
-  }
 
   /* 长模板名别把卡片头撑成两行 */
   .doc-settings .head > span:first-child {
