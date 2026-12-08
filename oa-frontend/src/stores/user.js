@@ -27,7 +27,26 @@ const componentMap = {
   'dashboard/Dashboard': () => import('@/views/Dashboard.vue'),
   'document/DocumentWorkbench': () => import('@/views/document/DocumentWorkbench.vue'),
   'document/DocumentSettings': () => import('@/views/document/DocumentSettings.vue'),
+  'kb/KbAsk': () => import('@/views/kb/KbAsk.vue'),
 }
+
+/**
+ * 前端补的本地菜单（B50）。
+ * 后端种子里只有隐藏父菜单 `m-kb-1`（`visible=0`）+ `kb:ask`/`kb:manage` 两个按钮权限，
+ * 没有可见的页面入口；加菜单要改库、不在前端范围内，所以按权限在这里补一条。
+ */
+const LOCAL_MENUS = [
+  {
+    id: 'local-kb-ask',
+    name: '知识库问答',
+    path: '/kb/ask',
+    type: 'menu',
+    icon: 'Search',
+    component: 'kb/KbAsk',
+    permission: 'kb:ask',
+    visible: 1,
+  },
+]
 
 export const useUserStore = defineStore('user', () => {
   // 从 localStorage 恢复状态（F5 刷新不丢失）
@@ -94,10 +113,19 @@ export const useUserStore = defineStore('user', () => {
     localStorage.setItem('accessToken', token)
   }
 
+  /** 把本地菜单并进后端菜单树：已有同路径就不重复加，权限不够就不加 */
+  function withLocalMenus(list) {
+    const extra = LOCAL_MENUS.filter(
+      (m) => hasPermission(m.permission) && !list.some((x) => x.path === m.path),
+    )
+    if (!extra.length) return list
+    return [...list, ...extra.map((m) => ({ ...m, children: [] }))]
+  }
+
   async function fetchMenus() {
     try {
       const res = await getMenus()
-      menus.value = res.data || []
+      menus.value = withLocalMenus(res.data || [])
       menusLoaded.value = true
       return menus.value
     } catch {

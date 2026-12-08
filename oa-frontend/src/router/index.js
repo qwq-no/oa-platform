@@ -64,6 +64,16 @@ router.beforeEach(async (to) => {
           meta: { title: '个人中心', icon: 'Avatar' },
         })
       }
+      // 确保知识库问答始终注册（菜单入口由 store 按 kb:ask 权限补，见 B50）
+      const hasKbAsk = dynamicRoutes.some((r) => r.path === '/kb/ask')
+      if (!hasKbAsk) {
+        router.addRoute('Layout', {
+          path: '/kb/ask',
+          name: 'KbAsk',
+          component: () => import('@/views/kb/KbAsk.vue'),
+          meta: { title: '知识库问答', icon: 'Search' },
+        })
+      }
       dynamicRoutes.forEach((route) => {
         router.addRoute('Layout', route)
       })
