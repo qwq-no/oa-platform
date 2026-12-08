@@ -50,6 +50,18 @@ kb:
   ask:
     # 送进生成的材料上限：多了 prompt 太贵，少了容易缺条件
     max-materials: ${KB_ASK_MAX_MATERIALS:8}
+  # 检索（B49）：词法 BM25 + 本地语义向量，RRF 融合
+  retrieval:
+    # bm25 / vector / hybrid；hybrid 时向量不可用会自动退回 bm25
+    mode: ${KB_RETRIEVAL_MODE:hybrid}
+    # RRF 常数（论文默认 60）：分数 = Σ 1/(rrf-k + rank)
+    rrf-k: ${KB_RRF_K:60}
+    # 向量版本：只比对 embed_version 等于该值的块（与 ai-service 的 ai.embed.version 对齐）
+    embed-version: ${KB_EMBED_VERSION:v1}
+    # 单批 embedding 条数（ai-service 上限 32）
+    embed-batch: ${KB_EMBED_BATCH:32}
+    # 单批 embedding 超时：本地 4ms/条，32 条也就 130ms，8s 是给冷启动（首次加载 530ms）留的
+    embed-timeout-ms: ${KB_EMBED_TIMEOUT_MS:8000}
 
 jwt:
   secret: "oa-platform-secret-key-min-32-chars!!"

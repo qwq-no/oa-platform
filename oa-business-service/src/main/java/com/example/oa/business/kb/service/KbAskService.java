@@ -10,6 +10,7 @@ import com.example.oa.business.kb.support.KbDegradation;
 import com.example.oa.business.kb.support.KbEventStream;
 import com.example.oa.business.kb.support.KbModelException;
 import com.example.oa.business.kb.support.RefusalReason;
+import com.example.oa.business.kb.support.RetrievalMode;
 import com.example.oa.business.kb.support.StageTimer;
 import com.example.oa.business.kb.vo.KbAskResultVO;
 import com.example.oa.business.kb.vo.KbSourceVO;
@@ -63,19 +64,23 @@ public class KbAskService {
     private final ExecutorService kbAskExecutor;
     private final double judgeThreshold;
     private final int maxMaterials;
+    /** B49：召回模式，默认混合。向量不可用时 KbIndexService 内部自动退回 BM25。 */
+    private final RetrievalMode retrievalMode;
 
     public KbAskService(KbIndexService indexService,
                         KbModelClient modelClient,
                         KbAskLogMapper askLogMapper,
                         @Qualifier("kbAskExecutor") ExecutorService kbAskExecutor,
                         @Value("${kb.judge.threshold:0.6}") double judgeThreshold,
-                        @Value("${kb.ask.max-materials:8}") int maxMaterials) {
+                        @Value("${kb.ask.max-materials:8}") int maxMaterials,
+                        @Value("${kb.retrieval.mode:hybrid}") String retrievalMode) {
         this.indexService = indexService;
         this.modelClient = modelClient;
         this.askLogMapper = askLogMapper;
         this.kbAskExecutor = kbAskExecutor;
         this.judgeThreshold = judgeThreshold;
         this.maxMaterials = Math.max(1, Math.min(MAX_TOP_K, maxMaterials));
+        this.retrievalMode = RetrievalMode.parse(retrievalMode, RetrievalMode.HYBRID);
     }
 
     // ================================================================ 非流式
@@ -192,7 +197,9 @@ public class KbAskService {
     // ---------------------------------------------------------------- 召回+判定
 
     private Judged retrieveAndJudge(AskContext ctx, KbEventStream stream, int topK) {
-        List<KbIndexService.Retrieved> hits = indexService.retrieve(ctx.question, Math.min(MAX_TOP_K, topK));
+        // B49：召回改走混合（默认 hybrid）；向量不可用时 indexService 内部自动退回 BM25
+        List<KbIndexService.Retrieved> hits = indexService.retrieve(ctx.question,
+                Math.min(MAX_TOP_K, topK), retrievalMode);
         ctx.timer.mark("retrieve");
         if (stream != null) {
             stream.event("stage", stageWithMs("retrieve", "done", ctx.timer.stageMs("retrieve")));

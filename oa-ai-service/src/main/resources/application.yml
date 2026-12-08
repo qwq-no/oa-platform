@@ -27,3 +27,12 @@ ai:
   model: ${DEEPSEEK_MODEL:deepseek-flash}
   timeout-seconds: 60
   max-retries: 1
+  # 本地 embedding（B49）：ONNX bge-small-zh-v1.5，PATH 相对进程工作目录（= 仓库根）
+  # 模型文件不入库；缺文件时 /kb/embed 回 503，不影响其它接口启动
+  embed:
+    model-path: ${AI_EMBED_MODEL_PATH:./data/models/bge-small-zh-v1.5}
+    model-name: bge-small-zh-v1.5
+    # 换模型 / 换池化方式必须换版本，检索只认同版本向量
+    version: v1
+    dim: 512
+    max-tokens: 512

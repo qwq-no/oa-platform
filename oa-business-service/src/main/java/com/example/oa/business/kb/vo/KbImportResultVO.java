@@ -13,6 +13,8 @@ public class KbImportResultVO {
     private int docs;
     /** 本次落库的切分块总数。 */
     private int chunks;
+    /** 本次成功补上向量的块数（B49）。ai 服务不可用时为 0，检索自动退回 BM25。 */
+    private int embedded;
     /** 刻意跳过的文件（如以 _ 开头的目录索引），不是错误。 */
     private List<String> skipped = new ArrayList<>();
     /** 单篇失败不影响其它篇，逐条收集。 */

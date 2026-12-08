@@ -39,6 +39,7 @@ public class KbImportService {
 
     private final KbDocWriter docWriter;
     private final KbIndexService indexService;
+    private final KbEmbedService embedService;
 
     @Value("${kb.data-dir:./data/kb}")
     private String dataDir;
@@ -74,6 +75,7 @@ public class KbImportService {
         }
 
         int totalChunks = 0;
+        int totalEmbedded = 0;
         for (Path file : files) {
             String rel = relative(root, file);
             if (file.getFileName().toString().startsWith("_")) {
@@ -81,10 +83,11 @@ public class KbImportService {
                 continue;
             }
             try {
-                int chunks = importOne(root, file, rel);
-                if (chunks >= 0) {
+                OneResult one = importOne(root, file, rel);
+                if (one.chunks() >= 0) {
                     result.setDocs(result.getDocs() + 1);
-                    totalChunks += chunks;
+                    totalChunks += one.chunks();
+                    totalEmbedded += one.embedded();
                 }
             } catch (BusinessException e) {
                 result.getErrors().add(new KbImportResultVO.Error(rel, e.getMsg()));
@@ -94,21 +97,27 @@ public class KbImportService {
             }
         }
         result.setChunks(totalChunks);
+        result.setEmbedded(totalEmbedded);
 
         try {
             indexService.rebuild();
         } catch (Exception e) {
             log.warn("导入后重建索引失败：{}", e.getMessage());
         }
-        log.info("知识库导入完成：{} 篇 / {} 块 / {} 跳过 / {} 失败",
-                result.getDocs(), result.getChunks(), result.getSkipped().size(), result.getErrors().size());
+        log.info("知识库导入完成：{} 篇 / {} 块 / {} 块已向量化 / {} 跳过 / {} 失败",
+                result.getDocs(), result.getChunks(), result.getEmbedded(),
+                result.getSkipped().size(), result.getErrors().size());
         return result;
+    }
+
+    /** 单篇结果：落库块数 + 补向量块数（补向量失败只记 0，不影响 chunks）。 */
+    private record OneResult(int chunks, int embedded) {
     }
 
     /**
      * @return 落库的块数；返回负数表示"不算成功也不报错"（当前没有这种情况，留作扩展位）
      */
-    private int importOne(Path root, Path file, String rel) throws IOException {
+    private OneResult importOne(Path root, Path file, String rel) throws IOException {
         String raw = Files.readString(file, StandardCharsets.UTF_8);
         KbMarkdown.MarkdownDoc md = KbMarkdown.parse(raw, rel);
 
@@ -132,11 +141,13 @@ public class KbImportService {
         String deptScope = md.frontMatter() == null ? null : md.frontMatter().deptScope();
         String roleScope = md.frontMatter() == null ? null : md.frontMatter().roleScope();
 
-        docWriter.write(new KbDocWriter.WriteCommand(
+        Long docId = docWriter.write(new KbDocWriter.WriteCommand(
                 docKey, title, category,
                 md.frontMatter() == null ? null : md.frontMatter().effectiveDate(),
                 version, blankToNull(deptScope), blankToNull(roleScope), drafts));
-        return drafts.size();
+        // 补向量：失败只返回 0，不影响本篇导入（向量是增强，不是主流程）
+        int embedded = docId == null ? 0 : embedService.embedDoc(docId);
+        return new OneResult(drafts.size(), embedded);
     }
 
     private static String relative(Path root, Path file) {
