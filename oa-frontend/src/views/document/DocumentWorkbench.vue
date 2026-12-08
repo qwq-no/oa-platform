@@ -17,7 +17,7 @@
     </el-radio-group>
 
     <el-row :gutter="16" class="mode-row">
-      <el-col v-if="mode === 'upload'" :span="12">
+      <el-col v-if="mode === 'upload'" :span="12" :xs="24" :sm="12">
         <div class="step-title">1. 上传待填单证（.docx）</div>
         <el-upload
           drag
@@ -32,7 +32,7 @@
           </div>
         </el-upload>
       </el-col>
-      <el-col :span="mode === 'upload' ? 12 : 24">
+      <el-col :span="mode === 'upload' ? 12 : 24" :xs="24" :sm="mode === 'upload' ? 12 : 24">
         <div class="step-title">{{ mode === 'upload' ? '2. 选择模板' : '选择模板' }}</div>
         <el-select
           v-model="templateId"
@@ -67,19 +67,34 @@
           3. 校对（共 {{ result.items.length }} 个字段，未识别 {{ result.unrecognized.length }} 个）
         </el-divider>
 
-        <el-table :data="result.items" border size="small" max-height="340" empty-text="暂无字段">
-          <el-table-column prop="label" label="字段" width="140" />
-          <el-table-column label="值" min-width="220">
+        <el-table
+          :data="result.items"
+          border
+          size="small"
+          :max-height="isNarrow ? undefined : 340"
+          empty-text="暂无字段"
+        >
+          <el-table-column prop="label" label="字段" :width="isNarrow ? 104 : 140" />
+          <el-table-column label="值" :min-width="isNarrow ? undefined : 220">
             <template #default="{ row }">
-              <el-input
-                v-model="row.quote"
-                size="small"
-                placeholder="未识别，可手工补录"
-                @change="onValueChange(row)"
-              />
+              <div class="val-cell">
+                <el-input
+                  v-model="row.quote"
+                  size="small"
+                  placeholder="未识别，可手工补录"
+                  @change="onValueChange(row)"
+                />
+                <!-- 窄屏隐藏「状态」列后，用小圆点保留已识别/未识别信息 -->
+                <span
+                  v-if="isNarrow"
+                  class="st-dot"
+                  :class="row.status === 'MATCHED' ? 'is-ok' : 'is-warn'"
+                  :title="row.status === 'MATCHED' ? '已识别' : '未识别'"
+                />
+              </div>
             </template>
           </el-table-column>
-          <el-table-column label="原文位置" width="160">
+          <el-table-column v-if="!isNarrow" label="原文位置" width="160">
             <template #default="{ row }">
               <span v-if="row.t === -1">段落 {{ row.r + 1 }}</span>
               <span v-else-if="row.t !== null && row.t !== undefined">
@@ -88,14 +103,14 @@
               <span v-else class="muted">—</span>
             </template>
           </el-table-column>
-          <el-table-column label="状态" width="120">
+          <el-table-column v-if="!isNarrow" label="状态" width="120">
             <template #default="{ row }">
               <el-tag :type="row.status === 'MATCHED' ? 'success' : 'warning'" size="small">
                 {{ row.status === 'MATCHED' ? '已识别' : '未识别' }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="置信度" width="90">
+          <el-table-column v-if="!isNarrow" label="置信度" width="90">
             <template #default="{ row }">
               {{ row.confidence == null ? '—' : row.confidence.toFixed(2) }}
             </template>
@@ -120,16 +135,16 @@
         :data="manualRows"
         border
         size="small"
-        max-height="380"
+        :max-height="isNarrow ? undefined : 380"
         empty-text="先选一个模板"
       >
-        <el-table-column prop="label" label="字段" width="180" />
-        <el-table-column label="值" min-width="240">
+        <el-table-column prop="label" label="字段" :width="isNarrow ? 120 : 180" />
+        <el-table-column label="值" :min-width="isNarrow ? undefined : 240">
           <template #default="{ row }">
             <el-input v-model="row.value" size="small" placeholder="填写内容" />
           </template>
         </el-table-column>
-        <el-table-column label="来源" width="90" align="center">
+        <el-table-column v-if="!isNarrow" label="来源" width="90" align="center">
           <template #default>
             <el-tag type="info" size="small">手工</el-tag>
           </template>
@@ -158,24 +173,38 @@
       </div>
 
       <template v-if="parseItems.length">
-        <el-table class="paste-table" :data="parseItems" border size="small" max-height="380">
-          <el-table-column prop="label" label="字段" width="180" />
-          <el-table-column label="值" min-width="240">
+        <el-table
+          class="paste-table"
+          :data="parseItems"
+          border
+          size="small"
+          :max-height="isNarrow ? undefined : 380"
+        >
+          <el-table-column prop="label" label="字段" :width="isNarrow ? 120 : 180" />
+          <el-table-column label="值" :min-width="isNarrow ? undefined : 240">
             <template #default="{ row }">
-              <el-input
-                v-model="row.value"
-                size="small"
-                placeholder="未识别，可手填"
-                @change="markManual(row)"
-              />
+              <div class="val-cell">
+                <el-input
+                  v-model="row.value"
+                  size="small"
+                  placeholder="未识别，可手填"
+                  @change="markManual(row)"
+                />
+                <span
+                  v-if="isNarrow"
+                  class="st-dot"
+                  :class="sourceDot(row)"
+                  :title="sourceLabel(row)"
+                />
+              </div>
             </template>
           </el-table-column>
-          <el-table-column label="来源" width="100" align="center">
+          <el-table-column v-if="!isNarrow" label="来源" width="100" align="center">
             <template #default="{ row }">
               <el-tag :type="sourceType(row)" size="small">{{ sourceLabel(row) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="置信度" width="90">
+          <el-table-column v-if="!isNarrow" label="置信度" width="90">
             <template #default="{ row }">
               {{ row.confidence == null ? '—' : row.confidence }}
             </template>
@@ -202,14 +231,14 @@
 
     <!-- 印章与签名：章和位置都在「文档设置 → 印章位置」配好，这里只选方案 -->
     <el-divider content-position="left">印章与签名（可选）</el-divider>
-    <div class="opt-row">
+    <div class="opt-row seal-row">
       <span class="opt-label">印章方案</span>
       <el-select
         v-model="schemeId"
         class="scheme-select"
         :disabled="!templateId"
         :placeholder="templateId ? '选择印章方案' : '先选模板'"
-        style="width: 320px"
+        :style="{ width: isNarrow ? '100%' : '320px' }"
       >
         <el-option label="不盖章" value="none" />
         <el-option
@@ -276,7 +305,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   extract,
@@ -361,8 +390,21 @@ const stepRows = computed(() => {
   })
 })
 
+/** 窄屏（<768，与全局 mobile.css 断点一致）：堆叠栅格、表格只留字段+值、生成区纵向 */
+const narrowMq = window.matchMedia('(max-width: 767px)')
+const isNarrow = ref(narrowMq.matches)
+
+function onNarrowChange(e) {
+  isNarrow.value = e.matches
+}
+
 onMounted(async () => {
+  narrowMq.addEventListener('change', onNarrowChange)
   await loadTemplates()
+})
+
+onUnmounted(() => {
+  narrowMq.removeEventListener('change', onNarrowChange)
 })
 
 async function loadTemplates() {
@@ -443,6 +485,13 @@ function sourceType(row) {
   if (row.source === 'MANUAL') return 'info'
   if (row.inferred) return 'warning'
   return row.source === 'AI' ? 'primary' : 'success'
+}
+
+/** 窄屏隐藏「来源」列后，用圆点颜色表达同一信息（规则绿/AI 蓝/AI 推断橙/手工灰） */
+function sourceDot(row) {
+  if (row.source === 'MANUAL') return 'is-masked'
+  if (row.inferred) return 'is-warn'
+  return row.source === 'AI' ? 'is-info' : 'is-ok'
 }
 
 /** 拼 fieldKey → 值：空值不发，避免把模板里已有的内容覆盖成空 */
@@ -646,6 +695,31 @@ async function doDownload() {
 .muted {
   color: #c0c4cc;
 }
+/* 值输入框 +（窄屏）状态圆点：隐藏列不丢信息 */
+.val-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.st-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #c0c4cc;
+}
+.st-dot.is-ok {
+  background: #67c23a;
+}
+.st-dot.is-info {
+  background: #409eff;
+}
+.st-dot.is-warn {
+  background: #e6a23c;
+}
+.st-dot.is-masked {
+  background: #909399;
+}
 .field-alert {
   margin-top: 12px;
 }
@@ -731,5 +805,66 @@ async function doDownload() {
 }
 .verify-alert {
   margin-top: 8px;
+}
+/* 窄屏（<768）：单列堆叠、表格只留字段+值、生成区纵向、五步两列网格 */
+@media (max-width: 767px) {
+  .card-header {
+    flex-wrap: wrap;
+  }
+  .mode-group {
+    display: flex;
+    width: 100%;
+  }
+  .mode-group :deep(.el-radio-button) {
+    flex: 1;
+  }
+  .mode-group :deep(.el-radio-button__inner) {
+    width: 100%;
+    padding: 10px 0;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  .upload-hint {
+    padding: 16px 8px;
+  }
+  .opt-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .opt-label {
+    width: auto;
+  }
+  .seal-hint {
+    display: block;
+  }
+  .btn-generate {
+    width: 100%;
+    min-height: 44px;
+  }
+  .actions {
+    flex-wrap: wrap;
+  }
+  .steps {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px 10px;
+    align-items: start;
+  }
+  .step {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .step-state {
+    white-space: nowrap;
+  }
+  .step-msg {
+    flex-basis: 100%;
+    white-space: normal;
+  }
+  .result {
+    flex-wrap: wrap;
+  }
 }
 </style>
