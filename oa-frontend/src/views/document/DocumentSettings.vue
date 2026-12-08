@@ -1,7 +1,15 @@
 <template>
   <div class="doc-settings">
+    <!-- 手机档：模板栏收成按钮 + 抽屉，桌面仍用左侧列表 -->
+    <div v-if="isNarrow" class="tpl-trigger-bar">
+      <button type="button" class="tpl-trigger" @click="tplOpen = true">
+        <span class="tpl-trigger-label">{{ current ? `${current.name}（${current.code}）` : '选择模板' }}</span>
+        <span class="tpl-trigger-hint">切换</span>
+      </button>
+    </div>
+    <div v-if="isNarrow && tplOpen" class="tpl-mask" @click="tplOpen = false" />
     <el-row :gutter="16">
-      <el-col :span="4">
+      <el-col :span="4" class="tpl-col" :class="{ 'is-open': tplOpen }">
         <el-card shadow="never">
           <template #header>
             <div class="head">
@@ -27,7 +35,7 @@
         </el-card>
       </el-col>
 
-      <el-col :span="20">
+      <el-col :span="20" class="content-col">
         <el-card v-if="!current" shadow="never">
           <el-empty description="选择左侧模板开始标注" />
         </el-card>
@@ -43,7 +51,7 @@
           <el-tabs v-model="tab">
             <el-tab-pane label="字段标注" name="fields" class="pane-fields">
               <el-row :gutter="16">
-                <el-col :span="10">
+                <el-col :span="10" class="preview-col">
                   <div class="preview-side">
                   <!-- 未定位 = 结构绑定、没有纸面坐标，预览里本来就没有框；不显示的话像是字段凭空丢了 -->
                   <div v-if="unlocatedRows.length" class="locate-tip">
@@ -75,7 +83,7 @@
                   </div>
                 </el-col>
 
-                <el-col :span="14">
+                <el-col :span="14" class="fields-col">
                   <div class="fields-side">
                   <div class="toolbar">
                     <el-button size="small" type="primary" :loading="saving" @click="save">保存</el-button>
@@ -164,7 +172,7 @@
                         </el-popover>
                       </template>
                     </el-table-column>
-                    <el-table-column label="" width="52" fixed="right">
+                    <el-table-column label="" width="52" :fixed="isNarrow ? false : 'right'">
                       <template #default="{ $index }">
                         <el-button link type="danger" size="small" @click="deleteAt($index)">删</el-button>
                       </template>
@@ -178,7 +186,7 @@
 
             <el-tab-pane label="印章位置" name="seal" class="pane-seal">
               <el-row :gutter="16">
-                <el-col :span="10">
+                <el-col :span="10" class="preview-col">
                   <div class="preview-side">
                   <PagePreview
                     ref="sealPreview"
@@ -211,7 +219,7 @@
                   </div>
                 </el-col>
 
-                <el-col :span="14">
+                <el-col :span="14" class="fields-col">
                   <div class="seal-side">
                   <div class="toolbar">
                     <el-button type="primary" size="small" :loading="savingSeal" @click="saveSeal">保存方案</el-button>
@@ -446,6 +454,14 @@ import {
 
 const templates = ref([])
 const current = ref(null)
+// —— 手机档：左侧模板栏收成按钮 + 抽屉；桌面保持原两栏 ——
+const narrowMq = window.matchMedia('(max-width: 767px)')
+const isNarrow = ref(narrowMq.matches)
+const tplOpen = ref(false)
+function onNarrowChange(e) {
+  isNarrow.value = e.matches
+  if (!e.matches) tplOpen.value = false
+}
 const grid = ref([])
 const rows = ref([])
 const tab = ref('fields')
@@ -719,11 +735,13 @@ function measureAspect(src) {
 
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
+  narrowMq.addEventListener('change', onNarrowChange)
   await Promise.all([loadTemplates(), loadSeals()])
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
+  narrowMq.removeEventListener('change', onNarrowChange)
 })
 
 async function loadTemplates() {
@@ -755,6 +773,7 @@ async function loadSeals() {
 }
 
 async function selectTemplate(t) {
+  tplOpen.value = false
   current.value = t
   rows.value = []
   grid.value = []
@@ -1144,6 +1163,10 @@ function isTypingTarget(target) {
 }
 
 function onKeydown(e) {
+  if (e.key === 'Escape' && tplOpen.value) {
+    tplOpen.value = false
+    return
+  }
   const ctrl = e.ctrlKey || e.metaKey
   const key = (e.key || '').toLowerCase()
   if (ctrl && key === 's') {
@@ -2081,6 +2104,158 @@ async function saveSeal() {
   font-size: 11px;
   line-height: 1.4;
   margin-top: 2px;
+}
+
+/* ============ 手机档（<768）============ */
+.tpl-trigger-bar {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  /* 模板栏：从左侧列表变成按钮 + 抽屉 */
+  .tpl-trigger-bar {
+    display: block;
+    margin-bottom: 10px;
+    flex: none;
+  }
+  .tpl-trigger {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    min-height: 44px;
+    padding: 0 15px;
+    background: #fff;
+    border: 1px solid #dcdfe6;
+    border-radius: 4px;
+    color: #606266;
+    font-size: 14px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .tpl-trigger-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tpl-trigger-hint {
+    flex: none;
+    color: #909399;
+    font-size: 12px;
+  }
+
+  .tpl-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    background: rgba(0, 0, 0, 0.45);
+  }
+
+  .doc-settings > .el-row > .tpl-col {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 2001;
+    width: 280px !important;
+    max-width: 280px !important;
+    height: 100% !important;
+    padding: 0 !important;
+    transform: translateX(-100%);
+    transition: transform 0.25s ease;
+    box-shadow: 0 0 24px rgba(0, 0, 0, 0.35);
+  }
+  .doc-settings > .el-row > .tpl-col.is-open {
+    transform: translateX(0);
+  }
+  .doc-settings > .el-row > .tpl-col > .el-card {
+    height: 100%;
+    border-radius: 0;
+  }
+
+  /* 内容吃掉模板栏让出的整行 */
+  .doc-settings > .el-row > .content-col {
+    width: 100% !important;
+    max-width: 100% !important;
+    flex: 0 0 100% !important;
+  }
+
+  /* 预览与字段/印章上下堆叠，各自内部滚，不产生整页竖滚 */
+  .doc-settings .pane-fields > .el-row,
+  .doc-settings .pane-seal > .el-row {
+    flex-direction: column;
+    flex-wrap: nowrap;
+  }
+  .doc-settings .pane-fields > .el-row > .preview-col,
+  .doc-settings .pane-seal > .el-row > .preview-col {
+    flex: 0 0 35%;
+    height: 35% !important;
+  }
+  .doc-settings .pane-fields > .el-row > .fields-col,
+  .doc-settings .pane-seal > .el-row > .fields-col {
+    flex: 1 1 auto;
+    height: auto !important;
+    min-height: 0;
+  }
+  .doc-settings .pane-fields > .el-row > .preview-col,
+  .doc-settings .pane-fields > .el-row > .fields-col,
+  .doc-settings .pane-seal > .el-row > .preview-col,
+  .doc-settings .pane-seal > .el-row > .fields-col {
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+  /* 大表格在容器里横滚：操作列不再 fixed，跟着数据一起滑 */
+  .doc-settings .table-wrap {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+  .doc-settings .table-wrap > .el-table {
+    min-width: 720px;
+  }
+
+  /* 长模板名别把卡片头撑成两行 */
+  .doc-settings .head > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 印章页签：表单比字段页长，手机档让右栏整体竖滚，表格固定 280 高横滚 */
+  .doc-settings .seal-side {
+    overflow-y: auto;
+  }
+  .doc-settings .seal-side .table-wrap {
+    flex: none;
+    height: 280px;
+    min-height: 280px;
+  }
+  .doc-settings .seal-side :deep(.el-form-item__content) {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .doc-settings .seal-side :deep(.el-select),
+  .doc-settings .seal-side :deep(.el-input),
+  .doc-settings .seal-side :deep(.el-input-number) {
+    width: 100% !important;
+  }
+  .doc-settings .seal-side .el-button {
+    margin-left: 0 !important;
+  }
+
+  /* 工具栏 3 列排布，别把表格高度吃光 */
+  .doc-settings .toolbar {
+    gap: 6px;
+  }
+  .doc-settings .toolbar .el-button {
+    flex: 1 1 calc(33.333% - 6px);
+    min-width: 0;
+    margin-left: 0 !important;
+    padding: 0 6px;
+  }
 }
 </style>
 
