@@ -1,10 +1,12 @@
 /**
- * B50：知识库问答页。
+ * B53：问答页聊天式改造（空态居中 → 对话态上内容下输入框）。
  *
- * **不依赖真实模型**：`window.fetch` 在页面里被换掉，`/api/kb/ask` 返回一个由测试逐帧 `enqueue`
- * 的 `ReadableStream`（`route.fulfill` 只能一次性给整包，测不出「逐字追加」）。
- * 其余请求（登录、菜单、`/kb/chunk/{id}`）照旧走真后端。
- * 七条断言逐条打印 `[PASS]/[FAIL]`（门禁 UI 轴按行计数）。
+ * **不调真模型**：`page.route` 拦 `POST /api/kb/ask`，用整包 SSE 文本 `fulfill`
+ * （`route.fulfill` 只能一次性给完，所以「逐字追加」不在本批断言范围；`50` 的
+ * `addInitScript` 流桩已覆盖半帧与跨 chunk）。停止要「请求挂着」才测得出，因此
+ * 最后一条断言单独用页面内的 `ReadableStream` 桩（`route` 无法悬停一个响应）。
+ *
+ * 每条断言逐行打印 `[PASS]/[FAIL]`（门禁 UI 轴按行计数）。
  */
 import { test } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
@@ -12,9 +14,11 @@ import { join } from 'node:path'
 import { login, authState } from '../fixtures/auth.js'
 import { outDir } from '../paths.js'
 
+const EV = (o) => `data:${JSON.stringify(o)}\n\n`
+
 const TRACE = [
-  { chunkId: 954, bm25Score: 8.953, rank: 1, kept: true, reason: '超标部分不予报销，特批例外' },
-  { chunkId: 1009, bm25Score: 9.578, rank: 2, kept: true, reason: '住宿超标无事前特批会被退单' },
+  { chunkId: 954, bm25Score: 8.95, rank: 1, kept: true, reason: '超标部分不予报销，特批例外' },
+  { chunkId: 1009, bm25Score: 9.58, rank: 2, kept: true, reason: '住宿超标无事前特批会被退单' },
   { chunkId: 957, bm25Score: 7.4, rank: 3, kept: false, reason: '讲报销流程时限，不答超标' },
 ]
 
@@ -24,13 +28,39 @@ const VERDICT = [
 ]
 
 const SOURCES = [
-  { chunkId: 954, docId: 7, docTitle: '差旅费管理办法', headingPath: '差旅费管理办法 §3 住宿标准', score: 8.953 },
-  { chunkId: 1009, docId: 12, docTitle: '费用报销管理办法', headingPath: '费用报销管理办法 §6 退单情形', score: 9.578 },
+  { chunkId: 954, docId: 7, docTitle: '差旅费管理办法', headingPath: '差旅费管理办法 §3 住宿标准', score: 8.95 },
+  { chunkId: 1009, docId: 12, docTitle: '费用报销管理办法', headingPath: '费用报销管理办法 §6 退单情形', score: 9.58 },
 ]
 
-test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 })
+/** 第一轮：正常作答 */
+const TURN1 = [
+  EV({ type: 'stage', stage: 'retrieve', status: 'done', ms: 120 }),
+  EV({ type: 'trace', items: TRACE }),
+  EV({ type: 'verdict', items: VERDICT }),
+  EV({ type: 'reasoning', delta: '先看差旅费的住宿标准，再看报销退单情形，两处都能支撑结论。' }),
+  EV({ type: 'answer', delta: '超标部分不能全额报销[1]。' }),
+  EV({ type: 'answer', delta: '需要部门负责人事前特批，事后补批会被退单[2]。' }),
+  EV({ type: 'sources', items: SOURCES }),
+  EV({ type: 'done', citations: [954, 1009], refused: false, degraded: false, usage: { promptTokens: 617, completionTokens: 428, reasoningTokens: 305 }, elapsedMs: 4400 }),
+]
 
-test('知识库问答：证据链四区 / 逐字追加 / 拒答 / 开关 / 停止 / 半帧 / 桌面（7 断言）', async ({ page, request }) => {
+/** 第二轮：带改写（`52` 的 done.rewrittenQuestion） */
+const TURN2 = [
+  EV({ type: 'verdict', items: [VERDICT[0]] }),
+  EV({ type: 'answer', delta: '需要部门负责人审批[1]。' }),
+  EV({ type: 'sources', items: [SOURCES[0]] }),
+  EV({ type: 'done', citations: [954], refused: false, degraded: false, rewrittenQuestion: '住宿超标需要谁审批', summary: '问的是差旅住宿超标报销与审批人。', usage: { promptTokens: 700, completionTokens: 120, reasoningTokens: 0 }, elapsedMs: 2300 }),
+]
+
+/** 第三轮：拒答（不显示空答案） */
+const TURN3 = [
+  EV({ type: 'stage', stage: 'retrieve', status: 'done', ms: 90 }),
+  EV({ type: 'done', citations: [], refused: true, refuseReason: 'NO_MATERIAL', degraded: false, usage: { promptTokens: 500, completionTokens: 0, reasoningTokens: 0 }, elapsedMs: 1400 }),
+]
+
+test.use({ viewport: { width: 1440, height: 900 } })
+
+test('问答页聊天式：空态 / 两轮 history / 改写灰字 / 新会话 / 拒答 / 375 / 停止（11 断言）', async ({ page, request }) => {
   test.setTimeout(180_000)
   await mkdir(outDir, { recursive: true })
 
@@ -58,263 +88,313 @@ test('知识库问答：证据链四区 / 逐字追加 / 拒答 / 开关 / 停�
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
 
-  // 只接管 /api/kb/ask：返回可逐帧写入的流；同时记录请求体与 abort 信号
-  await page.addInitScript(() => {
-    const orig = window.fetch.bind(window)
-    window.__kb = { req: null, aborted: false, push: null, close: null }
-    window.fetch = async (input, init = {}) => {
-      const url = typeof input === 'string' ? input : input?.url || ''
-      if (!url.includes('/api/kb/ask')) return orig(input, init)
-      window.__kb.req = JSON.parse(init.body || '{}')
-      window.__kb.aborted = false
-      init.signal?.addEventListener('abort', () => { window.__kb.aborted = true })
-      const enc = new TextEncoder()
-      const stream = new ReadableStream({
-        start(c) {
-          window.__kb.push = (obj) => c.enqueue(enc.encode('data:' + JSON.stringify(obj) + '\n\n'))
-          window.__kb.close = () => c.close()
-        },
-      })
-      return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
-    }
+  // 下一次请求要回放的 SSE 帧；每个用例发送前改这一个变量
+  let reply = []
+  const stub = { reqs: [] }
+  await page.route('**/api/kb/ask', async (route) => {
+    stub.reqs.push(route.request().postDataJSON())
+    await route.fulfill({
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream;charset=utf-8', 'Cache-Control': 'no-cache' },
+      body: (reply || []).join(''),
+    })
   })
 
-  const push = (obj) => page.evaluate((o) => window.__kb.push(o), obj)
-  const closeStream = () => page.evaluate(() => window.__kb.close())
-  const reqBody = () => page.evaluate(() => window.__kb.req)
-  const answerLen = () => page.evaluate(() => (document.querySelector('.answer-body')?.textContent || '').length)
-  const pageMetrics = () => page.evaluate(() => {
-    const d = document.scrollingElement
-    return { sw: d.scrollWidth, cw: d.clientWidth }
-  })
-
-  /** 开始一次提问，等到 mock 的 push 可用 */
-  const startAsk = async (q) => {
-    await page.locator('.question-input textarea').fill(q)
-    await page.getByRole('button', { name: '提问' }).click()
-    await page.waitForFunction(() => typeof window.__kb?.push === 'function', null, { timeout: 10_000 })
-    await page.waitForTimeout(150)
-  }
+  // 来源抽屉：只桩数据，高亮逻辑在页面里跑
+  await page.route('**/api/kb/chunk/*', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      code: 200,
+      data: {
+        chunkId: 954,
+        docId: 7,
+        docTitle: '差旅费管理办法',
+        headingPath: '差旅费管理办法 §3 住宿标准',
+        content: '住宿超标部分不予报销；出差住宿费须在标准限额内凭发票据实报销，超支部分由个人自理。',
+      },
+    }),
+  }))
 
   const auth = await login(request)
   await authState(page, auth)
   await page.goto('/kb/ask')
-  await page.locator('.kb-card').waitFor({ timeout: 20_000 })
-  await page.waitForTimeout(400)
+  await page.waitForSelector('.empty-box .box-input')
 
-  await check('375×667：菜单入口在、空状态 3 个示例、无横向溢出', async () => {
-    const menuText = (await page.locator('.el-menu').first().textContent()) || ''
-    const menuOk = menuText.replace(/\s+/g, '').includes('知识库问答')
-    const examples = await page.locator('.example').count()
-    const m = await pageMetrics()
-    await shot('B50-375-empty.png')
-    return {
-      ok: menuOk && examples === 3 && m.sw <= m.cw,
-      detail: `菜单=${menuOk} 示例=${examples} 页面=${m.sw}/${m.cw}`,
-    }
-  })
-
-  await check('375×667：SSE 逐帧 → 检索/判定/思考/答案/来源全渲染，正文逐字追加', async () => {
-    await startAsk('出差住宿超标能报吗')
-    await push({ type: 'stage', stage: 'retrieve', status: 'start' })
-    await push({ type: 'stage', stage: 'retrieve', status: 'done', ms: 3 })
-    await push({ type: 'stage', stage: 'judge', status: 'start' })
-    await push({ type: 'verdict', items: VERDICT })
-    await push({ type: 'trace', items: TRACE })
-    await push({ type: 'stage', stage: 'judge', status: 'done', ms: 820 })
-    await push({ type: 'stage', stage: 'generate', status: 'start' })
-    await push({ type: 'reasoning', delta: '用户问的是住宿超标能不能报。' })
-    await push({ type: 'reasoning', delta: '先看住宿标准，再看报销例外。' })
-    await push({ type: 'answer', delta: '标准内可以报销，' })
-    await page.waitForTimeout(350)
-    const midLen = await answerLen()
-    await shot('B50-375-streaming.png')
-    await push({ type: 'answer', delta: '超标部分原则上不予报销[1]；' })
-    await push({ type: 'answer', delta: '经事前特批的除外[2]。' })
-    await push({ type: 'sources', items: SOURCES })
-    await push({ type: 'stage', stage: 'generate', status: 'done', ms: 2100 })
-    await push({ type: 'stage', stage: 'verify', status: 'start' })
-    await push({ type: 'stage', stage: 'verify', status: 'done', ms: 2 })
-    await push({
-      type: 'done',
-      citations: [954, 1009],
-      refused: false,
-      refuseReason: null,
-      degraded: false,
-      usage: { promptTokens: 617, completionTokens: 428, reasoningTokens: 96 },
-      elapsedMs: 2900,
-    })
-    await closeStream()
-    await page.waitForTimeout(400)
-    // 判定块默认折叠：先展开再数行，否则拿到 0 行是断言写错、不是页面没渲染
-    await page.locator('.block-head').nth(1).click()
-    await page.waitForTimeout(250)
-    const finalLen = await answerLen()
-    const traceHead = (await page.locator('.block-head').first().textContent()) || ''
-    const verdictHead = (await page.locator('.block-head').nth(1).textContent()) || ''
-    const traceRows = await page.locator('.trace-list').first().locator('.trace-item').count()
-    const verdictRows = await page.locator('.trace-list').nth(1).locator('.trace-item').count()
-    const reasoningText = (await page.locator('.reasoning-body').textContent()) || ''
-    const answerText = (await page.locator('.answer-body').textContent()) || ''
-    const sourceCards = await page.locator('.source-card').count()
-    const citeCount = await page.locator('.answer-body .cite').count()
-    const footer = (await page.locator('.footer').textContent()) || ''
-    await shot('B50-375-result.png')
-    return {
-      ok:
-        traceRows === 3 &&
-        verdictRows === 2 &&
-        traceHead.includes('3 条候选') &&
-        traceHead.includes('1 条被丢弃') &&
-        verdictHead.includes('保留 1') &&
-        reasoningText.includes('住宿标准') &&
-        answerText.includes('超标部分原则上不予报销') &&
-        citeCount === 2 &&
-        sourceCards === 2 &&
-        midLen > 0 &&
-        finalLen > midLen &&
-        footer.includes('2.9s') &&
-        footer.includes('617') &&
-        footer.includes('428'),
-      detail: `检索行=${traceRows} 判定行=${verdictRows} 中途长度=${midLen} 最终=${finalLen} 角标=${citeCount} 来源=${sourceCards} footer="${footer.replace(/\s+/g, ' ')}"`,
-    }
-  })
-
-  await check('375×667：done.refused → 显示拒答原因，且没有答案框', async () => {
-    await startAsk('公司食堂几点开门')
-    await push({ type: 'trace', items: [] })
-    await push({ type: 'verdict', items: [] })
-    await push({
-      type: 'done',
-      citations: [],
-      refused: true,
-      refuseReason: 'NO_MATERIAL',
-      degraded: false,
-      usage: { promptTokens: 120, completionTokens: 0, reasoningTokens: 0 },
-      elapsedMs: 900,
-    })
-    await closeStream()
-    await page.waitForTimeout(400)
-    const alertText = (await page.locator('.refuse').textContent()) || ''
-    const answerBox = await page.locator('.answer').count()
-    await shot('B50-375-refused.png')
-    return {
-      ok: alertText.includes('未找到明确依据') && alertText.includes('没有找到') && answerBox === 0,
-      detail: `拒答文案="${alertText.replace(/\s+/g, ' ').slice(0, 60)}" 答案框=${answerBox}`,
-    }
-  })
-
-  await check('375×667：关掉深度思考 → 请求体 deepThink=false 且思考区不渲染', async () => {
-    await page.locator('.think-toggle .el-switch').click()
-    await page.waitForTimeout(200)
-    await startAsk('忘记打卡怎么补卡')
-    const body = await reqBody()
-    await push({ type: 'reasoning', delta: '这段不应该被显示' })
-    await push({ type: 'answer', delta: '补卡要走考勤申诉。' })
-    await push({ type: 'sources', items: [SOURCES[0]] })
-    await push({
-      type: 'done',
-      citations: [954],
-      refused: false,
-      refuseReason: null,
-      degraded: false,
-      usage: { promptTokens: 100, completionTokens: 20, reasoningTokens: 0 },
-      elapsedMs: 800,
-    })
-    await closeStream()
-    await page.waitForTimeout(400)
-    const reasoningBlocks = await page.locator('.reasoning').count()
-    await shot('B50-375-nothink.png')
-    return {
-      ok: body?.deepThink === false && reasoningBlocks === 0,
-      detail: `请求体 deepThink=${body?.deepThink} 思考区=${reasoningBlocks}`,
-    }
-  })
-
-  await check('375×667：点「停止」→ AbortController 生效、保留已显示内容、不再追加', async () => {
-    await page.locator('.think-toggle .el-switch').click() // 上一条已关掉，这里再打开
-    await page.waitForTimeout(150)
-    await startAsk('出差住宿超标能报吗')
-    await push({ type: 'answer', delta: '标准内可以报销，' })
-    await page.waitForTimeout(300)
-    const before = await answerLen()
-    await page.getByRole('button', { name: '停止' }).click()
-    await page.waitForTimeout(300)
-    const aborted = await page.evaluate(() => window.__kb.aborted)
-    const stoppedTag = await page.locator('.stopped-tag').count()
-    await push({ type: 'answer', delta: '这句不该出现' })
-    await page.waitForTimeout(300)
-    const after = await answerLen()
-    const text = (await page.locator('.answer-body').textContent()) || ''
-    await shot('B50-375-stopped.png')
-    return {
-      ok: aborted === true && stoppedTag === 1 && after === before && !text.includes('这句不该出现'),
-      detail: `aborted=${aborted} 已停止标=${stoppedTag} 停止前=${before} 停止后=${after}`,
-    }
-  })
-
-  await check('parseSSE：跨 chunk 半帧拼接 / 坏帧跳过（页面内直接 import 模块）', async () => {
-    const r = await page.evaluate(async () => {
-      const { parseSSE } = await import('/src/api/sse.js')
-      const head = 'data:{"type":"answer","delta":"你'
-      const a = parseSSE(head)
-      const b = parseSSE(a.rest + '好"}\n\ndata:{"type":"done"}\n\n')
-      const bad = parseSSE('data:{坏}\n\ndata:{"type":"done"}\n\n')
+  // 1. 空态：居中、两个 chip、无对话区
+  await check('空态：标题/输入框居中、只有两个示例 chip、无对话区', async () => {
+    const m = await page.evaluate(() => {
+      const box = document.querySelector('.empty-box').getBoundingClientRect()
+      // 居中要对着**内容区**（左侧有 220 侧栏），不是对着窗口
+      const page = document.querySelector('.kb-ask').getBoundingClientRect()
       return {
-        head,
-        aEvents: a.events.length,
-        aRest: a.rest,
-        bEvents: b.events,
-        bRest: b.rest,
-        badEvents: bad.events,
+        vw: window.innerWidth,
+        vh: window.innerHeight,
+        boxW: box.width,
+        boxCx: box.left + box.width / 2,
+        areaCx: page.left + page.width / 2,
+        boxTop: box.top,
+        chips: [...document.querySelectorAll('.chip')].map((c) => c.textContent.trim()),
+        chat: !!document.querySelector('.chat-body'),
+        turns: document.querySelectorAll('.turn').length,
+        composer: !!document.querySelector('.composer'),
       }
     })
-    return {
-      ok:
-        r.aEvents === 0 &&
-        r.aRest === r.head &&
-        r.bEvents.length === 2 &&
-        r.bEvents[0].delta === '你好' &&
-        r.bEvents[1].type === 'done' &&
-        r.bRest === '' &&
-        r.badEvents.length === 1,
-      detail: `${JSON.stringify({ ...r, head: undefined })} 半帧长度=${r.aRest.length}`,
-    }
+    const ok = m.boxW >= 690 && m.boxW <= 730
+      && Math.abs(m.boxCx - m.areaCx) <= 2
+      && m.boxTop > m.vh * 0.25 && m.boxTop < m.vh * 0.5
+      && m.chips.length === 2 && !m.chat && m.turns === 0 && !m.composer
+    return { ok, detail: JSON.stringify(m) }
+  })
+  await shot('B53-empty-1440.png')
+
+  // 2. 点 chip：直接发送，首轮请求体无 history
+  await check('点示例 chip 直接发起请求（请求体无 history，问题=chip 文案）', async () => {
+    reply = TURN1
+    await page.click('.chip >> nth=0')
+    await page.waitForSelector('.turn .answer')
+    const b = stub.reqs[0] || {}
+    const ok = stub.reqs.length === 1
+      && b.question === '出差住宿超标能报吗'
+      && !('history' in b)
+      && b.deepThink === true
+      && b.stream === true
+    return { ok, detail: JSON.stringify({ n: stub.reqs.length, body: b }) }
   })
 
-  await check('1440×900 回归：无横向溢出、来源抽屉 640 宽（375 下为 92%）', async () => {
-    await page.setViewportSize({ width: 1440, height: 900 })
-    await page.waitForTimeout(500)
-    await startAsk('出差住宿超标能报吗')
-    await push({ type: 'answer', delta: '标准内可以报销[1]。' })
-    await push({ type: 'sources', items: SOURCES })
-    await push({
-      type: 'done',
-      citations: [954],
-      refused: false,
-      refuseReason: null,
-      degraded: false,
-      usage: { promptTokens: 520, completionTokens: 90, reasoningTokens: 0 },
-      elapsedMs: 1800,
+  // 3. 第一次回答后：对话区出现、只展开最新一轮四区
+  await check('首答后：对话区 3 区、角标 2、来源 2、统计行（耗时/tok/估价）', async () => {
+    const m = await page.evaluate(() => ({
+      turns: document.querySelectorAll('.turn').length,
+      zones: document.querySelectorAll('.zone-row').length,
+      cites: document.querySelectorAll('.cite').length,
+      sources: document.querySelectorAll('.src-card').length,
+      answer: document.querySelector('.answer')?.textContent || '',
+      stats: document.querySelector('.stats')?.textContent || '',
+      chat: !!document.querySelector('.chat-body'),
+      empty: !!document.querySelector('.empty'),
+    }))
+    const ok = m.turns === 1 && m.zones === 3 && m.cites === 2 && m.sources === 2
+      && m.chat && !m.empty
+      && m.answer.includes('事前特批')
+      && /耗时 4\.4s · 617\/428 tok · ¥0\.0047（估算）/.test(m.stats)
+    return { ok, detail: JSON.stringify(m) }
+  })
+
+  // 4. 输入框贴底且在视口内
+  await check('对话态：输入框贴底（sticky）且在视口内', async () => {
+    const m = await page.evaluate(() => {
+      const c = document.querySelector('.composer')
+      const r = c.getBoundingClientRect()
+      return {
+        pos: getComputedStyle(c).position,
+        bottom: r.bottom,
+        vh: window.innerHeight,
+        inView: r.top >= 0 && r.bottom <= window.innerHeight,
+      }
     })
-    await closeStream()
+    const ok = m.pos === 'sticky' && m.inView && m.bottom <= m.vh - 4
+    return { ok, detail: JSON.stringify(m) }
+  })
+  await shot('B53-chat-1440.png')
+  await check('角标 [1] 可点 → 来源卡片高亮；抽屉显示原文并对问题词标黄', async () => {
+    const last = page.locator('.turn').last()
+    await last.locator('.cite').first().click()
+    await page.waitForSelector('.src-card.hl', { timeout: 3000 })
+    const hl = await last.locator('.src-card.hl').count()
+    await last.locator('.src-card').first().click()
+    await page.waitForSelector('.drawer-text', { timeout: 5000 })
+    const m = await page.evaluate(() => ({
+      marks: [...document.querySelectorAll('.drawer-text mark')].map((x) => x.textContent),
+      text: (document.querySelector('.drawer-text')?.textContent || '').slice(0, 40),
+      w: document.querySelector('.el-drawer').getBoundingClientRect().width,
+      path: document.querySelector('.drawer-path')?.textContent || '',
+    }))
+    await page.keyboard.press('Escape')
     await page.waitForTimeout(400)
-    await page.locator('.source-card').first().click()
-    await page.waitForTimeout(600)
-    const drawerBox = await page.locator('.el-drawer').first().boundingBox()
-    const m = await pageMetrics()
-    await shot('B50-1440-drawer.png')
-    return {
-      ok: m.cw >= 1400 && m.sw <= m.cw && drawerBox && Math.round(drawerBox.width) === 640,
-      detail: `页面=${m.sw}/${m.cw} 抽屉宽=${drawerBox ? Math.round(drawerBox.width) : 'null'}`,
-    }
+    const ok = hl === 1 && m.marks.length >= 2 && m.marks.some((t) => t.includes('超标'))
+      && m.w >= 620 && m.w <= 660
+    return { ok, detail: JSON.stringify({ hl, ...m }) }
   })
 
-  if (errors.length) {
-    console.log(`  [FAIL] 运行期 JS 错误 ${errors.length} 条: ${errors[0]}`)
-    results.push({ name: 'no pageerror', ok: false })
-  }
+  // 5. 第二轮：请求体带 history(1)，旧轮折叠成正文
+  await check('追问带 history（1 轮，q/a 非空）、旧轮不再显示四区', async () => {
+    reply = TURN2
+    await page.fill('.composer .box-input', '那要谁批？')
+    await page.press('.composer .box-input', 'Enter')
+    await page.waitForFunction(() => document.querySelectorAll('.turn').length === 2)
+    const m = await page.evaluate(() => {
+      const turns = [...document.querySelectorAll('.turn')]
+      return {
+        turns: turns.length,
+        firstZones: turns[0].querySelectorAll('.zone-row').length,
+        secondZones: turns[1].querySelectorAll('.zone-row').length,
+        firstAnswer: turns[0].querySelector('.answer')?.textContent || '',
+        firstSources: turns[0].querySelectorAll('.src-card').length,
+        lastZones: turns[1].querySelectorAll('.zone-row').length,
+      }
+    })
+    const b = stub.reqs[1] || {}
+    const h = b.history || []
+    const ok = stub.reqs.length === 2
+      && h.length === 1
+      && h[0].q === '出差住宿超标能报吗'
+      && typeof h[0].a === 'string' && h[0].a.includes('事前特批')
+      && m.turns === 2
+      && m.firstZones === 0 && m.firstSources === 0
+      && m.firstAnswer.includes('事前特批')
+      && m.lastZones >= 1
+    return { ok, detail: JSON.stringify({ n: stub.reqs.length, history: h, ...m }) }
+  })
+
+  // 6. 改写灰字
+  await check('done.rewrittenQuestion ≠ question → 显示「实际检索：…」', async () => {
+    const m = await page.evaluate(() => {
+      const turns = [...document.querySelectorAll('.turn')]
+      const last = turns[turns.length - 1]
+      return { rewrite: last.querySelector('.rewrite')?.textContent || '', first: turns[0].querySelector('.rewrite')?.textContent || '' }
+    })
+    const ok = m.rewrite.includes('实际检索：住宿超标需要谁审批') && m.first === ''
+    return { ok, detail: JSON.stringify(m) }
+  })
+  await shot('B53-rewrite-1440.png')
+
+
+  // 7. 新会话：清空回空态
+  await check('新会话：回到空态、轮次清空、下次请求无 history', async () => {
+    await page.click('.new-session')
+    await page.waitForSelector('.empty-box .box-input')
+    const m = await page.evaluate(() => ({
+      turns: document.querySelectorAll('.turn').length,
+      chat: !!document.querySelector('.chat-body'),
+      empty: !!document.querySelector('.empty'),
+    }))
+    reply = TURN1
+    await page.fill('.empty-box .box-input', '忘记打卡怎么补卡')
+    await page.click('.empty-box .send')
+    await page.waitForSelector('.turn .answer')
+    const b = stub.reqs[2] || {}
+    const ok = m.turns === 0 && m.empty && !m.chat && !('history' in b) && b.question === '忘记打卡怎么补卡'
+    return { ok, detail: JSON.stringify({ ...m, body: b }) }
+  })
+
+  // 8. 拒答：不显示空答案块
+  await check('拒答帧：显示「未找到明确依据」+ 人话原因，无空答案块', async () => {
+    reply = TURN3
+    await page.click('.new-session')
+    await page.waitForSelector('.empty-box .box-input')
+    await page.fill('.empty-box .box-input', '春节值班有三倍工资吗')
+    await page.click('.empty-box .send')
+    await page.waitForSelector('.refusal')
+    const m = await page.evaluate(() => ({
+      title: document.querySelector('.refusal-title')?.textContent || '',
+      why: document.querySelector('.refusal-why')?.textContent || '',
+      answers: document.querySelectorAll('.answer').length,
+      zones: document.querySelectorAll('.zone-row').length,
+      stats: document.querySelector('.stats')?.textContent || '',
+    }))
+    const ok = m.title === '未找到明确依据'
+      && m.why.includes('没有能回答这个问题的材料')
+      && m.answers === 0 && m.stats.includes('1.4s')
+    return { ok, detail: JSON.stringify(m) }
+  })
+  await shot('B53-refused-1440.png')
+
+  // 9. 375：无横向滚动、输入框在视口内、示例仍两个
+  await check('375 档：页面无横向滚动、输入框在视口内', async () => {
+    await page.setViewportSize({ width: 375, height: 667 })
+    await page.click('.new-session')
+    await page.waitForSelector('.empty-box .box-input')
+    await page.waitForTimeout(200)
+    const empty = await page.evaluate(() => ({
+      sw: document.documentElement.scrollWidth,
+      cw: document.documentElement.clientWidth,
+      chips: document.querySelectorAll('.chip').length,
+      boxW: document.querySelector('.empty-box').getBoundingClientRect().width,
+    }))
+    await shot('B53-empty-375.png')
+    reply = TURN1
+    await page.fill('.empty-box .box-input', '出差住宿超标能报吗')
+    await page.click('.empty-box .send')
+    await page.waitForSelector('.turn .answer')
+    await page.waitForTimeout(200)
+    const chat = await page.evaluate(() => {
+      const c = document.querySelector('.composer').getBoundingClientRect()
+      return {
+        sw: document.documentElement.scrollWidth,
+        cw: document.documentElement.clientWidth,
+        composerBottom: c.bottom,
+        composerW: c.width,
+        vh: window.innerHeight,
+      }
+    })
+    await shot('B53-chat-375.png')
+    const ok = empty.sw <= empty.cw && chat.sw <= chat.cw
+      && empty.chips === 2 && empty.boxW <= 375
+      && chat.composerBottom <= chat.vh && chat.composerW <= 375
+    return { ok, detail: JSON.stringify({ empty, chat }) }
+  })
+
+  // 10. 页脚统计行（估价写死在前端，标注「估算」）
+  await check('统计行带「估算」标记与 ¥ 金额', async () => {
+    const s = await page.evaluate(() => document.querySelector('.stats')?.textContent || '')
+    const ok = /¥0\.\d{4}（估算）/.test(s)
+    return { ok, detail: s }
+  })
+
+  // 11. 停止：AbortController 生效，停止后到达的帧被丢弃
+  await check('停止：aborted=true、按钮回到发送、停止后追加的帧不再渲染', async () => {
+    await page.addInitScript(() => {
+      const orig = window.fetch
+      window.__kb = { aborted: false, pushed: 0 }
+      window.fetch = (url, opts = {}) => {
+        if (!String(url).includes('/api/kb/ask')) return orig(url, opts)
+        const enc = new TextEncoder()
+        let ctrl
+        const stream = new ReadableStream({
+          start(c) { ctrl = c },
+          cancel() { window.__kb.aborted = true },
+        })
+        window.__kb.send = (t) => {
+          try { ctrl.enqueue(enc.encode(t)); window.__kb.pushed += 1 } catch { /* 已中止 */ }
+        }
+        // 关键：桩里的流不会自己响应 AbortController，必须显式 error，
+        // 否则 reader.read() 永远挂着，「停止」后按钮回不来（真实链路里是断连接）。
+        opts.signal?.addEventListener('abort', () => {
+          window.__kb.aborted = true
+          try { ctrl.error(new DOMException('Aborted', 'AbortError')) } catch { /* 已关闭 */ }
+        })
+        return Promise.resolve(new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }))
+      }
+    })
+    await page.unroute('**/api/kb/ask')
+    await page.reload()
+    await page.waitForSelector('.empty-box .box-input')
+    await page.fill('.empty-box .box-input', '出差住宿超标能报吗')
+    await page.click('.empty-box .send')
+    await page.waitForSelector('.stop')
+    await page.evaluate(() => window.__kb.send('data:{"type":"answer","delta":"超标部分"}\n\n'))
+    await page.waitForFunction(() => (document.querySelector('.answer')?.textContent || '').includes('超标部分'))
+    // 逐字光标 ▍ 也会进 textContent，量长度时先去掉
+    const before = await page.evaluate(() => document.querySelector('.answer').textContent.replace('▍', '').length)
+    await page.click('.stop')
+    await page.waitForSelector('.send')
+    const aborted = await page.evaluate(() => window.__kb.aborted)
+    await page.evaluate(() => window.__kb.send('data:{"type":"answer","delta":"不该出现"}\n\n'))
+    await page.waitForTimeout(300)
+    const after = await page.evaluate(() => ({
+      len: (document.querySelector('.answer')?.textContent || '').replace('▍', '').length,
+      text: document.querySelector('.answer')?.textContent || '',
+      stopped: document.querySelector('.stopped')?.textContent || '',
+      stopBtn: !!document.querySelector('.stop'),
+    }))
+    const ok = aborted === true && after.stopped === '已停止' && !after.stopBtn
+      && after.len === before && !after.text.includes('不该出现')
+    return { ok, detail: JSON.stringify({ aborted, before, ...after }) }
+  })
+
+  await check('无页面异常（pageerror 0）', async () => ({ ok: errors.length === 0, detail: errors.join(' | ') }))
 
   const failed = results.filter((r) => !r.ok)
-  if (failed.length) throw new Error(`${failed.length} 条断言失败：${failed.map((f) => f.name).join(' | ')}`)
+  if (failed.length) throw new Error(`${failed.length} 条断言失败：${failed.map((f) => f.name).join(' / ')}`)
 })

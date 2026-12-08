@@ -23,14 +23,20 @@ function authHeaders() {
  * @param {object} opts
  * @param {string} opts.question 问题
  * @param {boolean} opts.deepThink 深度思考（默认开，关闭时后端不推 reasoning）
+ * @param {Array<{q: string, a: string}>} [opts.history] 多轮上下文（B53；空数组时不发这个字段）
+ * @param {string} [opts.summary] 摘要（B53；由上一轮 `done.summary` 回传）
  * @param {AbortSignal} [opts.signal] 「停止」按钮用
  * @param {(event: any) => void} opts.onEvent 每帧回调（stage/trace/verdict/reasoning/answer/sources/done/error）
  */
-export async function askKbStream({ question, deepThink = true, signal, onEvent }) {
+export async function askKbStream({ question, deepThink = true, history, summary, signal, onEvent }) {
+  const payload = { question, deepThink, stream: true }
+  // 首轮不带 history：`52` 用「有没有历史」决定是否改写查询
+  if (Array.isArray(history) && history.length) payload.history = history
+  if (summary) payload.summary = summary
   const response = await fetch('/api/kb/ask', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
-    body: JSON.stringify({ question, deepThink, stream: true }),
+    body: JSON.stringify(payload),
     signal,
   })
   if (!response.ok) {

@@ -1,677 +1,1117 @@
 <template>
-  <div class="kb-ask">
-    <el-card shadow="never" class="kb-card">
-      <template #header>
-        <div class="card-header">
-          <span>知识库问答</span>
-          <el-tag type="info" size="small">单问题 · 证据链</el-tag>
-        </div>
-      </template>
+  <div ref="shell" class="kb-ask" :class="{ 'is-chat': hasTurns }">
+    <!-- ======================= 空态：居中一个框 ======================= -->
+    <section v-if="!hasTurns" class="empty">
+      <h1 class="empty-title">知识库问答</h1>
+      <p class="empty-sub">问制度、问系统用法，都能查</p>
 
-      <!-- 提问区 -->
-      <div class="ask-box">
-        <el-input
-          v-model="question"
-          class="question-input"
-          type="textarea"
-          :rows="3"
-          maxlength="200"
-          show-word-limit
-          placeholder="问点制度或系统用法，例如：出差住宿超标能报吗"
-          @keydown.ctrl.enter="ask"
+      <div class="empty-box">
+        <textarea
+          ref="emptyInput"
+          v-model="draft"
+          class="box-input"
+          rows="2"
+          placeholder="问点什么…（Enter 发送，Shift+Enter 换行）"
+          @keydown="onKeydown"
         />
-        <div class="ask-actions">
-          <label class="think-toggle">
-            <el-switch v-model="deepThink" />
+        <div class="box-bar">
+          <div class="think">
+            <el-switch v-model="deepThink" size="small" class="think-switch" />
             <span class="think-label">深度思考</span>
-            <span class="hint">约多花 1.8× token</span>
-          </label>
-          <div class="ask-btns">
-            <el-button
-              v-permission="'kb:ask'"
-              type="primary"
-              class="btn-ask"
-              :loading="asking"
-              :disabled="!canAsk"
-              @click="ask"
-            >提问</el-button>
-            <el-button v-if="asking" class="btn-stop" @click="stop">停止</el-button>
-            <el-tag v-else-if="stopped" type="info" size="small" class="stopped-tag">已停止</el-tag>
+            <span class="think-hint">约多花 1.8× token</span>
           </div>
-        </div>
-      </div>
-
-      <!-- 空状态：示例问题 -->
-      <div v-if="!started" class="examples">
-        <div class="hint">不知道问什么？试试这几个：</div>
-        <div class="example-list">
-          <button
-            v-for="q in EXAMPLES"
-            :key="q"
-            type="button"
-            class="example"
-            @click="useExample(q)"
-          >{{ q }}</button>
-        </div>
-      </div>
-
-      <!-- 结果区：四块 + 来源 + 回显 -->
-      <div v-if="started" class="result">
-        <div class="stages">
-          <span
-            v-for="s in stageRows"
-            :key="s.name"
-            class="stage"
-            :class="s.cls"
+          <el-button
+            v-permission="'kb:ask'"
+            type="primary"
+            class="send"
+            :disabled="!draft.trim()"
+            @click="send()"
           >
-            <span class="step-dot" />{{ s.label }}<span v-if="s.ms != null" class="stage-ms">{{ s.ms }}ms</span>
-          </span>
+            发送
+          </el-button>
         </div>
+      </div>
 
-        <!-- 检索（trace） -->
-        <section v-if="trace.length" class="block">
-          <div class="block-head" @click="open.trace = !open.trace">
-            <span class="arrow">{{ open.trace ? '▾' : '▸' }}</span>
-            检索（{{ trace.length }} 条候选，{{ traceDropped }} 条被丢弃）
+      <div class="chips">
+        <span class="chips-label">试试这些：</span>
+        <button v-for="ex in EXAMPLES" :key="ex" class="chip" @click="send(ex)">{{ ex }}</button>
+      </div>
+    </section>
+
+    <!-- ======================= 对话态：上内容 + 下输入框 ======================= -->
+    <section v-else class="chat">
+      <header class="chat-head">
+        <h1 class="chat-title">知识库问答</h1>
+        <el-button text class="new-session" @click="newSession">新会话</el-button>
+      </header>
+
+      <div ref="scroller" class="chat-body">
+        <div v-for="(t, i) in turns" :key="t.id" class="turn">
+          <!-- 问：右对齐气泡 -->
+          <div class="q-row">
+            <div class="bubble-q">{{ t.question }}</div>
           </div>
-          <ul v-if="open.trace" class="trace-list">
-            <li v-for="t in trace" :key="t.chunkId" class="trace-item">
-              <span class="mono">#{{ t.chunkId }}</span>
-              <span class="mono score">{{ t.bm25Score }}</span>
-              <el-tag :type="t.kept ? 'success' : 'info'" size="small">{{ t.kept ? '保留' : '丢弃' }}</el-tag>
-              <span class="reason">{{ t.reason }}</span>
-            </li>
-          </ul>
-        </section>
 
-        <!-- 判定（verdict） -->
-        <section v-if="verdict.length" class="block">
-          <div class="block-head" @click="open.verdict = !open.verdict">
-            <span class="arrow">{{ open.verdict ? '▾' : '▸' }}</span>
-            判定（保留 {{ verdictKept }} / 丢弃 {{ verdict.length - verdictKept }}）
+          <!-- 答：左对齐块 -->
+          <div class="a-row">
+            <!-- 拒答：只说没依据，不摆空答案 -->
+            <div v-if="t.refused" class="refusal">
+              <div class="refusal-title">未找到明确依据</div>
+              <div class="refusal-why">{{ refuseText(t) }}</div>
+            </div>
+
+            <template v-else>
+              <!-- 四区只在最新一轮展开；旧轮折叠成正文 -->
+              <div v-if="t.expanded && hasZones(t)" class="zones">
+                <div v-if="t.trace.length" class="zone-row">
+                  <button class="zone-head" @click="t.open.trace = !t.open.trace">
+                    <span class="zone-name">检索</span>
+                    <span class="zone-meta">{{ t.trace.length }} 条候选，{{ dropped(t) }} 丢弃</span>
+                    <span class="caret" :class="{ open: t.open.trace }">▾</span>
+                  </button>
+                  <ul v-if="t.open.trace" class="zone-list">
+                    <li v-for="it in t.trace" :key="it.chunkId" :class="{ kept: it.kept }">
+                      <span class="cid">#{{ it.chunkId }}</span>
+                      <span class="cscore">{{ fmtScore(it.bm25Score) }}</span>
+                      <span class="cmt">{{ it.reason }}</span>
+                    </li>
+                  </ul>
+                </div>
+
+                <div v-if="t.verdict.length" class="zone-row">
+                  <button class="zone-head" @click="t.open.verdict = !t.open.verdict">
+                    <span class="zone-name">判定</span>
+                    <span class="zone-meta">保留 {{ keptCount(t) }} 条</span>
+                    <span class="caret" :class="{ open: t.open.verdict }">▾</span>
+                  </button>
+                  <ul v-if="t.open.verdict" class="zone-list">
+                    <li v-for="it in t.verdict" :key="it.chunkId" :class="{ kept: it.relevant }">
+                      <span class="cid">#{{ it.chunkId }}</span>
+                      <span class="cscore">{{ fmtScore(it.score) }}</span>
+                      <span class="cmt">{{ it.reason }}</span>
+                    </li>
+                  </ul>
+                </div>
+
+                <div v-if="t.reasoning" class="zone-row">
+                  <button class="zone-head" @click="t.open.reasoning = !t.open.reasoning">
+                    <span class="zone-name">思考</span>
+                    <span class="zone-meta">{{ t.reasoning.length }} 字</span>
+                    <span class="caret" :class="{ open: t.open.reasoning }">▾</span>
+                  </button>
+                  <p v-if="t.open.reasoning" class="reason-text">{{ t.reasoning }}</p>
+                </div>
+              </div>
+
+              <p v-if="t.answer" class="answer">
+                <template v-for="(seg, si) in segments(t)" :key="si">
+                  <span v-if="seg.cite" class="cite" @click="jumpTo(t, seg.cite)">[{{ seg.cite }}]</span>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+                <span v-if="t.streaming" class="caret-blink">▍</span>
+              </p>
+              <p v-else-if="t.streaming" class="thinking">{{ stageText(t) }}</p>
+
+              <div v-if="t.error" class="turn-error">{{ t.error }}</div>
+
+              <div v-if="t.expanded && t.sources.length" class="sources">
+                <button
+                  v-for="(s, si) in t.sources"
+                  :id="cardId(t, si)"
+                  :key="s.chunkId"
+                  class="src-card"
+                  :class="{ hl: t.hl === si + 1 }"
+                  @click="openChunk(t, s)"
+                >
+                  <span class="src-no">[{{ si + 1 }}]</span>
+                  <span class="src-main">
+                    <span class="src-title">{{ s.docTitle }}</span>
+                    <span class="src-path">{{ shortPath(s) }}</span>
+                  </span>
+                </button>
+              </div>
+
+              <div v-if="t.rewrite" class="rewrite">实际检索：{{ t.rewrite }}</div>
+
+              <div class="turn-foot">
+                <span v-if="t.stopped" class="stopped">已停止</span>
+                <span v-if="t.done" class="stats">{{ statsText(t) }}</span>
+                <button
+                  v-if="i < turns.length - 1"
+                  class="expand"
+                  @click="t.expanded = !t.expanded"
+                >
+                  {{ t.expanded ? '收起' : '详情' }}
+                </button>
+              </div>
+            </template>
+
+            <div v-if="t.refused && t.done" class="turn-foot">
+              <span class="stats">{{ statsText(t) }}</span>
+            </div>
           </div>
-          <ul v-if="open.verdict" class="trace-list">
-            <li v-for="v in verdict" :key="v.chunkId" class="trace-item">
-              <span class="mono">#{{ v.chunkId }}</span>
-              <span class="mono score">{{ v.score }}</span>
-              <el-tag :type="v.relevant ? 'success' : 'info'" size="small">{{ v.relevant ? '相关' : '不相关' }}</el-tag>
-              <span class="reason">{{ v.reason }}</span>
-            </li>
-          </ul>
-        </section>
+        </div>
+      </div>
 
-        <!-- 思考（reasoning）：关开关时整块不渲染 -->
-        <section v-if="showReasoning" class="block reasoning">
-          <div class="block-head" @click="open.reasoning = !open.reasoning">
-            <span class="arrow">{{ open.reasoning ? '▾' : '▸' }}</span>
-            思考
-            <span class="hint">{{ reasoning.length }} 字</span>
-          </div>
-          <pre v-if="open.reasoning" class="reasoning-body">{{ reasoning }}</pre>
-        </section>
-
-        <!-- 拒答 / 答案 -->
-        <div v-if="refused" class="refuse">
-          <el-alert
-            type="warning"
-            :closable="false"
-            show-icon
-            title="未找到明确依据"
-            :description="refuseText"
+      <!-- 输入框贴底（sticky），对话区自己滚 -->
+      <footer class="composer">
+        <div class="composer-box">
+          <textarea
+            v-model="draft"
+            class="box-input"
+            rows="1"
+            placeholder="继续问…（Enter 发送，Shift+Enter 换行）"
+            @keydown="onKeydown"
+            @input="grow($event)"
           />
         </div>
-        <section v-else-if="answer" class="answer">
-          <pre class="answer-body"><span
-            v-for="(seg, i) in answerSegments"
-            :key="i"
-            :class="{ cite: seg.cite }"
-          >{{ seg.text }}</span></pre>
-        </section>
-
-        <!-- 来源（sources） -->
-        <section v-if="sources.length" class="sources">
-          <div class="sources-title">来源</div>
-          <div class="source-list">
-            <button
-              v-for="(s, i) in sources"
-              :key="s.chunkId"
-              type="button"
-              class="source-card"
-              @click="openChunk(s, i)"
-            >
-              <span class="source-no">[{{ i + 1 }}]</span>
-              <span class="source-main">
-                <span class="source-title">{{ s.docTitle }}</span>
-                <span class="source-path">{{ s.headingPath }}</span>
-              </span>
-            </button>
+        <div class="composer-bar">
+          <div class="think">
+            <el-switch v-model="deepThink" size="small" class="think-switch" />
+            <span class="think-label">深度思考</span>
+            <span class="think-hint">约多花 1.8× token</span>
           </div>
-        </section>
-
-        <!-- 回显：耗时 / token -->
-        <div v-if="done" class="footer">
-          耗时 {{ (done.elapsedMs / 1000).toFixed(1) }}s · 输入 {{ usage.promptTokens }} / 输出 {{ usage.completionTokens }} tok<span v-if="usage.reasoningTokens">（思考 {{ usage.reasoningTokens }}）</span>
-          <span v-if="done.degraded" class="degraded">· 链路降级</span>
+          <el-button
+            v-if="!streaming"
+            v-permission="'kb:ask'"
+            type="primary"
+            class="send"
+            :disabled="!draft.trim()"
+            @click="send()"
+          >
+            发送
+          </el-button>
+          <el-button v-else class="stop" @click="stop()">停止</el-button>
         </div>
+      </footer>
+    </section>
 
-        <div v-if="error" class="error">{{ error }}</div>
-      </div>
-    </el-card>
-
-    <!-- 来源原文抽屉 -->
-    <el-drawer v-model="drawer.open" :title="drawer.title" :size="drawerSize" direction="rtl">
-      <div v-if="drawer.loading" class="hint">读取原文…</div>
-      <div v-else-if="drawer.error" class="drawer-error">{{ drawer.error }}</div>
-      <pre v-else class="chunk-text"><span
-        v-for="(seg, i) in drawerSegments"
-        :key="i"
-        :class="{ hit: seg.hit }"
-      >{{ seg.text }}</span></pre>
+    <el-drawer v-model="drawer.open" :title="drawer.title" :size="drawerSize" class="chunk-drawer">
+      <div v-if="drawer.loading" class="drawer-tip">加载中…</div>
+      <div v-else-if="drawer.error" class="drawer-tip">{{ drawer.error }}</div>
+      <template v-else>
+        <p class="drawer-path">{{ drawer.heading }}</p>
+        <!-- eslint-disable-next-line vue/no-v-html -->
+        <div class="drawer-text" v-html="drawer.html" />
+      </template>
     </el-drawer>
   </div>
 </template>
 
 <script setup>
-import { computed, onUnmounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { askKbStream, fetchKbChunk } from '@/api/kb'
 
-/** 空状态示例问题（负例故意放一个，方便用户看到拒答态） */
-const EXAMPLES = [
-  '出差住宿超标能报吗',
-  '忘记打卡怎么补卡',
-  '电子发票能不能报销',
-]
+/**
+ * B53：问答页改成聊天式。
+ *
+ * 两种状态：
+ * - 空态：居中大输入框 + 两个示例 chip，没有任何轮次；
+ * - 对话态：上方滚动对话区、下方 sticky 输入框，只展开最新一轮的证据链。
+ *
+ * 多轮协议按 `52` 的契约先做（`history`/`summary` 上行，`done.summary`/`done.rewrittenQuestion`
+ * 下行）；后端 `52` 未上线时这些字段被 Jackson 忽略，表现为「单轮」——接口就绪即生效，无需改前端。
+ */
 
-const question = ref('')
-/** D-20：深度思考默认开；关掉后端不推 reasoning，思考区整块不渲染 */
+/** 示例问题**只放两个**（用户 12-08 明确）。点一下 = 填入并直接发送。 */
+const EXAMPLES = ['出差住宿超标能报吗', '忘记打卡怎么补卡']
+/** 本地只留 6 轮（用户刷新即清空，不做持久化）。 */
+const MAX_TURNS = 6
+/** 估价常量（写死并注明"估算"）：DeepSeek 输入 2 元/M、输出 8 元/M。 */
+const PRICE_IN = 2
+const PRICE_OUT = 8
+
+const REFUSE_TEXT = {
+  NO_MATERIAL: '知识库里没有能回答这个问题的材料。',
+  ALL_INVALID_CITATION: '模型给出的依据在原文里找不到，本轮作废，不硬编答案。',
+  MODEL_REFUSED: '模型判断材料不足以回答，选择不编造。',
+  DEGRADED: '问答链路降级（模型或向量服务不可用），本轮不回答。',
+}
+
+const shell = ref(null)
+const scroller = ref(null)
+const emptyInput = ref(null)
+const turns = ref([])
+const draft = ref('')
 const deepThink = ref(true)
-
-const started = ref(false)
-const asking = ref(false)
-const stopped = ref(false)
-const answer = ref('')
-const reasoning = ref('')
-const trace = ref([])
-const verdict = ref([])
-const sources = ref([])
-const done = ref(null)
-const error = ref('')
-
-/** stage 事件：name → { status, ms } */
-const stages = reactive({})
-const STAGE_META = [
-  { name: 'retrieve', label: '检索' },
-  { name: 'judge', label: '判定' },
-  { name: 'generate', label: '生成' },
-  { name: 'verify', label: '校验' },
-]
-
-const open = reactive({ trace: false, verdict: false, reasoning: true })
-const drawer = reactive({ open: false, title: '', loading: false, error: '', content: '' })
-
-const canAsk = computed(() => question.value.trim().length > 0 && !asking.value)
-const refuseText = computed(() => {
-  const map = {
-    NO_MATERIAL: '知识库里没有找到和这个问题相关的材料，换个说法或补上关键词再试。',
-    MODEL_REFUSED: '检索到的材料不足以回答这个问题，模型选择不答。',
-    ALL_INVALID_CITATION: '生成的回答引用了不存在的原文，为避免误导已按拒答处理。',
-    DEGRADED: '检索或模型服务暂时不可用，已降级为拒答，请稍后重试。',
-  }
-  return map[done.value?.refuseReason] || '这次没有找到可引用的依据。'
-})
-const refused = computed(() => (done.value ? !!done.value.refused : false))
-const usage = computed(() => done.value?.usage || { promptTokens: 0, completionTokens: 0, reasoningTokens: 0 })
-const showReasoning = computed(() => deepThink.value && reasoning.value.trim().length > 0)
-const traceDropped = computed(() => trace.value.filter((t) => !t.kept).length)
-const verdictKept = computed(() => verdict.value.filter((v) => v.relevant).length)
-
-const stageRows = computed(() =>
-  STAGE_META.map((m) => {
-    const s = stages[m.name]
-    if (!s) return { ...m, cls: 'is-pending', ms: null }
-    if (s.status === 'done') return { ...m, cls: 'is-ok', ms: s.ms ?? null }
-    return { ...m, cls: 'is-running', ms: s.ms ?? null }
-  }),
-)
-
-/** 答案里的 [1][2] 角标单独上色（不引 markdown 渲染库） */
-const answerSegments = computed(() =>
-  String(answer.value)
-    .split(/(\[\d+\])/)
-    .filter((t) => t !== '')
-    .map((text) => ({ text, cite: /^\[\d+\]$/.test(text) })),
-)
-
-/** 抽屉宽度：窄屏 92%（`43` 的弹窗规则），桌面 640 */
+const summary = ref('')
 const drawerSize = ref('640px')
-const narrowMq = window.matchMedia('(max-width: 767px)')
-function onNarrowChange(e) {
-  drawerSize.value = e.matches ? '92%' : '640px'
-}
-drawerSize.value = narrowMq.matches ? '92%' : '640px'
-narrowMq.addEventListener('change', onNarrowChange)
-onUnmounted(() => narrowMq.removeEventListener('change', onNarrowChange))
 
-/** 高亮词：从问题里取 2 字以上的中文/英文片段，去掉几个高频疑问词 */
-const HIGHLIGHT_STOP = ['什么', '怎么', '可以', '能不', '能否', '如何', '哪些', '是否', '我们']
-const keywords = computed(() => {
-  const raw = question.value.match(/[\u4e00-\u9fa5]{2,}|[A-Za-z0-9]{2,}/g) || []
-  return [...new Set(raw.filter((w) => !HIGHLIGHT_STOP.includes(w)))].slice(0, 6)
-})
+const drawer = reactive({ open: false, loading: false, title: '', heading: '', html: '', error: '' })
 
-const drawerSegments = computed(() => {
-  const text = drawer.content || ''
-  const words = keywords.value.filter(Boolean)
-  if (!text || !words.length) return [{ text, hit: false }]
-  const pattern = new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'g')
-  return text
-    .split(pattern)
-    .filter((t) => t !== '')
-    .map((t) => ({ text: t, hit: words.includes(t) }))
-})
+let abortCtl = null
+let seq = 0
+let hlTimer = 0
+let narrowMq = null
 
-let controller = null
+const hasTurns = computed(() => turns.value.length > 0)
+const streaming = computed(() => turns.value.some((t) => t.streaming))
 
-function resetRun() {
-  answer.value = ''
-  reasoning.value = ''
-  trace.value = []
-  verdict.value = []
-  sources.value = []
-  done.value = null
-  error.value = ''
-  stopped.value = false
-  Object.keys(stages).forEach((k) => delete stages[k])
-  open.trace = false
-  open.verdict = false
-  open.reasoning = true
+function createTurn(question) {
+  return {
+    id: ++seq,
+    question,
+    answer: '',
+    reasoning: '',
+    stages: [],
+    trace: [],
+    verdict: [],
+    sources: [],
+    done: null,
+    refused: false,
+    refuseReason: '',
+    error: '',
+    stopped: false,
+    streaming: true,
+    expanded: true,
+    hl: 0,
+    rewrite: '',
+    open: { trace: false, verdict: false, reasoning: true },
+  }
 }
 
-function handleEvent(ev) {
-  // 点了「停止」之后要丢弃仍在路上的帧，否则按钮说已停、正文还在长
-  if (stopped.value) return
-  switch (ev?.type) {
+/* ------------------------------- 发送 ------------------------------- */
+
+async function send(text) {
+  const q = String(text ?? draft.value).trim()
+  if (!q || streaming.value) return
+
+  // 历史快照必须在 push 之前取：本轮不把自己算进 history
+  const history = turns.value.map((t) => ({ q: t.question, a: t.answer }))
+  // 旧轮全部折叠：只有最新一轮展开证据链
+  turns.value.forEach((t) => {
+    t.expanded = false
+  })
+
+  const t = reactive(createTurn(q))
+  turns.value.push(t)
+  while (turns.value.length > MAX_TURNS) turns.value.shift()
+  draft.value = ''
+
+  await nextTick()
+  fitHeight()
+  scrollToEnd()
+
+  await run(t, history)
+}
+
+async function run(t, history) {
+  const ac = new AbortController()
+  abortCtl = ac
+  try {
+    await askKbStream({
+      question: t.question,
+      deepThink: deepThink.value,
+      history,
+      summary: summary.value,
+      signal: ac.signal,
+      onEvent: (e) => handle(t, e),
+    })
+  } catch (err) {
+    // 停止 = AbortController 的正常结果，不是错误
+    if (err?.name === 'AbortError' || t.stopped) {
+      t.stopped = true
+    } else {
+      t.error = err?.message?.startsWith('HTTP ')
+        ? `请求失败（${err.message}），请稍后重试`
+        : `连接中断：${err?.message || '未知错误'}`
+    }
+  } finally {
+    if (abortCtl === ac) abortCtl = null
+    t.streaming = false
+  }
+}
+
+function stop() {
+  const t = turns.value.find((x) => x.streaming)
+  if (t) t.stopped = true
+  abortCtl?.abort()
+}
+
+function newSession() {
+  abortCtl?.abort()
+  turns.value = []
+  summary.value = ''
+  draft.value = ''
+  drawer.open = false
+  nextTick(() => {
+    fitHeight()
+    emptyInput.value?.focus()
+  })
+}
+
+/* ------------------------------- 事件 ------------------------------- */
+
+function handle(t, e) {
+  if (t.stopped) return // 停止后到达的帧一律丢弃
+  switch (e?.type) {
     case 'stage':
-      if (ev.stage) stages[ev.stage] = { status: ev.status, ms: ev.ms ?? stages[ev.stage]?.ms }
+      t.stages.push(e)
       break
     case 'trace':
-      trace.value = ev.items || []
-      // 少量候选（≤6）直接展开当证据链看；满额 15 条会占掉整屏，默认折叠
-      open.trace = (ev.items || []).length <= 6
+      t.trace = e.items || []
       break
     case 'verdict':
-      verdict.value = ev.items || []
+      t.verdict = e.items || []
       break
     case 'reasoning':
-      reasoning.value += ev.delta || ''
+      t.reasoning += e.delta || ''
       break
     case 'answer':
-      answer.value += ev.delta || ''
+      t.answer += e.delta || ''
+      t.stages = []
+      maybeScroll()
       break
     case 'sources':
-      sources.value = ev.items || []
+      t.sources = e.items || []
       break
     case 'done':
-      done.value = ev
+      t.done = e
+      t.streaming = false
+      if (e.refused) {
+        t.refused = true
+        t.refuseReason = e.refuseReason || ''
+      }
+      if (e.summary) summary.value = e.summary
+      if (e.rewrittenQuestion && e.rewrittenQuestion !== t.question) t.rewrite = e.rewrittenQuestion
+      maybeScroll()
       break
     case 'error':
-      error.value = ev.message || ev.msg || '服务返回错误'
+      t.error = e.message || '服务端错误'
       break
     default:
       break
   }
 }
 
-async function ask() {
-  if (!canAsk.value) return
-  resetRun()
-  started.value = true
-  asking.value = true
-  controller = new AbortController()
-  try {
-    await askKbStream({
-      question: question.value.trim(),
-      deepThink: deepThink.value,
-      signal: controller.signal,
-      onEvent: handleEvent,
-    })
-  } catch (e) {
-    if (e?.name === 'AbortError' || stopped.value) {
-      // 主动停止：保留已显示内容，不算错误
-    } else if (e?.message?.startsWith('HTTP 401')) {
-      error.value = '登录已过期，请刷新页面重新登录'
-    } else if (e?.message?.startsWith('HTTP ')) {
-      error.value = `服务返回 ${e.message.replace('HTTP ', '')}，请重试`
-    } else {
-      error.value = '连接中断，请重试（已显示的内容可能不完整）'
-    }
-  } finally {
-    asking.value = false
-    controller = null
+/* ------------------------------- 展示 ------------------------------- */
+
+function segments(t) {
+  const out = []
+  const text = t.answer || ''
+  const re = /\[(\d{1,2})\]/g
+  let last = 0
+  let m = re.exec(text)
+  while (m) {
+    if (m.index > last) out.push({ text: text.slice(last, m.index) })
+    out.push({ cite: Number(m[1]) })
+    last = m.index + m[0].length
+    m = re.exec(text)
   }
+  if (last < text.length) out.push({ text: text.slice(last) })
+  return out
 }
 
-function stop() {
-  if (!asking.value) return
-  stopped.value = true
-  asking.value = false
-  controller?.abort()
+function hasZones(t) {
+  return !!(t.trace.length || t.verdict.length || t.reasoning)
 }
 
-function useExample(q) {
-  question.value = q
-  ask()
-}async function openChunk(source, index) {
+function dropped(t) {
+  return t.trace.filter((x) => !x.kept).length
+}
+
+function keptCount(t) {
+  return t.verdict.filter((x) => x.relevant).length
+}
+
+function fmtScore(v) {
+  return typeof v === 'number' ? v.toFixed(2) : ''
+}
+
+function refuseText(t) {
+  return REFUSE_TEXT[t.refuseReason] || '知识库里没有能直接回答这个问题的材料。'
+}
+
+function stageText(t) {
+  const last = t.stages[t.stages.length - 1]
+  const label = { retrieve: '检索', judge: '判定', generate: '生成', select: '选源' }[last?.stage] || '准备'
+  return t.rewrite ? `正在${label}…（按改写后的问题检索）` : `正在${label}…`
+}
+
+function statsText(t) {
+  const d = t.done || {}
+  const p = d.usage?.promptTokens ?? 0
+  const c = d.usage?.completionTokens ?? 0
+  const sec = typeof d.elapsedMs === 'number' ? (d.elapsedMs / 1000).toFixed(1) : '0.0'
+  const cost = ((p * PRICE_IN + c * PRICE_OUT) / 1e6).toFixed(4)
+  return `耗时 ${sec}s · ${p}/${c} tok · ¥${cost}（估算）${d.degraded ? ' · 链路降级' : ''}`
+}
+
+function shortPath(s) {
+  const full = s.headingPath || ''
+  const title = s.docTitle || ''
+  return full.startsWith(title) ? full.slice(title.length).trim() : full
+}
+
+function cardId(t, i) {
+  return `src-${t.id}-${i}`
+}
+
+function jumpTo(t, n) {
+  const el = document.getElementById(cardId(t, n - 1))
+  if (!el) return
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  t.hl = n
+  clearTimeout(hlTimer)
+  hlTimer = setTimeout(() => {
+    t.hl = 0
+  }, 1000)
+}
+
+/* ------------------------------- 来源抽屉 ------------------------------- */
+
+async function openChunk(t, s) {
   drawer.open = true
-  drawer.title = `[${index + 1}] ${source.docTitle || ''}`
-  drawer.content = ''
-  drawer.error = ''
   drawer.loading = true
+  drawer.error = ''
+  drawer.html = ''
+  drawer.title = s.docTitle || `切块 #${s.chunkId}`
+  drawer.heading = s.headingPath || ''
   try {
-    const data = await fetchKbChunk(source.chunkId)
-    drawer.content = data?.content ?? data?.text ?? data?.chunk ?? ''
-    if (!drawer.content) {
-      drawer.error = `《${source.docTitle || ''}》${source.headingPath || ''}\n原文接口没有返回正文。`
-    }
+    const d = await fetchKbChunk(s.chunkId)
+    drawer.heading = d?.headingPath || drawer.heading
+    drawer.html = highlight(d?.content || '', t.question)
   } catch (e) {
-    const detail = source.headingPath ? `\n位置：${source.headingPath}` : ''
-    drawer.error = e?.message === 'HTTP 404'
-      ? `原文接口还没落地（B49 的 GET /kb/chunk/{id} 未上线），暂时只能看到出处。${detail}`
-      : `读取原文失败（${e?.message || '网络异常'}）。${detail}`
+    drawer.error = String(e?.message || '').includes('404')
+      ? '原文接口未上线，先看来源标题与章节。'
+      : `加载失败：${e?.message || '未知错误'}`
   } finally {
     drawer.loading = false
   }
 }
 
-defineExpose({ ask, stop })
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ))
+}
+
+function isCjk(s) {
+  return /[\u4e00-\u9fa5]/.test(s)
+}
+
+/** 从问题里取关键词：中文取 2–4 字连续片段，英文/数字取整词（去重后按长度降序） */
+function keywords(q) {
+  const out = new Set()
+  const runs = String(q || '').match(/[\u4e00-\u9fa5]+|[A-Za-z0-9]{2,}/g) || []
+  for (const run of runs) {
+    if (!isCjk(run)) {
+      out.add(run)
+      continue
+    }
+    for (let len = Math.min(4, run.length); len >= 2; len -= 1) {
+      for (let i = 0; i + len <= run.length; i += 1) out.add(run.slice(i, i + len))
+    }
+  }
+  return [...out].sort((a, b) => b.length - a.length).slice(0, 40)
+}
+
+/**
+ * 抽屉里把问题词标黄。
+ * 先按**原文偏移**找区间再合并（直接在 HTML 上做 replace 会漏掉与已插入 `<mark>` 重叠的词），
+ * 最后逐段转义拼回去——正文来自自家语料，但仍然做转义。
+ */
+function highlight(text, q) {
+  const src = String(text || '')
+  const ranges = []
+  for (const k of keywords(q)) {
+    let i = src.indexOf(k)
+    while (i >= 0) {
+      ranges.push([i, i + k.length])
+      i = src.indexOf(k, i + 1)
+    }
+  }
+  if (!ranges.length) return escapeHtml(src)
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1])
+  const merged = []
+  for (const r of ranges) {
+    const last = merged[merged.length - 1]
+    if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1])
+    else merged.push([...r])
+  }
+  let html = ''
+  let at = 0
+  for (const [s, e] of merged) {
+    html += `${escapeHtml(src.slice(at, s))}<mark>${escapeHtml(src.slice(s, e))}</mark>`
+    at = e
+  }
+  return html + escapeHtml(src.slice(at))
+}
+
+/* ------------------------------- 布局 ------------------------------- */
+
+/** 对话态撑满可视区：JS 量一次比 CSS 猜 `100dvh - Npx` 稳（Layout 头部/内边距会变） */
+function fitHeight() {
+  const el = shell.value
+  if (!el) return
+  if (!hasTurns.value) {
+    el.style.height = ''
+    return
+  }
+  const top = el.getBoundingClientRect().top
+  const h = window.innerHeight - top - 12
+  el.style.height = `${h > 320 ? h : 320}px`
+}
+
+function scrollToEnd() {
+  const s = scroller.value
+  if (s) s.scrollTop = s.scrollHeight
+}
+
+/** 只有本来就在底部时才跟随，避免用户往回翻时被拽走 */
+function maybeScroll() {
+  const s = scroller.value
+  if (!s) return
+  if (s.scrollHeight - s.scrollTop - s.clientHeight < 120) s.scrollTop = s.scrollHeight
+}
+
+function grow(e) {
+  const el = e.target
+  el.style.height = 'auto'
+  el.style.height = `${Math.min(el.scrollHeight, 140)}px`
+}
+
+function onKeydown(e) {
+  if (e.key !== 'Enter') return
+  if (e.isComposing || e.keyCode === 229) return // 中文输入法选词中
+  if (e.shiftKey) return
+  e.preventDefault()
+  if (streaming.value) return // 发送中 Enter 不重复提交
+  send()
+}
+
+function syncDrawerSize() {
+  drawerSize.value = narrowMq?.matches ? '92%' : '640px'
+}
+
+onMounted(() => {
+  narrowMq = window.matchMedia('(max-width: 767px)')
+  narrowMq.addEventListener?.('change', syncDrawerSize)
+  syncDrawerSize()
+  window.addEventListener('resize', fitHeight)
+  fitHeight()
+  nextTick(() => emptyInput.value?.focus())
+})
+
+onBeforeUnmount(() => {
+  abortCtl?.abort()
+  clearTimeout(hlTimer)
+  narrowMq?.removeEventListener?.('change', syncDrawerSize)
+  window.removeEventListener('resize', fitHeight)
+})
 </script>
 
 <style scoped>
 .kb-ask {
-  padding: 4px;
-}
-.card-header {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  min-height: 0;
 }
-/* —— 提问区 —— */
-.ask-actions {
+
+/* ------------------------------- 空态 ------------------------------- */
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(100dvh - 200px);
+  padding: 0 16px 14vh;
+  box-sizing: border-box;
+}
+
+.empty-title {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--el-text-color-primary, #303133);
+}
+
+.empty-sub {
+  margin: 10px 0 26px;
+  font-size: 14px;
+  color: var(--el-text-color-secondary, #909399);
+}
+
+.empty-box {
+  width: min(720px, 92%);
+  border: 1px solid var(--el-border-color, #dcdfe6);
+  border-radius: 14px;
+  background: var(--el-bg-color, #fff);
+  box-shadow: 0 2px 14px rgba(0, 0, 0, 0.05);
+  padding: 12px 14px 10px;
+  box-sizing: border-box;
+}
+
+.box-input {
+  width: 100%;
+  border: 0;
+  outline: none;
+  resize: none;
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--el-text-color-primary, #303133);
+  background: transparent;
+  max-height: 140px;
+  box-sizing: border-box;
+}
+
+.box-input::placeholder {
+  color: var(--el-text-color-placeholder, #a8abb2);
+}
+
+.box-bar,
+.composer-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-top: 10px;
+  padding-top: 8px;
 }
-.think-toggle {
-  display: inline-flex;
+
+.think {
+  display: flex;
   align-items: center;
   gap: 8px;
-  cursor: pointer;
+  min-width: 0;
 }
+
 .think-label {
   font-size: 13px;
-  color: #606266;
+  color: var(--el-text-color-regular, #606266);
 }
-.ask-btns {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.btn-ask {
-  min-width: 96px;
-}
-/* —— 空状态 —— */
-.examples {
-  margin-top: 18px;
-}
-.example-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 8px;
-}
-.example {
-  padding: 8px 12px;
-  font-size: 13px;
-  color: #409eff;
-  background: #f2f8ff;
-  border: 1px solid #d9ecff;
-  border-radius: 6px;
-  cursor: pointer;
-}
-/* —— 阶段条 —— */
-.stages {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  margin: 14px 0 6px;
-}
-.stage {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  color: #606266;
-}
-.stage.is-pending {
-  color: #c0c4cc;
-}
-.stage.is-ok {
-  color: #67c23a;
-}
-.stage.is-running {
-  color: #e6a23c;
-}
-.stage-ms {
-  color: #909399;
+
+.think-hint {
   font-size: 12px;
+  color: var(--el-text-color-placeholder, #a8abb2);
+  white-space: nowrap;
 }
-.step-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: currentColor;
-}
-/* —— 折叠块 —— */
-.block {
-  margin: 10px 0;
-  border: 1px solid #ebeef5;
-  border-radius: 6px;
-  overflow: hidden;
-}
-.block-head {
+
+.chips {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 10px;
-  font-size: 13px;
-  color: #303133;
-  background: #fafafa;
-  cursor: pointer;
-}
-.arrow {
-  color: #909399;
-}
-.trace-list {
-  margin: 0;
-  padding: 4px 10px 8px;
-  list-style: none;
-}
-.trace-item {
-  display: flex;
-  align-items: baseline;
   flex-wrap: wrap;
-  gap: 6px;
-  padding: 4px 0;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 18px;
+  width: min(720px, 92%);
+}
+
+.chips-label {
   font-size: 13px;
-  border-bottom: 1px dashed #f0f0f0;
+  color: var(--el-text-color-secondary, #909399);
 }
-.trace-item:last-child {
-  border-bottom: none;
-}
-.mono {
-  font-family: Consolas, monospace;
-  color: #409eff;
-}
-.score {
-  color: #909399;
-}
-.reason {
-  flex: 1;
-  min-width: 120px;
-  color: #606266;
-}
-.reasoning-body {
-  max-height: 240px;
-  overflow: auto;
-  margin: 0;
-  padding: 10px;
+
+.chip {
+  border: 1px solid var(--el-border-color, #dcdfe6);
+  background: transparent;
+  border-radius: 999px;
+  padding: 6px 14px;
   font-size: 13px;
-  line-height: 1.7;
-  color: #909399;
-  white-space: pre-wrap;
-  word-break: break-word;
+  color: var(--el-text-color-regular, #606266);
+  cursor: pointer;
+  transition: all 0.15s;
 }
-/* —— 答案 / 拒答 —— */
-.answer {
-  margin: 12px 0;
+
+.chip:hover {
+  border-color: var(--el-color-primary, #409eff);
+  color: var(--el-color-primary, #409eff);
 }
-.answer-body {
-  margin: 0;
-  padding: 12px;
-  font-size: 14px;
-  line-height: 1.8;
-  color: #303133;
-  white-space: pre-wrap;
-  word-break: break-word;
-  background: #fafcff;
-  border: 1px solid #ebeef5;
-  border-radius: 6px;
-}
-.answer-body .cite {
-  color: #409eff;
-  font-weight: 600;
-}
-.refuse {
-  margin: 12px 0;
-}
-/* —— 来源卡片 —— */
-.sources {
-  margin: 12px 0;
-}
-.sources-title {
-  font-size: 13px;
-  color: #909399;
-  margin-bottom: 6px;
-}
-.source-list {
+
+/* ------------------------------- 对话态 ------------------------------- */
+
+.chat {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  min-height: 0;
+  height: 100%;
 }
-.source-card {
+
+.chat-head {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  width: 100%;
-  padding: 10px;
-  text-align: left;
-  font-size: 13px;
-  color: #303133;
-  background: #fff;
-  border: 1px solid #ebeef5;
-  border-radius: 6px;
-  cursor: pointer;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 2px 10px;
+  border-bottom: 1px solid var(--el-border-color-lighter, #ebeef5);
 }
-.source-card:hover {
-  border-color: #409eff;
-}
-.source-no {
-  color: #409eff;
+
+.chat-title {
+  margin: 0;
+  font-size: 16px;
   font-weight: 600;
+  color: var(--el-text-color-primary, #303133);
 }
-.source-main {
+
+.chat-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 2px 8px;
+  scroll-behavior: smooth;
+}
+
+.turn + .turn {
+  margin-top: 26px;
+}
+
+.q-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.bubble-q {
+  max-width: 76%;
+  background: var(--el-color-primary, #409eff);
+  color: #fff;
+  border-radius: 14px 14px 4px 14px;
+  padding: 9px 14px;
+  font-size: 14px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.a-row {
+  margin-top: 10px;
+  max-width: 100%;
+}
+
+.zones {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 0;
+  margin-bottom: 6px;
 }
-.source-title {
-  font-weight: 600;
+
+.zone-row {
+  border-left: 2px solid var(--el-border-color-lighter, #ebeef5);
+  padding-left: 10px;
 }
-.source-path {
-  color: #909399;
+
+.zone-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 4px 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+.zone-name {
   font-size: 12px;
-  word-break: break-all;
+  color: var(--el-text-color-secondary, #909399);
 }
-/* —— 回显 / 错误 —— */
-.footer {
-  margin: 10px 0 2px;
+
+.zone-meta {
   font-size: 12px;
-  color: #909399;
+  color: var(--el-text-color-placeholder, #a8abb2);
 }
-.degraded {
-  color: #e6a23c;
+
+.caret {
+  font-size: 10px;
+  color: var(--el-text-color-placeholder, #a8abb2);
+  transition: transform 0.15s;
 }
-.error {
-  margin: 10px 0 2px;
-  font-size: 13px;
-  color: #f56c6c;
+
+.caret.open {
+  transform: rotate(180deg);
 }
-.hint {
+
+.zone-list {
+  margin: 2px 0 8px;
+  padding: 0;
+  list-style: none;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.zone-list li {
+  display: flex;
+  gap: 8px;
   font-size: 12px;
-  color: #909399;
+  line-height: 1.8;
+  color: var(--el-text-color-placeholder, #a8abb2);
 }
-/* —— 抽屉原文 —— */
-.chunk-text {
-  margin: 0;
+
+.zone-list li.kept {
+  color: var(--el-text-color-regular, #606266);
+}
+
+.cid,
+.cscore {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  flex: 0 0 auto;
+}
+
+.cmt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reason-text {
+  margin: 2px 0 8px;
+  max-height: 240px;
+  overflow-y: auto;
   font-size: 13px;
   line-height: 1.8;
-  color: #303133;
+  color: var(--el-text-color-secondary, #909399);
+  white-space: pre-wrap;
+}
+
+.answer {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.85;
+  color: var(--el-text-color-primary, #303133);
   white-space: pre-wrap;
   word-break: break-word;
 }
-.chunk-text .hit {
-  background: #fdf6ec;
-  color: #b88230;
+
+.cite {
+  color: var(--el-color-primary, #409eff);
+  cursor: pointer;
+  font-size: 12px;
+  vertical-align: super;
+  margin: 0 1px;
 }
-.drawer-error {
+
+.caret-blink {
+  animation: blink 1s steps(2, start) infinite;
+  color: var(--el-color-primary, #409eff);
+}
+
+@keyframes blink {
+  to {
+    visibility: hidden;
+  }
+}
+
+.thinking {
+  margin: 0;
   font-size: 13px;
-  line-height: 1.8;
-  color: #909399;
-  white-space: pre-wrap;
+  color: var(--el-text-color-placeholder, #a8abb2);
 }
-/* —— 窄屏：单列、按钮 44、无横滚 —— */
+
+.turn-error {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--el-color-danger, #f56c6c);
+}
+
+.refusal {
+  border-left: 3px solid var(--el-color-warning, #e6a23c);
+  background: var(--el-color-warning-light-9, #fdf6ec);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+
+.refusal-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--el-color-warning, #e6a23c);
+}
+
+.refusal-why {
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--el-text-color-regular, #606266);
+}
+
+.sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.src-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  border: 1px solid var(--el-border-color-lighter, #ebeef5);
+  background: var(--el-fill-color-lighter, #fafafa);
+  border-radius: 8px;
+  padding: 7px 11px;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.15s;
+}
+
+.src-card:hover {
+  border-color: var(--el-color-primary, #409eff);
+}
+
+.src-card.hl {
+  border-color: var(--el-color-primary, #409eff);
+  box-shadow: 0 0 0 3px var(--el-color-primary-light-8, #d9ecff);
+}
+
+.src-no {
+  font-size: 12px;
+  color: var(--el-color-primary, #409eff);
+}
+
+.src-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.src-title {
+  font-size: 13px;
+  color: var(--el-text-color-primary, #303133);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.src-path {
+  font-size: 12px;
+  color: var(--el-text-color-secondary, #909399);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rewrite {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary, #909399);
+}
+
+.turn-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--el-text-color-placeholder, #a8abb2);
+}
+
+.stopped {
+  color: var(--el-color-warning, #e6a23c);
+}
+
+.expand {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  color: var(--el-color-primary, #409eff);
+  cursor: pointer;
+}
+
+/* ------------------------------- 贴底输入框 ------------------------------- */
+
+.composer {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  margin: 0 -2px;
+  padding: 10px 2px calc(6px + env(safe-area-inset-bottom, 0px));
+  background: linear-gradient(to top, var(--el-bg-color, #fff) 78%, rgba(255, 255, 255, 0));
+}
+
+.composer-box {
+  border: 1px solid var(--el-border-color, #dcdfe6);
+  border-radius: 12px;
+  background: var(--el-bg-color, #fff);
+  padding: 10px 12px 4px;
+  transition: border-color 0.15s;
+}
+
+.composer-box:focus-within {
+  border-color: var(--el-color-primary, #409eff);
+}
+
+/* ------------------------------- 抽屉 ------------------------------- */
+
+.drawer-tip {
+  font-size: 13px;
+  color: var(--el-text-color-secondary, #909399);
+}
+
+.drawer-path {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary, #909399);
+}
+
+.drawer-text {
+  font-size: 14px;
+  line-height: 1.9;
+  color: var(--el-text-color-primary, #303133);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.drawer-text :deep(mark) {
+  background: var(--el-color-warning-light-7, #faecd8);
+  color: inherit;
+  padding: 0 1px;
+  border-radius: 2px;
+}
+
+/* ------------------------------- 移动端 ------------------------------- */
+
 @media (max-width: 767px) {
-  .ask-actions {
-    flex-direction: column;
-    align-items: stretch;
+  .empty {
+    min-height: calc(100dvh - 150px);
+    padding: 0 12px 8vh;
   }
-  .ask-btns {
-    flex-direction: column;
-    align-items: stretch;
+
+  .empty-title {
+    font-size: 24px;
   }
-  .btn-ask,
-  .btn-stop {
-    width: 100%;
-    min-height: 44px;
-    margin-left: 0;
+
+  .empty-sub {
+    margin: 8px 0 20px;
+    font-size: 13px;
   }
-  .example {
-    width: 100%;
-    min-height: 44px;
-    text-align: left;
+
+  .empty-box,
+  .chips {
+    width: 92%;
   }
-  .stages {
-    gap: 6px 10px;
+
+  .box-input {
+    font-size: 16px; /* 防 iOS 聚焦放大 */
   }
-  .trace-item {
-    align-items: flex-start;
+
+  .box-bar,
+  .composer-bar {
+    flex-wrap: wrap;
+    row-gap: 8px;
   }
-  .source-card {
-    padding: 12px 10px;
+
+  .send,
+  .stop {
+    min-height: 40px;
+    flex: 1 1 auto;
+  }
+
+  .bubble-q {
+    max-width: 86%;
+  }
+
+  .answer {
+    font-size: 16px;
+  }
+
+  .chips {
+    margin-top: 14px;
+  }
+
+  .chip {
+    min-height: 40px;
+    padding: 8px 16px;
   }
 }
 </style>
