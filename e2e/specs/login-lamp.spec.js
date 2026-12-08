@@ -96,14 +96,14 @@ test('登录页台灯：移动端布局 / 点击 / 拖拽 / 登录动画（12 �
 
     await check('桌面：点灯绳 --on 0→1', async () => {
       const before = await onValue()
-      await page.locator('.knob-group').click()
+      await page.locator('.knob-hit-layer').click()
       const r = await waitOn(1)
       return { ok: before === '0' && r.ok, detail: `点前=${before} ${r.detail}` }
     })
     await shot('B41-desktop-on.png')
 
     await check('桌面：再点灯绳 --on 1→0', async () => {
-      await page.locator('.knob-group').click()
+      await page.locator('.knob-hit-layer').click()
       const r = await waitOn(0)
       return { ok: r.ok, detail: r.detail }
     })
@@ -182,7 +182,7 @@ test('登录页台灯：移动端布局 / 点击 / 拖拽 / 登录动画（12 �
       await page.locator('.card').waitFor()
       await page.waitForTimeout(400)
       // 灯关着不画脸，先点亮并等摆动结束
-      await page.locator('.knob-group').click()
+      await page.locator('.knob-hit-layer').click()
       await waitOn(1)
       await page.waitForTimeout(2600)
       await page.fill('#user', 'EMP0001')

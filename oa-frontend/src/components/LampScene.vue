@@ -164,7 +164,6 @@
           tabindex="0"
           role="button"
           :aria-label="lampOn ? '拉灯绳关灯' : '拉灯绳开灯'"
-          @pointerdown.prevent="onKnobDown"
           @keydown.enter.prevent="kbToggle"
           @keydown.space.prevent="kbToggle"
         >
@@ -179,6 +178,8 @@
       <!-- 吊装底座 -->
       <rect class="base" x="170" y="0" width="20" height="10" rx="2" />
     </svg>
+    <!-- 触摸/鼠标命中层：必须是 HTML，SVG 元素上的 touch-action 不被 Chromium 采信 -->
+    <div ref="hitLayerEl" class="knob-hit-layer" aria-hidden="true" @pointerdown.prevent="onKnobDown"></div>
   </div>
 </template>
 
@@ -208,6 +209,7 @@ const dizzyEl      = ref(null)
 const mouthEl      = ref(null)
 const cordEl       = ref(null)
 const knobEl       = ref(null)
+const hitLayerEl   = ref(null)
 
 const igniting = ref(false)
 const hintText = ref('往下拉 ↓')
@@ -379,7 +381,7 @@ function kbToggle() {
   swing(2)
 }
 
-// ---------- 原生拖拽（替代 GSAP Draggable）----------
+// ---------- 原生拖拽（HTML 命中层；SVG 元素的 touch-action 不可靠）----------
 const PULL_LIMIT = 120      // 用户单位，灯绳最多拉这么长
 const PULL_THRESHOLD = 56   // 用户单位，拉过即点亮
 const TAP_THRESHOLD = 10    // 用户单位，小于它算点击
@@ -396,7 +398,22 @@ function svgScale() {
   return h ? h / 470 : 1
 }
 
-// 命中区是 SVG 圆，半径也要按缩放反算，保证屏幕上始终 ~44px
+// 透明命中层是 56×56 HTML 元素，中心对准灯绳圆头 (230,320)
+function positionHitLayer() {
+  const layer = hitLayerEl.value
+  const svg = svgEl.value
+  const area = layer?.parentElement
+  if (!layer || !svg || !area) return
+  const ar = area.getBoundingClientRect()
+  const sr = svg.getBoundingClientRect()
+  const s = Math.min(sr.width / 360, sr.height / 470) || 1
+  const ox = (sr.width - 360 * s) / 2
+  const oy = (sr.height - 470 * s) / 2
+  layer.style.left = `${sr.left - ar.left + ox + 230 * s}px`
+  layer.style.top = `${sr.top - ar.top + oy + 320 * s}px`
+}
+
+// SVG 里的圆仍保留，供 44px 命中区断言与视觉提示；手指实际按在 HTML 层上
 function updateHitRadius() {
   const hit = knobEl.value?.querySelector('.knob-hit')
   if (!hit) return
@@ -410,8 +427,9 @@ function endDrag() {
   window.removeEventListener('pointerup', onDragUp)
   window.removeEventListener('pointercancel', onDragCancel)
   window.removeEventListener('lostpointercapture', onDragCancel)
+  window.removeEventListener('touchmove', onTouchMove)
   if (dragPointerId !== null) {
-    try { knobEl.value?.releasePointerCapture?.(dragPointerId) } catch {}
+    try { hitLayerEl.value?.releasePointerCapture?.(dragPointerId) } catch {}
     dragPointerId = null
   }
   dragging = false
@@ -423,11 +441,23 @@ function onKnobDown(e) {
   dragPointerId = e.pointerId ?? null
   dragStartY = e.clientY
   dragCurrentY = 0
-  try { knobEl.value?.setPointerCapture?.(e.pointerId) } catch {}
+  knobEl.value?.focus?.({ preventScroll: true })
+  try { hitLayerEl.value?.setPointerCapture?.(e.pointerId) } catch {}
   window.addEventListener('pointermove', onDragMove, { passive: false })
   window.addEventListener('pointerup', onDragUp)
   window.addEventListener('pointercancel', onDragCancel)
   window.addEventListener('lostpointercapture', onDragCancel)
+  // iOS 兜底：touch-action 在个别版本对嵌套滚动容器仍失效，拖拽期间直接吃掉 touchmove
+  window.addEventListener('touchmove', onTouchMove, { passive: false })
+}
+
+// 按下即阻止滚动：touchstart 必须非 passive，否则 iOS 仍会接管成页面滚动
+function onTouchStart(e) {
+  e.preventDefault()
+}
+
+function onTouchMove(e) {
+  if (dragging) e.preventDefault()
 }
 
 function onDragMove(e) {
@@ -605,10 +635,12 @@ function onPointerMove(e) { updatePupils(e.clientX, e.clientY) }
 onMounted(() => {
   gsap.set(faceEl.value, { scale: 0, opacity: 0, svgOrigin: '180 160' })
   updateHitRadius()
+  positionHitLayer()
   if (typeof ResizeObserver !== 'undefined') {
-    hitObserver = new ResizeObserver(updateHitRadius)
+    hitObserver = new ResizeObserver(() => { updateHitRadius(); positionHitLayer() })
     if (svgEl.value) hitObserver.observe(svgEl.value)
   }
+  hitLayerEl.value?.addEventListener('touchstart', onTouchStart, { passive: false })
   window.addEventListener('pointermove', onPointerMove, { passive: true })
   window.addEventListener('pointerdown', onPointerMove, { passive: true })
   if (!REDUCED_MOTION) scheduleBlink()
@@ -619,6 +651,7 @@ onUnmounted(() => {
   hitObserver?.disconnect()
   hitObserver = null
   endDrag()
+  hitLayerEl.value?.removeEventListener('touchstart', onTouchStart)
   window.removeEventListener('pointermove', onPointerMove)
   window.removeEventListener('pointerdown', onPointerMove)
   window.removeEventListener('pointermove', onDragMove)
@@ -799,6 +832,20 @@ onUnmounted(() => {
 }
 .knob-group:active { cursor: grabbing; }
 .knob-hit { fill: transparent; }
+/* 真正的触摸/鼠标命中层：HTML 元素，touch-action 才会被浏览器采信 */
+.knob-hit-layer {
+  position: absolute;
+  width: 56px;
+  height: 56px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  z-index: 2;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  cursor: grab;
+}
+.knob-hit-layer:active { cursor: grabbing; }
 .knob-group:focus-visible .cord-knob {
   stroke: #eaedf3;
   stroke-width: 2.5;

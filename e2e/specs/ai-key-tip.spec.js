@@ -95,7 +95,9 @@ test('AI 建议键：红色小标 / 手改即取消 / 保存后消失（3 断言
 
     const pane = page.locator('.el-tab-pane:visible')
     await pane.getByRole('button', { name: '自动识别', exact: true }).click()
-    await page.waitForTimeout(1000)
+    // 别用固定 sleep：全量跑时识别/渲染会慢半拍，等小标真的出现再断言
+    await pane.locator('.ai-tip').first().waitFor({ timeout: 10_000 }).catch(() => {})
+    await page.waitForTimeout(300)
 
     const tipCount = () => pane.locator('.ai-tip').count()
     const firstRow = pane.locator('.el-table__body tbody tr').first()
@@ -116,7 +118,8 @@ test('AI 建议键：红色小标 / 手改即取消 / 保存后消失（3 断言
 
     // ③ 重新识别 → 标回来；保存 → 全部消失（保存成功才清）
     await pane.getByRole('button', { name: '自动识别', exact: true }).click()
-    await page.waitForTimeout(800)
+    await pane.locator('.ai-tip').first().waitFor({ timeout: 10_000 }).catch(() => {})
+    await page.waitForTimeout(300)
     const tipsBeforeSave = await tipCount()
     await pane.getByRole('button', { name: '保存', exact: true }).click()
     await page.waitForTimeout(1500)

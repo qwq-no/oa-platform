@@ -490,6 +490,12 @@ body {
 html.login-page,
 html.login-page body { height: auto; min-height: 100%; }
 html.login-page #app { height: auto; min-height: 100vh; min-height: 100dvh; }
+/* 手机上拉时不要触发下拉刷新 / 整页回弹；灯绳那 56px 由命中层的 touch-action:none 接管。
+   overflow-x 必须用 clip 而不是 hidden：hidden 会把另一轴算成 auto，body 变成
+   只有 1px 余量的滚动容器，触摸滚动全被它吃掉（window.scrollY 永远 0）。 */
+html.login-page,
+html.login-page body { overscroll-behavior-y: contain; }
+html.login-page body { overflow-x: clip; overflow-y: visible; }
 
 ::selection {
   background: color-mix(in oklab, var(--accent) 40%, transparent);
