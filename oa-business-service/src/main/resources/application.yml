@@ -36,6 +36,20 @@ document:
 # 知识库：语料目录（不入库，见 D-17；批量生成后由 /kb/import 导入）
 kb:
   data-dir: ${KB_DATA_DIR:./data/kb}
+  # 问答链路（B48）：business 直连 ai-service 的模型能力
+  # 不用 Feign 是因为流式那条要把响应体边收边转发，Feign 的 decoder 会先读完再交出来
+  ai:
+    base-url: ${KB_AI_BASE_URL:http://localhost:8083}
+    # 首 token 时限：超过就取消本轮（再按降级链改非流式重试一次）
+    first-token-ms: ${KB_FIRST_TOKEN_MS:8000}
+    # 整轮时限：从首 token 到达起算，超过就掐断
+    total-ms: ${KB_TOTAL_MS:20000}
+  judge:
+    # 判定阈值：relevant 且 score >= 该值才进生成材料
+    threshold: ${KB_JUDGE_THRESHOLD:0.6}
+  ask:
+    # 送进生成的材料上限：多了 prompt 太贵，少了容易缺条件
+    max-materials: ${KB_ASK_MAX_MATERIALS:8}
 
 jwt:
   secret: "oa-platform-secret-key-min-32-chars!!"

@@ -57,6 +57,14 @@ public class KbIndexService {
     private record ChunkMeta(long docId, String headingPath, String content) {
     }
 
+    /**
+     * 一条召回结果（B48 起的内部契约）：检索只要摘要，问答要原文与文档标题，
+     * 两者都从同一个快照取，避免问答再按 chunkId 打一次 DB。
+     */
+    public record Retrieved(long chunkId, long docId, String docTitle, String headingPath,
+                            String content, double score) {
+    }
+
     /** 启动时建索引；库没起来也不该让应用启动失败（检索时退化为空结果）。 */
     @EventListener(ApplicationReadyEvent.class)
     public void warmUp() {
@@ -99,27 +107,46 @@ public class KbIndexService {
     public KbSearchResultVO search(String query, Integer topK) {
         int k = topK == null ? DEFAULT_TOP_K : Math.max(1, Math.min(MAX_TOP_K, topK));
         Snapshot snap = snapshot;
+        List<String> terms = ChineseTokenizer.tokens(query);
         KbSearchResultVO result = new KbSearchResultVO();
         List<KbSearchItemVO> items = new ArrayList<>();
-        List<String> terms = ChineseTokenizer.tokens(query);
-        if (!terms.isEmpty()) {
-            for (Bm25Index.Hit hit : snap.index().search(terms, k)) {
-                ChunkMeta meta = snap.chunks().get(hit.chunkId());
-                if (meta == null) {
-                    continue;
-                }
-                KbSearchItemVO item = new KbSearchItemVO();
-                item.setChunkId(hit.chunkId());
-                item.setDocId(meta.docId());
-                item.setDocTitle(snap.docTitles().getOrDefault(meta.docId(), ""));
-                item.setHeadingPath(meta.headingPath());
-                item.setScore(Math.round(hit.score() * 1000d) / 1000d);
-                item.setSnippet(Snippet.of(meta.content(), terms, SNIPPET_CHARS));
-                items.add(item);
-            }
+        for (Retrieved hit : retrieve(query, k)) {
+            KbSearchItemVO item = new KbSearchItemVO();
+            item.setChunkId(hit.chunkId());
+            item.setDocId(hit.docId());
+            item.setDocTitle(hit.docTitle());
+            item.setHeadingPath(hit.headingPath());
+            item.setScore(Math.round(hit.score() * 1000d) / 1000d);
+            item.setSnippet(Snippet.of(hit.content(), terms, SNIPPET_CHARS));
+            items.add(item);
         }
         result.setItems(items);
         return result;
+    }
+
+    /**
+     * 召回原文（问答链路用）。空查询 / 全停用词 / 库为空都返回空列表，不报错。
+     * <p>
+     * 与 {@link #search} 共用同一个快照：一次问答只读一次 volatile，之后的所有取数都是内存操作。
+     */
+    public List<Retrieved> retrieve(String query, int topK) {
+        int k = Math.max(1, Math.min(MAX_TOP_K, topK));
+        Snapshot snap = snapshot;
+        List<String> terms = ChineseTokenizer.tokens(query);
+        if (terms.isEmpty()) {
+            return List.of();
+        }
+        List<Retrieved> out = new ArrayList<>();
+        for (Bm25Index.Hit hit : snap.index().search(terms, k)) {
+            ChunkMeta meta = snap.chunks().get(hit.chunkId());
+            if (meta == null) {
+                continue;
+            }
+            out.add(new Retrieved(hit.chunkId(), meta.docId(),
+                    snap.docTitles().getOrDefault(meta.docId(), ""), meta.headingPath(),
+                    meta.content(), hit.score()));
+        }
+        return out;
     }
 
     /** 取单块原文（引用卡片展开用，48 会用到）。 */

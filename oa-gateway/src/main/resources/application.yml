@@ -23,11 +23,11 @@ spring:
             - Path=/api/auth/**, /api/employees/**, /api/departments/**, /api/roles/**, /api/menus/**, /api/users/**, /api/profile/**
           filters:
             - StripPrefix=1
-        # 业务服务：考勤 + 请假 + 通知 + 看板 + 文档（解析/模板/印章/签章）
+        # 业务服务：考勤 + 请假 + 通知 + 看板 + 文档（解析/模板/印章/签章）+ 知识库检索与问答
         - id: oa-business-service
           uri: lb://oa-business-service
           predicates:
-            - Path=/api/attendance/**, /api/leaves/**, /api/notifications/**, /api/dashboard/**, /api/document/**
+            - Path=/api/attendance/**, /api/leaves/**, /api/notifications/**, /api/dashboard/**, /api/document/**, /api/kb/**
           filters:
             - StripPrefix=1
         # 模型能力服务：字段配对 + （后置）知识问答
