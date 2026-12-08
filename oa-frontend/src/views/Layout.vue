@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, provide } from 'vue'
+import { ref, computed, provide, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
 import {
@@ -18,6 +18,24 @@ const route = useRoute()
 const userStore = useUserStore()
 
 const isCollapsed = ref(false)
+
+// —— 手机档（<768）抽屉：桌面折叠逻辑完全不动 ——
+const mq = window.matchMedia('(max-width: 767px)')
+const isMobile = ref(mq.matches)
+const drawerOpen = ref(false)
+const asideWidth = computed(() => (isMobile.value ? '220px' : isCollapsed.value ? '64px' : '220px'))
+
+function onMqChange(e) {
+  isMobile.value = e.matches
+  if (!e.matches) drawerOpen.value = false
+}
+
+// 路由切换自动收起，手机点完菜单不该停在遮罩上
+watch(() => route.path, () => { drawerOpen.value = false })
+
+watch([drawerOpen, isMobile], ([open, mobile]) => {
+  document.body.style.overflow = open && mobile ? 'hidden' : ''
+})
 
 // —— 通知轮询 ——
 const unreadCount = ref(0)
@@ -104,15 +122,34 @@ async function handleLogout() {
     // 取消
   }
 }
+
+function onKeydown(e) {
+  if (e.key === 'Escape' && drawerOpen.value) drawerOpen.value = false
+}
+
+onMounted(() => {
+  mq.addEventListener('change', onMqChange)
+  window.addEventListener('keydown', onKeydown)
+})
+
+onUnmounted(() => {
+  mq.removeEventListener('change', onMqChange)
+  window.removeEventListener('keydown', onKeydown)
+  document.body.style.overflow = ''
+})
 </script>
 
 <template>
   <el-container class="layout-container">
+    <!-- 手机档遮罩：点空白关闭抽屉 -->
+    <div v-if="isMobile && drawerOpen" class="drawer-mask" @click="drawerOpen = false" />
     <!-- 侧边栏 -->
-    <el-aside :width="isCollapsed ? '64px' : '220px'" class="layout-aside">
+    <el-aside :width="asideWidth" class="layout-aside" :class="{ 'is-open': drawerOpen }">
       <div class="aside-header">
-        <span v-if="!isCollapsed" class="aside-title">OA 办公系统</span>
+        <span v-if="!isCollapsed || isMobile" class="aside-title">OA 办公系统</span>
         <el-button
+          v-if="!isMobile"
+          class="aside-collapse"
           :icon="isCollapsed ? Expand : Fold"
           text
           @click="isCollapsed = !isCollapsed"
@@ -120,7 +157,7 @@ async function handleLogout() {
       </div>
       <el-menu
         :default-active="activeMenu"
-        :collapse="isCollapsed"
+        :collapse="!isMobile && isCollapsed"
         :collapse-transition="false"
         background-color="#304156"
         text-color="#bfcbd9"
@@ -175,6 +212,17 @@ async function handleLogout() {
     <el-container>
       <!-- 顶栏 -->
       <el-header class="layout-header">
+        <div class="header-left">
+          <el-button
+            v-if="isMobile"
+            class="menu-toggle"
+            text
+            :icon="Menu"
+            aria-label="打开菜单"
+            :aria-expanded="drawerOpen"
+            @click="drawerOpen = !drawerOpen"
+          />
+        </div>
         <div class="header-right">
           <!-- 通知铃铛 -->
           <el-popover placement="bottom" :width="200" trigger="hover" :show-after="200">
@@ -264,6 +312,11 @@ async function handleLogout() {
   gap: 12px;
 }
 
+.header-left {
+  display: flex;
+  align-items: center;
+}
+
 .notification-bell {
   margin-right: 4px;
 }
@@ -278,10 +331,60 @@ async function handleLogout() {
 .header-name {
   font-size: 14px;
   color: #303133;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .layout-main {
   background: #f0f2f5;
   min-height: 0;
+}
+
+/* 手机档：侧栏改成抽屉，桌面（≥768）行为不变 */
+@media (max-width: 767px) {
+  .layout-container {
+    height: 100dvh;
+  }
+
+  .layout-aside {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 2001;
+    width: 220px !important;
+    transform: translateX(-100%);
+    transition: transform 0.25s ease;
+    box-shadow: 0 0 24px rgba(0, 0, 0, 0.35);
+  }
+
+  .layout-aside.is-open {
+    transform: translateX(0);
+  }
+
+  .drawer-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    background: rgba(0, 0, 0, 0.45);
+  }
+
+  .layout-header {
+    justify-content: space-between;
+    padding: 0 12px;
+  }
+
+  .menu-toggle {
+    width: 44px;
+    height: 44px;
+  }
+
+  :deep(.el-menu-item),
+  :deep(.el-sub-menu__title) {
+    height: 44px;
+    line-height: 44px;
+  }
 }
 </style>

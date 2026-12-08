@@ -92,15 +92,16 @@ function onDialogCancel() { emit('dialog-cancel') }
         <slot name="filter-bar" />
       </div>
 
-      <el-table
-        :data="data"
-        v-loading="loading"
-        :row-key="rowKey"
-        :tree-props="treeProps"
-        :default-expand-all="defaultExpandAll"
-        :stripe="stripe"
-        @row-click="(row) => emit('row-click', row)"
-      >
+      <div class="table-wrap">
+        <el-table
+          :data="data"
+          v-loading="loading"
+          :row-key="rowKey"
+          :tree-props="treeProps"
+          :default-expand-all="defaultExpandAll"
+          :stripe="stripe"
+          @row-click="(row) => emit('row-click', row)"
+        >
         <!-- 默认列 -->
         <el-table-column
           v-for="col in columns"
@@ -140,7 +141,8 @@ function onDialogCancel() { emit('dialog-cancel') }
             </slot>
           </template>
         </el-table-column>
-      </el-table>
+        </el-table>
+      </div>
 
       <!-- 分页 -->
       <el-pagination

@@ -1,0 +1,125 @@
+/* =============================================================
+   移动端基线（B43）：只做 <768 一档，桌面完全不受影响。
+   壳层抽屉的定位/动画在 Layout.vue 的 scoped 样式里，这里管公共组件。
+   ============================================================= */
+@media (max-width: 767px) {
+  /* 内容区：留出底部安全区，任何残留的宽元素不撑破整页 */
+  .layout-main {
+    padding: 12px;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom));
+    overflow-x: hidden;
+  }
+
+  /* 弹窗：默认 560/600px 在 375 上会溢出，用 max-width 夹住，不硬压 width */
+  .el-dialog {
+    max-width: 92vw;
+    margin-top: 8vh;
+  }
+
+  .el-dialog__body {
+    max-height: 70vh;
+    overflow-y: auto;
+  }
+
+  /* 弹窗里的两列表单在 375 上挤成 70px 输入框，手机档直接一行一列 */
+  .el-dialog .el-col {
+    max-width: 100%;
+    flex: 0 0 100%;
+  }
+
+  .el-message-box {
+    max-width: 92vw;
+  }
+
+  /* iOS 聚焦不放大 */
+  .el-input__inner,
+  .el-textarea__inner,
+  .el-select__input,
+  .el-input-number .el-input__inner {
+    font-size: 16px;
+  }
+
+  /* 触控尺寸 */
+  .el-button {
+    min-height: 40px;
+  }
+
+  .el-button.is-circle {
+    min-width: 40px;
+  }
+
+  /* 表格：字号/行高 + 在自身容器里横滚 */
+  .el-table {
+    font-size: 13px;
+  }
+
+  .el-table th.el-table__cell,
+  .el-table td.el-table__cell {
+    padding: 10px 6px;
+  }
+
+  .el-table .cell {
+    line-height: 24px;
+  }
+
+  body .table-wrap {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .page-fill .table-wrap {
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .table-wrap > .el-table {
+    min-width: 640px;
+  }
+
+  /* 工具栏 / 搜索表单换行：字段各占一行，按钮跟在最后一行 */
+  .el-form--inline {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+
+  .el-form--inline .el-form-item {
+    width: 100%;
+    margin: 0;
+  }
+
+  .el-form--inline .el-form-item:last-child {
+    width: auto;
+    margin-left: auto;
+  }
+
+  .el-form--inline .el-input,
+  .el-form--inline .el-select,
+  .el-form--inline .el-date-editor {
+    width: 100%;
+  }
+
+  .card-header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  /* 分页：窄屏只留上一页/页码/下一页 */
+  .el-pagination__sizes,
+  .el-pagination__jump,
+  .el-pagination__total {
+    display: none !important;
+  }
+
+  .el-pagination {
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 0;
+  }
+
+  .header-name {
+    max-width: 96px;
+  }
+}
