@@ -1,6 +1,10 @@
 package com.example.oa.business.kb.dto;
 
+import com.example.oa.common.dto.KbRound;
 import lombok.Data;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 问答入参（B48）。
@@ -19,6 +23,13 @@ public class KbAskRequest {
     private Integer topK = 20;
     private boolean deepThink = false;
     private boolean stream = true;
+    /**
+     * 多轮上下文（B52）：前端持有的历史，按时间正序，最多 6 轮（服务端会再截一次）。
+     * 不传 = 单轮，行为与 B51 完全一致。
+     */
+    private List<KbRound> history = new ArrayList<>();
+    /** 上一轮 done 事件里的 summary，原样回传；不传时服务端在轮数超阈值时自己压一次 */
+    private String summary;
 
     public int resolveTopK() {
         if (topK == null) {

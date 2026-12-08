@@ -28,6 +28,12 @@ public class KbAskLog {
     private String question;
     /** 查询改写二期才有值，本批恒 null */
     private String rewrittenQueries;
+    /** B52：本轮的改写结果（能独立检索的问题）；单轮/改写失败为 NULL */
+    private String rewrittenQuestion;
+    /** B52：本次带入的历史轮数（单轮为 0） */
+    private Integer usedRounds;
+    /** B52：本轮是否用到了摘要（回传的或本轮压的） */
+    private Integer summaryUsed;
     /** [{chunkId,bm25Score,rank,kept,reason}] */
     private String candidates;
     /** 实际送进生成的材料，逗号分隔 */

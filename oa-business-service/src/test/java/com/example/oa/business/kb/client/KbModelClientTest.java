@@ -55,7 +55,7 @@ class KbModelClientTest {
     }
 
     private KbModelClient client(long firstTokenMs) {
-        return new KbModelClient(baseUrl, firstTokenMs, 3000);
+        return new KbModelClient(baseUrl, firstTokenMs, 3000, 3000);
     }
 
     @Test

@@ -28,4 +28,10 @@ public class KbAskResultVO {
     private boolean degraded;
     private KbUsageVO usage = new KbUsageVO();
     private long elapsedMs;
+    /** B52：实际用于检索的问题（改写结果）；单轮或改写失败时为空 */
+    private String rewrittenQuestion;
+    /** B52：本轮使用的摘要（可能是前端回传的，也可能是本轮压出来的）；单轮为空 */
+    private String summary;
+    /** B52：本次带入的历史轮数 */
+    private int usedRounds;
 }

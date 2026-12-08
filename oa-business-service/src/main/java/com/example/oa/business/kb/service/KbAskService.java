@@ -63,6 +63,7 @@ public class KbAskService {
     private final KbIndexService indexService;
     private final KbModelClient modelClient;
     private final KbAskLogMapper askLogMapper;
+    private final KbContextService contextService;
     private final ExecutorService kbAskExecutor;
     private final double judgeThreshold;
     private final int maxMaterials;
@@ -72,6 +73,7 @@ public class KbAskService {
     public KbAskService(KbIndexService indexService,
                         KbModelClient modelClient,
                         KbAskLogMapper askLogMapper,
+                        KbContextService contextService,
                         @Qualifier("kbAskExecutor") ExecutorService kbAskExecutor,
                         @Value("${kb.judge.threshold:0.6}") double judgeThreshold,
                         @Value("${kb.ask.max-materials:8}") int maxMaterials,
@@ -79,6 +81,7 @@ public class KbAskService {
         this.indexService = indexService;
         this.modelClient = modelClient;
         this.askLogMapper = askLogMapper;
+        this.contextService = contextService;
         this.kbAskExecutor = kbAskExecutor;
         this.judgeThreshold = judgeThreshold;
         this.maxMaterials = Math.max(1, Math.min(MAX_TOP_K, maxMaterials));
@@ -92,11 +95,12 @@ public class KbAskService {
         if (ctx.question.isEmpty()) {
             return finish(ctx, RefusalReason.NO_MATERIAL);
         }
+        applyContext(ctx, request);
         Judged judged = retrieveAndJudge(ctx, null, request.resolveTopK());
         if (judged.kept().isEmpty()) {
             return finish(ctx, RefusalReason.NO_MATERIAL);
         }
-        Generation gen = generateOnce(ctx.question, judged.kept(), request.isDeepThink());
+        Generation gen = generateOnce(ctx.searchQuestion, judged.kept(), request.isDeepThink(), ctx.plan);
         ctx.generation = gen;
         ctx.usage = gen.usage();
         ctx.timer.mark("generate");
@@ -146,6 +150,7 @@ public class KbAskService {
         // userId 必须从请求线程带进来：UserContext 是 ThreadLocal，工作线程里读不到
         AskContext ctx = new AskContext(question, userId);
         try {
+            applyContext(ctx, request);
             stream.event("stage", stage("retrieve", "start"));
             Judged judged = retrieveAndJudge(ctx, stream, request.resolveTopK());
             if (judged.kept().isEmpty()) {
@@ -153,7 +158,7 @@ public class KbAskService {
                 return;
             }
             stream.event("stage", stage("generate", "start"));
-            Generation gen = generateStream(ctx.question, judged.kept(), request.isDeepThink(), stream, ctx);
+            Generation gen = generateStream(ctx.searchQuestion, judged.kept(), request.isDeepThink(), stream, ctx);
             ctx.timer.mark("generate");
             stream.event("stage", stageWithMs("generate", "done", ctx.timer.stageMs("generate")));
             if (!gen.ok()) {
@@ -197,11 +202,27 @@ public class KbAskService {
         }
     }
 
+    // ---------------------------------------------------------------- 上下文
+
+    /**
+     * B52：套多轮上下文。改写与摘要都在这里发生，{@code ctx.searchQuestion} 是此后
+     * 检索/判定/生成统一使用的那个问题——<b>三者同口径</b>，否则"改成甲、检索乙、答丙"。
+     * 没有历史时 {@link KbContextService#plan} 直接返回单轮计划，一次模型调用都不发。
+     */
+    private void applyContext(AskContext ctx, KbAskRequest request) {
+        ctx.plan = contextService.plan(ctx.question, request.getHistory(), request.getSummary());
+        ctx.searchQuestion = ctx.plan.searchQuestion();
+        ctx.timer.mark("rewrite");
+        ctx.vo.setRewrittenQuestion(ctx.plan.rewrittenQuestion());
+        ctx.vo.setSummary(ctx.plan.summary());
+        ctx.vo.setUsedRounds(ctx.plan.usedRounds());
+    }
+
     // ---------------------------------------------------------------- 召回+判定
 
     private Judged retrieveAndJudge(AskContext ctx, KbEventStream stream, int topK) {
         // B49：召回改走混合（默认 hybrid）；向量不可用时 indexService 内部自动退回 BM25
-        List<KbIndexService.Retrieved> hits = indexService.retrieve(ctx.question,
+        List<KbIndexService.Retrieved> hits = indexService.retrieve(ctx.searchQuestion,
                 Math.min(MAX_TOP_K, topK), retrievalMode);
         ctx.timer.mark("retrieve");
         if (stream != null) {
@@ -214,7 +235,7 @@ public class KbAskService {
             verdicts = List.of();
         } else {
             try {
-                verdicts = modelClient.judge(judgeRequest(ctx.question, hits)).getVerdicts();
+                verdicts = modelClient.judge(judgeRequest(ctx.searchQuestion, hits)).getVerdicts();
             } catch (KbModelException e) {
                 // 判定失败不是"没有材料"：退回词法前 3 条并标记降级。
                 // 生成后还有引用校验兜底，比整轮直接拒答更有用。
@@ -333,9 +354,10 @@ public class KbAskService {
 
     // ---------------------------------------------------------------- 生成
 
-    private Generation generateOnce(String question, List<KbIndexService.Retrieved> kept, boolean deepThink) {
+    private Generation generateOnce(String question, List<KbIndexService.Retrieved> kept, boolean deepThink,
+                                    KbContextService.Plan plan) {
         try {
-            KbAnswerResponse response = modelClient.answer(answerRequest(question, kept, false, deepThink));
+            KbAnswerResponse response = modelClient.answer(answerRequest(question, kept, false, deepThink, plan));
             KbUsageVO usage = new KbUsageVO();
             usage.setPromptTokens(response.getPromptTokens());
             usage.setCompletionTokens(response.getCompletionTokens());
@@ -354,12 +376,11 @@ public class KbAskService {
      * 否则客户端会看到两段重复答案。
      */
     private Generation generateStream(String question, List<KbIndexService.Retrieved> kept,
-                                      boolean deepThink, KbEventStream stream, AskContext ctx) {
-        AtomicBoolean emitted = new AtomicBoolean(false);
+                                      boolean deepThink, KbEventStream stream, AskContext ctx) {        AtomicBoolean emitted = new AtomicBoolean(false);
         // B51：思考首句经常是"复述提示词里的格式要求"，先攒首句再决定丢不丢（只丢首句）
         ReasoningFilter reasoningFilter = new ReasoningFilter();
         KbModelClient.StreamOutcome outcome = modelClient.answerStream(
-                answerRequest(question, kept, true, deepThink), delta -> {
+                answerRequest(question, kept, true, deepThink, ctx.plan), delta -> {
                     if (!delta.reasoning().isEmpty()) {
                         if (deepThink) {
                             String clean = reasoningFilter.feed(delta.reasoning());
@@ -388,7 +409,7 @@ public class KbAskService {
         KbDegradation.Action action = KbDegradation.decide(outcome.failure(), false);
         if (action == KbDegradation.Action.RETRY_NON_STREAM && !emitted.get()) {
             log.warn("流式生成失败（{}），改非流式重试一次", outcome.failure());
-            Generation retry = generateOnce(question, kept, deepThink);
+            Generation retry = generateOnce(question, kept, deepThink, ctx.plan);
             if (retry.ok() && !retry.modelRefused()) {
                 // 重试成功：客户端还没看到任何正文，整段补推一次
                 stream.event("answer", Map.of("delta", retry.answer()));
@@ -403,11 +424,16 @@ public class KbAskService {
     }
 
     private KbAnswerRequest answerRequest(String question, List<KbIndexService.Retrieved> kept,
-                                          boolean stream, boolean deepThink) {
+                                          boolean stream, boolean deepThink, KbContextService.Plan plan) {
         KbAnswerRequest request = new KbAnswerRequest();
         request.setQuestion(question);
         request.setStream(stream);
         request.setDeepThink(deepThink);
+        // B52：历史只用于理解指代，事实仍来自材料（ai-service 侧提示词有同样约束）
+        if (plan != null && !plan.rounds().isEmpty()) {
+            request.setHistory(new ArrayList<>(plan.rounds()));
+            request.setSummary(plan.summary());
+        }
         for (int i = 0; i < kept.size(); i++) {
             KbIndexService.Retrieved hit = kept.get(i);
             KbAnswerRequest.Material material = new KbAnswerRequest.Material();
@@ -464,6 +490,10 @@ public class KbAskService {
         payload.put("degraded", ctx.degraded);
         payload.put("usage", ctx.usage);
         payload.put("elapsedMs", ctx.vo.getElapsedMs());
+        // B52：前端要把这三样存下来（改写问题可展示"实际检索的是…"，summary 下一轮回传）
+        payload.put("rewrittenQuestion", ctx.plan == null ? null : ctx.plan.rewrittenQuestion());
+        payload.put("summary", ctx.plan == null ? "" : ctx.plan.summary());
+        payload.put("usedRounds", ctx.plan == null ? 0 : ctx.plan.usedRounds());
         return payload;
     }
 
@@ -485,6 +515,10 @@ public class KbAskService {
             row.setCitations(joinIds(ctx.citations));
             row.setRefused(refused ? 1 : 0);
             row.setRefuseReason(ctx.vo.getRefuseReason());
+            // B52：改写结果 / 带入轮数 / 是否用了摘要（单轮时分别为 NULL / 0 / 0）
+            row.setRewrittenQuestion(ctx.vo.getRewrittenQuestion());
+            row.setUsedRounds(ctx.plan == null ? 0 : ctx.plan.usedRounds());
+            row.setSummaryUsed(ctx.plan != null && !ctx.plan.summary().isBlank() ? 1 : 0);
             KbUsageVO usage = ctx.usage == null ? new KbUsageVO() : ctx.usage;
             row.setPromptTokens(usage.getPromptTokens());
             row.setCompletionTokens(usage.getCompletionTokens());
@@ -585,6 +619,10 @@ public class KbAskService {
         final String userId;
         final StageTimer timer = new StageTimer();
         final KbAskResultVO vo = new KbAskResultVO();
+        /** B52：本轮上下文计划（没有历史时是单轮计划），落库与 done 事件都取它 */
+        KbContextService.Plan plan;
+        /** B52：实际用于检索/判定/生成的问题（= 改写结果，改写失败则 = 原问题） */
+        String searchQuestion;
         List<KbIndexService.Retrieved> hits = List.of();
         List<KbIndexService.Retrieved> kept = List.of();
         List<KbTraceItemVO> trace = List.of();

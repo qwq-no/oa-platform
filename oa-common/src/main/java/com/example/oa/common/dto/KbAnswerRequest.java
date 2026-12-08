@@ -26,6 +26,13 @@ public class KbAnswerRequest {
      * 但预算要相应放大。
      */
     private boolean deepThink;
+    /**
+     * 多轮上下文（B52）：最近 2 轮问答原文，只用于理解指代，事实仍必须来自材料。
+     * 为空表示单轮，提示词与 B51 完全一致（回归口径）。
+     */
+    private List<KbRound> history = new ArrayList<>();
+    /** 早前对话摘要（≤120 字），可为空 */
+    private String summary;
 
     @Data
     public static class Material {

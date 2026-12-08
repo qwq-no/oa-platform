@@ -44,6 +44,15 @@ kb:
     first-token-ms: ${KB_FIRST_TOKEN_MS:8000}
     # 整轮时限：从首 token 到达起算，超过就掐断
     total-ms: ${KB_TOTAL_MS:20000}
+    # 改写/摘要这类小任务的时限（B52）：比整轮短，卡住就立刻退回原问题
+    context-ms: ${KB_CONTEXT_MS:6000}
+  # 多轮上下文（B52，D-22）：服务端无状态，历史与摘要由前端持有并回传
+  # 每一步都能单独关，便于降级验证与排障
+  multiturn:
+    # 查询改写：关掉后不调 /kb/rewrite，直接用原问题检索（日志有 WARN）
+    rewrite-enabled: ${KB_REWRITE_ENABLED:true}
+    # 摘要压缩：关掉后保留前端回传的摘要
+    summary-enabled: ${KB_SUMMARY_ENABLED:true}
   judge:
     # 判定阈值：relevant 且 score >= 该值才进生成材料
     threshold: ${KB_JUDGE_THRESHOLD:0.6}

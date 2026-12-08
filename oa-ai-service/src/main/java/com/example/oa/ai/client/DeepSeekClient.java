@@ -141,6 +141,27 @@ public class DeepSeekClient {
     }
 
     /**
+     * 纯文本补全（<b>不开 JSON 模式</b>）：改写、摘要这类"只要一句话"的任务用它。
+     * <p>
+     * B52 实测的坑：用 JSON 模式跑"只输出改写后的问题、不要输出 JSON"这套提示词，
+     * {@code deepseek-flash} 会回 <b>一整串空格</b>（finish_reason=stop、content 14 个空格），
+     * 既不报错也没内容。约束冲突时模型选了"合法的空"；关掉 JSON 模式就正常了。
+     */
+    public Completion completeText(String systemPrompt, String userPrompt, int maxTokens) {
+        return completeText(systemPrompt, userPrompt, maxTokens, false);
+    }
+
+    public Completion completeText(String systemPrompt, String userPrompt, int maxTokens, boolean thinking) {
+        if (!configured()) {
+            throw new AiCallException(AiCallException.Kind.NOT_CONFIGURED,
+                    "未配置 DeepSeek API Key（设置环境变量 DEEPSEEK_API_KEY）");
+        }
+        String body = serialize(payload(systemPrompt, userPrompt, maxTokens, false, false, thinking));
+        HttpResponse<String> response = send(body);
+        return parseCompletion(response.body());
+    }
+
+    /**
      * 流式补全：按行读上游 {@code data: {...}}，把 reasoning / content 增量交给调用方。
      * <p>
      * 不重试——流已经开出去，重试会在客户端造成"答案重复"，重试策略放调用方（business 的非流式兜底）。

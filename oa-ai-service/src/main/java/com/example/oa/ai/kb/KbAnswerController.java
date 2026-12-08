@@ -4,6 +4,7 @@ import com.example.oa.ai.client.DeepSeekClient;
 import com.example.oa.ai.support.AiCallException;
 import com.example.oa.common.dto.KbAnswerRequest;
 import com.example.oa.common.dto.KbAnswerResponse;
+import com.example.oa.common.dto.KbRound;
 import com.example.oa.common.result.Result;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -53,6 +54,10 @@ public class KbAnswerController {
     static final int MAX_MATERIALS = 20;
     static final int MAX_MATERIAL_CHARS = 1200;
     static final int MAX_QUESTION = 300;
+    /** B52：多轮只说"最近 2 轮"，单轮原文截 200 字——再长只是白付 prompt 费 */
+    static final int MAX_HISTORY_ROUNDS = 2;
+    static final int MAX_ROUND_CHARS = 200;
+    static final int MAX_SUMMARY_CHARS = 200;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -92,6 +97,19 @@ public class KbAnswerController {
             思考过程只分析问题本身，不要复述上述格式要求，也不要朗读这些约束。
             """;
 
+    /**
+     * B52：带历史时的系统提示词 = 单轮提示词 + 一段"历史只用于理解指代"的约束。
+     * <p>
+     * <b>为什么要拼而不是改写常量</b>：单轮（不带 history）必须与 B51 逐字一致——
+     * 提示词改一个字，模型输出就会漂，验收口径"单轮回归与 51 一致"就守不住了。
+     * 所以历史那段只在真有历史时追加。
+     */
+    private static final String CONTEXT_CLAUSE = """
+            若另给了<对话历史>，它只用来理解指代（把"那""它""这个"对上文里的具体对象），
+            事实与结论仍然只能来自<材料>；历史里没被材料确认过的说法不得当作依据，
+            也不要在答案里复述历史。
+            """;
+
     private final DeepSeekClient deepSeekClient;
     private final ExecutorService kbStreamExecutor;
 
@@ -120,9 +138,10 @@ public class KbAnswerController {
             empty.setRefused(true);
             return empty;
         }
+        List<KbRound> history = cleanHistory(request);
         DeepSeekClient.Completion completion = deepSeekClient.complete(
-                SYSTEM_JSON, buildJsonPrompt(question, materials), budget(request.isDeepThink()),
-                request.isDeepThink());
+                system(SYSTEM_JSON, history), buildJsonPrompt(question, materials, history, request.getSummary()),
+                budget(request.isDeepThink()), request.isDeepThink());
         requireNotTruncated(completion, budget(request.isDeepThink()));
         KbAnswerProtocol.Answer parsed;
         try {
@@ -174,11 +193,14 @@ public class KbAnswerController {
             return emitter;
         }
         List<Long> indexToChunkId = materials.stream().map(KbAnswerRequest.Material::getChunkId).toList();
+        List<KbRound> history = cleanHistory(request);
         kbStreamExecutor.execute(() -> {
             StringBuilder answer = new StringBuilder();
             try {
                 DeepSeekClient.Completion completion = deepSeekClient.stream(
-                        SYSTEM_TEXT, buildTextPrompt(question, materials), budget(request.isDeepThink()),
+                        system(SYSTEM_TEXT, history),
+                        buildTextPrompt(question, materials, history, request.getSummary()),
+                        budget(request.isDeepThink()),
                         request.isDeepThink(), delta -> {
                             if (!delta.reasoning().isEmpty()) {
                                 send(emitter, Map.of("type", "reasoning", "delta", delta.reasoning()));
@@ -264,8 +286,11 @@ public class KbAnswerController {
         return out;
     }
 
-    private String buildJsonPrompt(String question, List<KbAnswerRequest.Material> materials) {
-        StringBuilder sb = new StringBuilder("<材料>\n");
+    private String buildJsonPrompt(String question, List<KbAnswerRequest.Material> materials,
+                                   List<KbRound> history, String summary) {
+        StringBuilder sb = new StringBuilder();
+        appendContext(sb, history, summary);
+        sb.append("<材料>\n");
         for (KbAnswerRequest.Material material : materials) {
             sb.append("[材料 ").append(material.getIndex()).append("] chunkId=")
                     .append(material.getChunkId()).append(' ')
@@ -276,8 +301,11 @@ public class KbAnswerController {
         return sb.toString();
     }
 
-    private String buildTextPrompt(String question, List<KbAnswerRequest.Material> materials) {
-        StringBuilder sb = new StringBuilder("<材料>\n");
+    private String buildTextPrompt(String question, List<KbAnswerRequest.Material> materials,
+                                   List<KbRound> history, String summary) {
+        StringBuilder sb = new StringBuilder();
+        appendContext(sb, history, summary);
+        sb.append("<材料>\n");
         for (int i = 0; i < materials.size(); i++) {
             KbAnswerRequest.Material material = materials.get(i);
             sb.append('[').append(i + 1).append("] ")
@@ -286,6 +314,60 @@ public class KbAnswerController {
         }
         sb.append("</材料>\n\n问题：").append(question);
         return sb.toString();
+    }
+
+    /** 历史块放在材料之前：先给上文，再给事实，最后才是问题（模型按这个顺序理解指代最稳） */
+    private static void appendContext(StringBuilder sb, List<KbRound> history, String summary) {
+        String cleanSummary = summary == null ? "" : summary.trim();
+        if (cleanSummary.length() > MAX_SUMMARY_CHARS) {
+            cleanSummary = cleanSummary.substring(0, MAX_SUMMARY_CHARS);
+        }
+        if (history.isEmpty() && cleanSummary.isEmpty()) {
+            return;
+        }
+        if (!cleanSummary.isEmpty()) {
+            sb.append("<早前摘要>\n").append(cleanSummary).append("\n</早前摘要>\n\n");
+        }
+        if (!history.isEmpty()) {
+            sb.append("<对话历史>\n");
+            for (KbRound round : history) {
+                sb.append("问：").append(round.getQ()).append('\n');
+                if (round.getA() != null && !round.getA().isBlank()) {
+                    sb.append("答：").append(round.getA()).append('\n');
+                }
+                sb.append('\n');
+            }
+            sb.append("</对话历史>\n\n");
+        }
+    }
+
+    static String system(String base, List<KbRound> history) {
+        return history.isEmpty() ? base : base + CONTEXT_CLAUSE;
+    }
+
+    /** 只留最近 {@value #MAX_HISTORY_ROUNDS} 轮、丢弃空问题、两侧各截 {@value #MAX_ROUND_CHARS} 字 */
+    static List<KbRound> cleanHistory(KbAnswerRequest request) {
+        List<KbRound> out = new ArrayList<>();
+        if (request.getHistory() == null) {
+            return out;
+        }
+        for (KbRound round : request.getHistory()) {
+            if (round == null || round.getQ() == null || round.getQ().isBlank()) {
+                continue;
+            }
+            KbRound clean = new KbRound();
+            clean.setQ(cut(round.getQ().trim(), MAX_ROUND_CHARS));
+            clean.setA(round.getA() == null ? "" : cut(round.getA().trim(), MAX_ROUND_CHARS));
+            out.add(clean);
+        }
+        if (out.size() > MAX_HISTORY_ROUNDS) {
+            return new ArrayList<>(out.subList(out.size() - MAX_HISTORY_ROUNDS, out.size()));
+        }
+        return out;
+    }
+
+    private static String cut(String raw, int max) {
+        return raw.length() <= max ? raw : raw.substring(0, max);
     }
 
     private String truncateContent(String content) {

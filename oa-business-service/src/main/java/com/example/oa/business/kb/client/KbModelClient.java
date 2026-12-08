@@ -6,6 +6,10 @@ import com.example.oa.common.dto.KbAnswerRequest;
 import com.example.oa.common.dto.KbAnswerResponse;
 import com.example.oa.common.dto.KbJudgeRequest;
 import com.example.oa.common.dto.KbJudgeResponse;
+import com.example.oa.common.dto.KbRewriteRequest;
+import com.example.oa.common.dto.KbRewriteResponse;
+import com.example.oa.common.dto.KbSummarizeRequest;
+import com.example.oa.common.dto.KbSummarizeResponse;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -56,14 +60,18 @@ public class KbModelClient {
     private final String baseUrl;
     private final long firstTokenMs;
     private final long totalMs;
+    /** B52：改写/摘要这类小任务的时限，比整轮短——它们是增强，卡住就该立刻退回去 */
+    private final long contextMs;
     private final HttpClient http;
 
     public KbModelClient(@Value("${kb.ai.base-url:http://localhost:8083}") String baseUrl,
                          @Value("${kb.ai.first-token-ms:8000}") long firstTokenMs,
-                         @Value("${kb.ai.total-ms:20000}") long totalMs) {
+                         @Value("${kb.ai.total-ms:20000}") long totalMs,
+                         @Value("${kb.ai.context-ms:6000}") long contextMs) {
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         this.firstTokenMs = firstTokenMs;
         this.totalMs = totalMs;
+        this.contextMs = contextMs;
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(Math.min(3000, totalMs)))
                 .build();
@@ -89,6 +97,31 @@ public class KbModelClient {
             return MAPPER.treeToValue(data, KbAnswerResponse.class);
         } catch (Exception e) {
             throw new KbModelException(KbModelException.Kind.PARSE_ERROR, "生成结果结构不符: " + e.getMessage());
+        }
+    }
+
+    // ---------------------------------------------------------------- 多轮上下文
+
+    /**
+     * 查询改写（B52）。失败一律抛 {@link KbModelException}，由调用方退回原问题——
+     * 多轮是增强，不能让改写挂了整轮问答也挂。
+     */
+    public KbRewriteResponse rewrite(KbRewriteRequest request) {
+        JsonNode data = unwrap(post("/kb/rewrite", request, contextMs));
+        try {
+            return MAPPER.treeToValue(data, KbRewriteResponse.class);
+        } catch (Exception e) {
+            throw new KbModelException(KbModelException.Kind.PARSE_ERROR, "改写结果结构不符: " + e.getMessage());
+        }
+    }
+
+    /** 摘要压缩（B52）。失败语义同上：保留旧摘要继续往下走。 */
+    public KbSummarizeResponse summarize(KbSummarizeRequest request) {
+        JsonNode data = unwrap(post("/kb/summarize", request, contextMs));
+        try {
+            return MAPPER.treeToValue(data, KbSummarizeResponse.class);
+        } catch (Exception e) {
+            throw new KbModelException(KbModelException.Kind.PARSE_ERROR, "摘要结果结构不符: " + e.getMessage());
         }
     }
 
