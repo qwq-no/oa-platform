@@ -10,6 +10,7 @@ import com.example.oa.common.result.Result;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -54,8 +55,29 @@ public class LeaveController {
             HttpServletRequest request,
             @PathVariable String id,
             @RequestBody LeaveApproveDTO dto) {
-        leaveService.approve(id, getEmployeeId(request), dto);
+        leaveService.approve(id, getEmployeeId(request), getRoles(request), dto);
         return Result.success();
+    }
+
+    /** 申请人撤回（pending）或撤销（approved，回滚额度）。 */
+    @PutMapping("/{id}/cancel")
+    @OperationLog(module = "leave", action = "cancel", needIp = false,
+            detail = "撤回/撤销请假单", businessId = "#p1")
+    public Result<Void> cancel(
+            HttpServletRequest request,
+            @PathVariable String id,
+            @RequestBody(required = false) Map<String, String> body) {
+        String reason = body == null ? null : body.get("reason");
+        leaveService.cancel(id, getEmployeeId(request), getRoles(request), reason);
+        return Result.success();
+    }
+
+    /** 我的年度额度账。 */
+    @GetMapping("/balance")
+    public Result<List<Map<String, Object>>> balance(
+            HttpServletRequest request,
+            @RequestParam(required = false) Integer year) {
+        return Result.success(leaveService.balance(getEmployeeId(request), year));
     }
 
     @GetMapping("/approved")
@@ -76,6 +98,15 @@ public class LeaveController {
             eid = (String) request.getAttribute("employeeId");
         }
         return eid;
+    }
+
+    private String getRoles(HttpServletRequest request) {
+        String roles = request.getHeader("X-User-Roles");
+        if (roles == null || roles.isBlank()) {
+            Object attr = request.getAttribute("roles");
+            roles = attr == null ? null : attr.toString();
+        }
+        return roles;
     }
 
     private int getScope(HttpServletRequest request) {

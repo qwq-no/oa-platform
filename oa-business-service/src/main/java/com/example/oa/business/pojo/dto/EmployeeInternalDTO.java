@@ -16,4 +16,6 @@ public class EmployeeInternalDTO {
     private String phone;
     private String email;
     private Integer status;
+    /** 入职日期（yyyy-MM-dd），B61 起用于按工龄算年假额度。 */
+    private String hireDate;
 }

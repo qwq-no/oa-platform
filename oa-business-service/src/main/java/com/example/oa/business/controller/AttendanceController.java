@@ -47,6 +47,16 @@ public class AttendanceController {
                 checkInType, yearMonth, page, pageSize));
     }
 
+    /** 月度统计（缺勤已扣除已批准请假，B61）。 */
+    @GetMapping("/monthly")
+    public Result<Map<String, Object>> monthly(
+            HttpServletRequest request,
+            @RequestParam(required = false) String employeeId,
+            @RequestParam(required = false) String month) {
+        String selfId = getEmployeeId(request);
+        return Result.success(attendanceService.monthly(getScope(request), selfId, employeeId, month));
+    }
+
     private String getEmployeeId(HttpServletRequest request) {
         String eid = request.getHeader("X-Employee-Id");
         if (eid == null || eid.isBlank()) {

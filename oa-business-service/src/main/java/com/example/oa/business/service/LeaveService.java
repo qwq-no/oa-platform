@@ -5,13 +5,25 @@ import com.example.oa.business.pojo.dto.LeaveApplyDTO;
 import com.example.oa.business.pojo.dto.LeaveApproveDTO;
 import com.example.oa.business.pojo.entity.LeaveRequest;
 
+import java.util.List;
 import java.util.Map;
 
 public interface LeaveService {
     void apply(String employeeId, LeaveApplyDTO dto);
     IPage<LeaveRequest> myList(String employeeId, String status, int page, int pageSize);
     IPage<LeaveRequest> pendingList(String employeeId, int page, int pageSize);
-    void approve(String leaveId, String approverEmployeeId, LeaveApproveDTO dto);
+
+    /**
+     * 审批（B61 起统一走状态机 + 额度）。
+     *
+     * @param operatorRole 操作人身份（网关 X-User-Roles 原值），写进 leave_status_log
+     */
+    void approve(String leaveId, String approverEmployeeId, String operatorRole, LeaveApproveDTO dto);
+
+    /**
+     * 申请人撤回/撤销：pending → cancelled（不动额度）；approved → cancelled（回滚额度）。
+     */
+    void cancel(String leaveId, String employeeId, String operatorRole, String reason);
 
     /**
      * 请假情况（只读，已批准的请假记录）。
@@ -23,4 +35,7 @@ public interface LeaveService {
      */
     IPage<Map<String, Object>> approvedList(int scope, String employeeId, String month,
                                             String leaveType, int page, int pageSize);
+
+    /** 我的额度账（B61）。 */
+    List<Map<String, Object>> balance(String employeeId, Integer year);
 }

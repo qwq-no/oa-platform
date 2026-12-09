@@ -19,4 +19,13 @@ public interface AttendanceService {
      */
     IPage<Map<String, Object>> records(int scope, String employeeId, String deptId,
                                        String checkInType, String yearMonth, int page, int pageSize);
+
+    /**
+     * 月度统计（B61）：{@code absentDays} 已扣除"已批准请假覆盖的工作日"。
+     *
+     * @param targetEmployeeId 目标员工；为空时统计本人
+     * @param month            YYYY-MM；为空时当月
+     * @return workDays / checkedDays / leaveDays / absentDays / absentDates
+     */
+    Map<String, Object> monthly(int scope, String employeeId, String targetEmployeeId, String month);
 }
