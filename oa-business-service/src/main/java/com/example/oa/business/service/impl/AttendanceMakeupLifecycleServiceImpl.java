@@ -1,0 +1,100 @@
+package com.example.oa.business.service.impl;
+
+import com.example.oa.business.event.AttendanceMakeupApprovedEvent;
+import com.example.oa.business.mapper.AttendanceMakeupLogMapper;
+import com.example.oa.business.mapper.DomainEventMapper;
+import com.example.oa.business.pojo.entity.AttendanceMakeup;
+import com.example.oa.business.pojo.entity.AttendanceMakeupLog;
+import com.example.oa.business.pojo.entity.DomainEvent;
+import com.example.oa.business.service.AttendanceMakeupLifecycleService;
+import com.example.oa.common.utils.TokenUtil;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.stereotype.Service;
+
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+@Slf4j
+@Service
+public class AttendanceMakeupLifecycleServiceImpl implements AttendanceMakeupLifecycleService {
+
+    public static final String EVENT_APPROVED = "attendance.makeup.approved";
+
+    private static final DateTimeFormatter DB_DT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    private final AttendanceMakeupLogMapper makeupLogMapper;
+    private final DomainEventMapper domainEventMapper;
+    private final ApplicationEventPublisher eventPublisher;
+    private final ObjectMapper objectMapper;
+
+    public AttendanceMakeupLifecycleServiceImpl(AttendanceMakeupLogMapper makeupLogMapper,
+                                                DomainEventMapper domainEventMapper,
+                                                ApplicationEventPublisher eventPublisher,
+                                                ObjectMapper objectMapper) {
+        this.makeupLogMapper = makeupLogMapper;
+        this.domainEventMapper = domainEventMapper;
+        this.eventPublisher = eventPublisher;
+        this.objectMapper = objectMapper;
+    }
+
+    @Override
+    public void log(String makeupId, String fromStatus, String toStatus,
+                    String operatorId, String operatorRole, String reason) {
+        AttendanceMakeupLog statusLog = new AttendanceMakeupLog();
+        statusLog.setId(TokenUtil.newUuid());
+        statusLog.setMakeupId(makeupId);
+        statusLog.setFromStatus(fromStatus);
+        statusLog.setToStatus(toStatus);
+        statusLog.setOperatorId(operatorId);
+        statusLog.setOperatorRole(operatorRole);
+        statusLog.setReason(truncate(reason, 500));
+        statusLog.setCreatedAt(LocalDateTime.now().format(DB_DT));
+        makeupLogMapper.insert(statusLog);
+    }
+
+    @Override
+    public void emitApproved(AttendanceMakeup makeup, String approverId) {
+        String eventId = TokenUtil.newUuid();
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("makeupId", makeup.getId());
+        payload.put("employeeId", makeup.getEmployeeId());
+        payload.put("checkDate", makeup.getCheckDate());
+        payload.put("checkType", makeup.getCheckType());
+        payload.put("approverId", approverId);
+
+        DomainEvent event = new DomainEvent();
+        event.setId(eventId);
+        event.setEventType(EVENT_APPROVED);
+        event.setPayload(toJson(payload));
+        event.setStatus("pending");
+        event.setRetry(0);
+        event.setCreatedAt(LocalDateTime.now().format(DB_DT));
+        domainEventMapper.insert(event);
+
+        // AFTER_COMMIT 消费：审批事务失败则事件行一起回滚，不会出现"没批成功却发了通知"
+        eventPublisher.publishEvent(new AttendanceMakeupApprovedEvent(eventId, makeup.getId(),
+                makeup.getEmployeeId(), makeup.getCheckDate(), makeup.getCheckType(), approverId));
+    }
+
+    private String toJson(Map<String, Object> payload) {
+        try {
+            return objectMapper.writeValueAsString(payload);
+        } catch (JsonProcessingException e) {
+            log.warn("补卡事件载荷序列化失败，降级为最小载荷: {}", e.getMessage());
+            return "{\"makeupId\":\"" + payload.get("makeupId") + "\"}";
+        }
+    }
+
+    private static String truncate(String value, int max) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= max ? value : value.substring(0, max);
+    }
+}

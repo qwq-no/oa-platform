@@ -101,6 +101,25 @@ app:
       - method: DELETE
         pattern: /api/attendance/time-configs/**
         permission: attendance:config
+      # -- 考勤补卡（B62）--
+      - method: POST
+        pattern: /api/attendance/makeup/scan
+        permission: attendance:config
+      - method: POST
+        pattern: /api/attendance/makeup
+        permission: attendance:makeup
+      - method: GET
+        pattern: /api/attendance/makeup/my
+        permission: attendance:makeup
+      - method: GET
+        pattern: /api/attendance/makeup/pending
+        permission: attendance:makeup:approve
+      - method: PUT
+        pattern: /api/attendance/makeup/*/approve
+        permission: attendance:makeup:approve
+      - method: PUT
+        pattern: /api/attendance/makeup/*/cancel
+        permission: attendance:makeup
       # -- 请假 --
       - method: POST
         pattern: /api/leaves

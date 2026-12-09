@@ -160,6 +160,7 @@ public class UserContextFilter extends OncePerRequestFilter {
                 "role:list",
                 "menu:list",
                 "attendance:checkin", "attendance:list", "attendance:config",
+                "attendance:makeup", "attendance:makeup:approve",
                 "leave:apply", "leave:list", "leave:approve", "leave:status",
                 "notification:list", "notification:publish", "dashboard:view",
                 "document:use", "document:extract", "seal:apply", "seal:manage", "seal:use", "sign:use",
@@ -169,6 +170,7 @@ public class UserContextFilter extends OncePerRequestFilter {
                 "role:list",
                 "menu:list",
                 "attendance:checkin", "attendance:list", "attendance:config",
+                "attendance:makeup", "attendance:makeup:approve",
                 "leave:apply", "leave:list", "leave:approve", "leave:status",
                 "notification:list", "notification:publish", "dashboard:view",
                 "document:use", "document:extract", "seal:apply", "seal:manage", "seal:use", "sign:use",
@@ -176,6 +178,7 @@ public class UserContextFilter extends OncePerRequestFilter {
         map.put("hr", List.of("employee:list",
                 "department:list",
                 "attendance:checkin", "attendance:list", "attendance:config",
+                "attendance:makeup",
                 "leave:apply", "leave:list", "leave:status",
                 "notification:list", "notification:publish", "dashboard:view",
                 "role:list",
@@ -183,6 +186,7 @@ public class UserContextFilter extends OncePerRequestFilter {
                 "kb:ask"));
         map.put("manager", List.of(
                 "attendance:checkin", "attendance:list",
+                "attendance:makeup", "attendance:makeup:approve",
                 "leave:apply", "leave:list", "leave:approve", "leave:status",
                 "notification:list", "notification:publish", "dashboard:view",
                 "department:list",
@@ -190,6 +194,7 @@ public class UserContextFilter extends OncePerRequestFilter {
                 "kb:ask"));
         map.put("employee", List.of(
                 "attendance:checkin", "attendance:list",
+                "attendance:makeup",
                 "leave:apply", "leave:list",
                 "notification:list",
                 "document:use", "document:extract", "seal:apply",

@@ -21,6 +21,11 @@ spring:
 mybatis-plus:
   mapper-locations: classpath*:/mappers/*.xml
 
+# 考勤补卡（B62）：月度上限与知识库《考勤打卡使用说明》「每人每月 3 次」保持一致
+attendance:
+  makeup:
+    monthly-limit: ${ATT_MAKEUP_MONTHLY_LIMIT:3}
+
 # 文档模块：文件存储根目录与转换服务地址
 document:
   storage:

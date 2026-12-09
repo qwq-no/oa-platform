@@ -13,6 +13,7 @@ import com.example.oa.business.pojo.entity.AttendanceRecord;
 import com.example.oa.business.pojo.entity.AttendanceTimeConfig;
 import com.example.oa.business.pojo.entity.LeaveRequest;
 import com.example.oa.business.service.AttendanceService;
+import com.example.oa.business.support.AttendanceWorkday;
 import com.example.oa.business.support.LeaveStateMachine;
 import com.example.oa.common.exception.BusinessException;
 import com.example.oa.common.exception.PermissionDeniedException;
@@ -307,13 +308,8 @@ public class AttendanceServiceImpl implements AttendanceService {
             return result;
         }
 
-        // ① 应上班日 = 当月周一至周五（当月只算到今天）
-        Set<LocalDate> workDates = new TreeSet<>();
-        for (LocalDate d = first; !d.isAfter(end); d = d.plusDays(1)) {
-            if (d.getDayOfWeek().getValue() <= 5) {
-                workDates.add(d);
-            }
-        }
+        // ① 应上班日 = 当月周一至周五（当月只算到今天）；口径抽到 AttendanceWorkday，补卡扫描共用
+        Set<LocalDate> workDates = AttendanceWorkday.datesBetween(first, end);
 
         // ② 已打卡日 = 有打卡记录的工作日
         Set<LocalDate> checkedDates = new HashSet<>();
