@@ -59,6 +59,8 @@ class GenerateServiceTest {
     private SignerNameResolver signerNameResolver;
     @Mock
     private DocSignedMapper docSignedMapper;
+    @Mock
+    private ArchiveLifecycleService archiveLifecycleService;
 
     @TempDir
     Path tempDir;
@@ -73,7 +75,7 @@ class GenerateServiceTest {
     @BeforeEach
     void setUp() throws Exception {
         service = new GenerateService(layoutService, sealSchemeService, signService,
-                fileStorageService, signerNameResolver, docSignedMapper);
+                fileStorageService, signerNameResolver, docSignedMapper, archiveLifecycleService);
         UserContext.set("u1", "EMP0001", List.of("document:use", "sign:use"));
 
         when(layoutService.draft(anyLong(), any()))

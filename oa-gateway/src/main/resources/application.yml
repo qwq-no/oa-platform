@@ -165,6 +165,22 @@ app:
       - method: POST
         pattern: /api/document/seals
         permission: seal:manage
+      # -- 档案台账（B63）：管理动作先具体，再落到查询权限 --
+      - method: POST
+        pattern: /api/document/archive/scan-due
+        permission: document:archive:manage
+      - method: POST
+        pattern: /api/document/archive/rebuild
+        permission: document:archive:manage
+      - method: PUT
+        pattern: /api/document/archive/*/void
+        permission: document:archive:manage
+      - method: "*"
+        pattern: /api/document/archive
+        permission: document:archive
+      - method: "*"
+        pattern: /api/document/archive/**
+        permission: document:archive
       - method: "*"
         pattern: /api/document/**
         permission: document:use

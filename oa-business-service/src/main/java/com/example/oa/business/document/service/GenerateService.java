@@ -50,6 +50,7 @@ public class GenerateService {
     private final FileStorageService fileStorageService;
     private final SignerNameResolver signerNameResolver;
     private final DocSignedMapper docSignedMapper;
+    private final ArchiveLifecycleService archiveLifecycleService;
 
     public GenerateResultVO generate(GenerateRequest request) {
         Long templateId = request.getTemplateId();
@@ -68,6 +69,7 @@ public class GenerateService {
         GenerateResultVO result = new GenerateResultVO();
         List<Long> created = new ArrayList<>();
         DocSigned signedRow = null;
+        boolean verifyValid = false;
         String step = STEP_RENDER;
         try {
             // 1) 渲染：值写进 docx（内存里，先不落盘）
@@ -76,6 +78,7 @@ public class GenerateService {
 
             if ("docx".equals(fmt)) {
                 fillFile(result, store(draft.docx(), draft.baseName() + ".docx", MIME_DOCX, "generated", created));
+                emitArchive(result.getFileId(), templateId, null, null, null);
                 return result;
             }
 
@@ -128,9 +131,13 @@ public class GenerateService {
                 }
                 result.getSteps().add(GenerateResultVO.Step.ok(STEP_VERIFY));
                 result.setVerify(toVerify(verified));
+                verifyValid = verified.valid();
             }
 
             fillFile(result, current);
+            emitArchive(result.getFileId(), templateId, verifyValid,
+                    signedRow == null ? null : signedRow.getSignerId(),
+                    signedRow == null ? null : signedRow.getCertFingerprint());
             return result;
         } catch (Exception e) {
             rollback(created, signedRow);
@@ -156,6 +163,24 @@ public class GenerateService {
             } catch (Exception e) {
                 log.warn("回滚文件失败 fileId={}: {}", created.get(i), e.getMessage());
             }
+        }
+    }
+
+    /**
+     * 生成成功后发归档事件（B63）。事件写失败/归档失败都不回滚生成结果——
+     * 文件已经是用户要的成品，归档是可补登记的副产品。
+     */
+    private void emitArchive(Long fileId, Long templateId, Boolean verifyValid,
+                             String signerId, String certFingerprint) {
+        try {
+            String generatedBy = UserContext.getEmployeeId();
+            if (generatedBy == null || generatedBy.isBlank()) {
+                generatedBy = UserContext.getUserId();
+            }
+            archiveLifecycleService.emitGenerated(fileId, templateId, generatedBy,
+                    verifyValid, signerId, certFingerprint);
+        } catch (Exception e) {
+            log.warn("生成事件写入失败（不影响生成结果）: fileId={}, msg={}", fileId, e.getMessage());
         }
     }
 
