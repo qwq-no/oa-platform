@@ -90,4 +90,10 @@ public class InternalController {
     public Result<List<String>> getEmployeeIdsByDepartments(@RequestParam List<String> deptIds) {
         return Result.success(employeeService.getEmployeeIdsByDepartments(deptIds));
     }
+
+    /** 按角色 code 查成员 userId（供档案到期提醒的收件人兜底） */
+    @GetMapping("/roles/{code}/user-ids")
+    public Result<List<String>> getRoleUserIds(@PathVariable String code) {
+        return Result.success(roleService.getUserIdsByRoleCode(code));
+    }
 }

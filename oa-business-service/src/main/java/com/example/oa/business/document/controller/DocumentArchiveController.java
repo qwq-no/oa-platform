@@ -1,6 +1,7 @@
 package com.example.oa.business.document.controller;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.example.oa.business.document.dto.ArchiveRebuildRequest;
 import com.example.oa.business.document.entity.DocFile;
 import com.example.oa.business.document.service.ArchiveService;
 import com.example.oa.business.document.service.FileStorageService;
@@ -100,12 +101,13 @@ public class DocumentArchiveController {
         return Result.success(archiveService.scanDue(days));
     }
 
-    /** 补登记：扫「已生成但未归档」的 PDF，把漏登记的文件补进台账。 */
+    /** 补登记：扫「近 N 天生成但未归档」的 PDF，把漏登记的文件补进台账；支持 dryRun 预演。 */
     @PostMapping("/rebuild")
     @RequirePermission("document:archive:manage")
     @OperationLog(module = "document", action = "archive-rebuild", needIp = false,
             detail = "档案补登记")
-    public Result<Map<String, Object>> rebuild() {
-        return Result.success(archiveService.rebuild());
+    public Result<Map<String, Object>> rebuild(@RequestBody(required = false) ArchiveRebuildRequest request) {
+        ArchiveRebuildRequest req = request == null ? new ArchiveRebuildRequest() : request;
+        return Result.success(archiveService.rebuild(req.getSinceDays(), req.getTemplateId(), req.getDryRun()));
     }
 }

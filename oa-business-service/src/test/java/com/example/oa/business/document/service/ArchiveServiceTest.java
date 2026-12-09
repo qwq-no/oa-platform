@@ -1,5 +1,6 @@
 package com.example.oa.business.document.service;
 
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.example.oa.business.document.entity.DocArchive;
@@ -15,8 +16,12 @@ import com.example.oa.common.exception.BusinessException;
 import com.example.oa.common.result.Result;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -36,11 +41,15 @@ import static org.mockito.Mockito.when;
 /** B63 台账：扫描幂等、收件人缺失跳过、撤销状态机、列表脱敏、补登记失败不毒整批。 */
 class ArchiveServiceTest {
 
+    @TempDir
+    Path tmp;
+
     private DocArchiveMapper archiveMapper;
     private DocFileMapper docFileMapper;
     private ArchiveRegistrar registrar;
     private NotificationService notificationService;
     private EmployeeFeignClient employeeFeignClient;
+    private FileStorageService fileStorageService;
     private ArchiveService service;
 
     @BeforeEach
@@ -50,8 +59,10 @@ class ArchiveServiceTest {
         registrar = mock(ArchiveRegistrar.class);
         notificationService = mock(NotificationService.class);
         employeeFeignClient = mock(EmployeeFeignClient.class);
+        fileStorageService = mock(FileStorageService.class);
         service = new ArchiveService(archiveMapper, docFileMapper, registrar,
-                notificationService, employeeFeignClient);
+                notificationService, employeeFeignClient, fileStorageService);
+        when(docFileMapper.selectCount(any())).thenReturn(0L);
     }
 
     @Test
@@ -72,16 +83,38 @@ class ArchiveServiceTest {
     }
 
     @Test
-    void 找不到收件人时计skipped且不标记已提醒() {
+    void 找不到收件人时兜底也找不到管理员才计unresolved() {
         when(archiveMapper.selectDue(any(LocalDate.class))).thenReturn(List.of(archive(2L, null)));
+        when(employeeFeignClient.getRoleUserIds("admin")).thenReturn(Result.success(List.of()));
 
         Map<String, Object> r = service.scanDue(null);
 
         assertEquals(1, r.get("scanned"));
         assertEquals(0, r.get("notified"));
+        assertEquals(0, r.get("fallback"));
         assertEquals(1, r.get("skipped"));
+        assertEquals(List.of("DJ-2026-000001"), r.get("unresolved"));
         verify(notificationService, never()).publish(anyString(), any());
         verify(archiveMapper, never()).markNotified(any(), any());
+    }
+
+    @Test
+    void 生成人无法解析时兜底发给管理员并回填notified_at() {
+        when(archiveMapper.selectDue(any(LocalDate.class))).thenReturn(List.of(archive(3L, "system")));
+        when(employeeFeignClient.getById("system")).thenReturn(null);
+        when(employeeFeignClient.getRoleUserIds("admin")).thenReturn(Result.success(List.of("u1", "u9")));
+
+        Map<String, Object> r = service.scanDue(90);
+
+        assertEquals(1, r.get("notified"));
+        assertEquals(1, r.get("fallback"));
+        assertEquals(0, r.get("skipped"));
+        assertEquals(List.of(), r.get("unresolved"));
+        verify(archiveMapper).markNotified(eq(3L), any(LocalDateTime.class));
+        ArgumentCaptor<NotificationPublishDTO> captor = ArgumentCaptor.forClass(NotificationPublishDTO.class);
+        verify(notificationService).publish(anyString(), captor.capture());
+        assertEquals(List.of("u1", "u9"), captor.getValue().getTargetUserIds());
+        assertTrue(captor.getValue().getContent().contains("原生成人"));
     }
 
     @Test
@@ -140,22 +173,101 @@ class ArchiveServiceTest {
     }
 
     @Test
-    void 补登记单个失败不影响其余() {
-        DocFile ok = new DocFile();
-        ok.setId(11L);
-        DocFile bad = new DocFile();
-        bad.setId(12L);
+    void 补登记单个失败不影响其余() throws Exception {
+        DocFile ok = file(11L, "ok.pdf");
+        DocFile bad = file(12L, "bad.pdf");
         when(docFileMapper.selectList(any())).thenReturn(List.of(ok, bad));
+        stubOnDisk(ok);
+        stubOnDisk(bad);
         when(registrar.archive(eq(11L), any(), any(), any(), any(), any()))
                 .thenReturn(archive(11L, "EMP0001"));
         when(registrar.archive(eq(12L), any(), any(), any(), any(), any()))
                 .thenThrow(new BusinessException("坏了"));
 
-        Map<String, Object> r = service.rebuild();
+        Map<String, Object> r = service.rebuild(30, null, false);
 
         assertEquals(2, r.get("scanned"));
         assertEquals(1, r.get("archived"));
         assertEquals(1, r.get("failed"));
+        assertEquals(2, ((List<?>) r.get("candidates")).size());
+    }
+
+    @Test
+    void 补登记dryRun只返回候选不写库() throws Exception {
+        DocFile a = file(21L, "a.pdf");
+        DocFile b = file(22L, "b.pdf");
+        when(docFileMapper.selectList(any())).thenReturn(List.of(a, b));
+        stubOnDisk(a);
+        stubOnDisk(b);
+
+        Map<String, Object> r = service.rebuild(30, null, true);
+
+        assertEquals(true, r.get("dryRun"));
+        assertEquals(2, ((List<?>) r.get("candidates")).size());
+        assertEquals(0, r.get("archived"));
+        assertEquals(0L, r.get("skipped"));
+        assertEquals(0L, r.get("noEvent"));
+        assertEquals(30, r.get("sinceDays"));
+        verify(registrar, never()).archive(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void 补登记只扫有生成事件的文件() {
+        when(docFileMapper.selectList(any())).thenReturn(List.of());
+
+        service.rebuild(30, null, true);
+
+        ArgumentCaptor<QueryWrapper<DocFile>> captor = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(docFileMapper).selectList(captor.capture());
+        assertTrue(captor.getValue().getCustomSqlSegment().contains("document.generated"),
+                "rebuild 必须按 document.generated 事件做来源过滤");
+    }
+
+    @Test
+    void 补登记时间窗超上限报错() {
+        BusinessException e = assertThrows(BusinessException.class,
+                () -> service.rebuild(400, null, false));
+        assertEquals("时间窗过大，最多 365 天", e.getMsg());
+        verify(docFileMapper, never()).selectList(any());
+    }
+
+    @Test
+    void 补登记按模板过滤暂不支持() {
+        BusinessException e = assertThrows(BusinessException.class,
+                () -> service.rebuild(30, 9L, false));
+        assertTrue(e.getMsg().contains("模板"));
+    }
+
+    @Test
+    void 补登记原件不在磁盘的行计入missing且不登记() throws Exception {
+        DocFile present = file(31L, "still-here.pdf");
+        DocFile gone = file(32L, "gone.pdf");
+        when(docFileMapper.selectList(any())).thenReturn(List.of(present, gone));
+        stubOnDisk(present);
+        when(fileStorageService.pathOf(gone)).thenReturn(tmp.resolve("gone.pdf"));
+
+        Map<String, Object> r = service.rebuild(30, null, false);
+
+        assertEquals(2, r.get("scanned"));
+        assertEquals(1, r.get("missing"));
+        assertEquals(1, r.get("archived"));
+        verify(registrar, never()).archive(eq(32L), any(), any(), any(), any(), any());
+    }
+
+    private DocFile file(Long id, String name) {
+        DocFile f = new DocFile();
+        f.setId(id);
+        f.setFileName(name);
+        f.setFilePath("generated/20261209/" + name);
+        f.setMime("application/pdf");
+        f.setCreatedAt(LocalDateTime.now().minusDays(1));
+        return f;
+    }
+
+    private void stubOnDisk(DocFile f) throws IOException {
+        Path p = tmp.resolve(f.getFileName());
+        Files.write(p, new byte[]{1});
+        when(fileStorageService.pathOf(f)).thenReturn(p);
     }
 
     private static DocArchive archive(Long id, String generatedBy) {

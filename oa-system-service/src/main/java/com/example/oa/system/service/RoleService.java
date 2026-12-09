@@ -22,4 +22,7 @@ public interface RoleService {
 
     /** 批量查询角色数据范围（供 Gateway 动态 scope 解析） */
     Map<String, Integer> getScopesByRoleCodes(List<String> roleCodes);
+
+    /** 按角色 code 查成员 userId（供档案到期提醒的兜底收件人；角色不存在返回空表） */
+    List<String> getUserIdsByRoleCode(String code);
 }

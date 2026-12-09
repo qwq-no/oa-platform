@@ -29,4 +29,8 @@ public interface EmployeeFeignClient {
 
     @GetMapping("/employees/by-departments")
     Result<List<String>> getEmployeeIdsByDepts(@RequestParam List<String> deptIds);
+
+    /** 按角色 code 查成员 userId（B64 档案到期提醒的兜底收件人）。 */
+    @GetMapping("/roles/{code}/user-ids")
+    Result<List<String>> getRoleUserIds(@PathVariable String code);
 }

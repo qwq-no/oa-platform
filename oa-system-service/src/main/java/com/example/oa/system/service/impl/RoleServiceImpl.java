@@ -300,4 +300,21 @@ public class RoleServiceImpl implements RoleService {
 
         return result;
     }
+
+    @Override
+    public List<String> getUserIdsByRoleCode(String code) {
+        if (code == null || code.isBlank()) return List.of();
+        SysRole role = roleMapper.selectOne(new QueryWrapper<SysRole>()
+                .eq("code", code.trim())
+                .in("status", 0, 1)
+                .isNull("deleted_at")
+                .last("LIMIT 1"));
+        if (role == null) return List.of();
+        return userRoleMapper.selectList(new QueryWrapper<SysUserRole>().eq("role_id", role.getId()))
+                .stream()
+                .map(SysUserRole::getUserId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .collect(java.util.stream.Collectors.toList());
+    }
 }

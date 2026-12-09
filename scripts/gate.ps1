@@ -144,6 +144,45 @@ if ($E2E) {
         Axis '端到端' $false ('服务未起（端口 {0} 不通，先跑 start-all.ps1）' -f ($down -join '/'))
         Skip 'UI 脚本' ('服务未起（端口 {0} 不通）' -f ($down -join '/'))
     } else {
+        # ---- B64：e2e 产物清理（文件 + doc_archive + domain_event）----------------
+        # e2e 两个脚本都会 render pdf，而 B63 起「生成即归档」：每跑一次门禁就留下 PDF 文件、
+        # doc_archive 行、domain_event 行。跑前记基线，跑完（含失败）在 finally 里只删本次新增。
+        $genDir = Join-Path $Root 'data\document\generated'
+        $genBefore = @{}
+        if (Test-Path $genDir) {
+            Get-ChildItem -LiteralPath $genDir -Recurse -File | ForEach-Object { $genBefore[$_.FullName] = $true }
+        }
+        $runStartedAt = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+        $archiveBaseline = -1
+        $eventBaseline = ''
+        $dbPassword = $env:DB_PASSWORD
+        if (-not $dbPassword) { $dbPassword = [Environment]::GetEnvironmentVariable('DB_PASSWORD', 'User') }
+
+        function Invoke-OaSql([string]$Sql) {
+            $out = & docker exec -e "MYSQL_PWD=$dbPassword" oa-mysql mysql -uroot -N `
+                --default-character-set=utf8mb4 oa_platform -e $Sql 2>&1
+            if ($LASTEXITCODE -ne 0) { throw ($out -join ' ') }
+            # mysql 的 "World-writable config file ... is ignored" 走 stderr，会和结果行拼进同一段文本；
+            # 注意用正则（-like 的 [Warning] 会被当成字符集，滤不掉）
+            $text = ($out | ForEach-Object { "$_" }) -join "`n"
+            $lines = @($text -split "`r?`n" | ForEach-Object { $_.Trim() } |
+                Where-Object { $_ -ne '' -and $_ -notmatch '^mysql: \[' })
+            return ($lines -join "`n")
+        }
+
+        if ($dbPassword) {
+            try {
+                $archiveBaseline = [int](Invoke-OaSql 'SELECT COALESCE(MAX(id),0) FROM doc_archive')
+                $eventBaseline = Invoke-OaSql ("SELECT COALESCE(MAX(created_at),'') FROM domain_event " + "WHERE event_type='document.generated'")
+            } catch {
+                Write-Host ("  [警告] 读不到 DB 基线（{0}）：本次只清理文件" -f $_.Exception.Message) -ForegroundColor Yellow
+                $archiveBaseline = -1
+            }
+        } else {
+            Write-Host '  [警告] 未找到 DB_PASSWORD：本次只清理文件，不动 doc_archive / domain_event 行' -ForegroundColor Yellow
+        }
+
+        try {
         # 端到端 = 主链路（17 项）+ 两页骑缝（B15），任一失败该轴 FAIL
         $r1 = RunTo 'e2e' { pwsh -NoProfile -File scripts/e2e-document.ps1 }
         $r2 = RunTo 'e2e-ridge' { pwsh -NoProfile -File scripts/e2e-ridge.ps1 }
@@ -189,6 +228,55 @@ if ($E2E) {
         if ($r.Exit -ne 0 -or $scFail -gt 0) { TailLog $r.File 20 }
 
         Axis 'UI 脚本' ($uiFail -eq 0 -and $pwPass -gt 0 -and $scPass -gt 0) ($parts -join ' + ')
+        } finally {
+            # 清理必须走 finally：e2e 红一次也不能把垃圾永久留在 generated/ 和台账里
+            $removedFiles = 0
+            $newFiles = @()
+            if (Test-Path $genDir) {
+                Get-ChildItem -LiteralPath $genDir -Recurse -File | ForEach-Object {
+                    if (-not $genBefore.ContainsKey($_.FullName)) {
+                        Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+                        $newFiles += $_.FullName
+                        $removedFiles++
+                    }
+                }
+            }
+            $genAfter = if (Test-Path $genDir) { @(Get-ChildItem -LiteralPath $genDir -Recurse -File).Count } else { 0 }
+
+            $removedRows = 0
+            $removedEvents = 0
+            $removedFileRows = 0
+            $dbNote = ''
+            if ($archiveBaseline -ge 0) {
+                try {
+                    if ($archiveBaseline -gt 0) {
+                        $removedRows = [int](Invoke-OaSql ("DELETE FROM doc_archive WHERE id > {0}; SELECT ROW_COUNT();" -f $archiveBaseline))
+                    }
+                    # 事件按时间截断（event id 是 UUID，没法按 id 比）；本次新增的一定在开跑之后
+                    $removedEvents = [int](Invoke-OaSql ("DELETE FROM domain_event WHERE event_type='document.generated' AND created_at >= '{0}'; SELECT ROW_COUNT();" -f $runStartedAt))
+                    # doc_file 行：只删「刚被删掉的那批文件」对应的行（按 file_path 精确匹配，不按时间）
+                    if ($newFiles.Count -gt 0) {
+                        $storeRoot = Join-Path $Root 'data\document'
+                        $paths = @($newFiles | ForEach-Object {
+                                $rel = $_.Substring($storeRoot.Length).TrimStart('\', '/') -replace '\\', '/'
+                                "'" + ($rel -replace "'", "''") + "'"
+                            })
+                        $removedFileRows = [int](Invoke-OaSql ("DELETE FROM doc_file WHERE file_path IN (" + ($paths -join ',') + "); SELECT ROW_COUNT();"))
+                    }
+                } catch {
+                    $dbNote = '；DB 清理失败：' + $_.Exception.Message
+                }
+            } else {
+                $dbNote = '；未做 DB 清理'
+            }
+
+            $archiveAfter = ''
+            if ($archiveBaseline -ge 0 -and -not $dbNote) {
+                try { $archiveAfter = '，doc_archive 现有 ' + (Invoke-OaSql 'SELECT COUNT(*) FROM doc_archive') + ' 行' }
+                catch { $archiveAfter = '' }
+            }
+            Write-Host ("  e2e 清理：文件 {0} → {1}（删新增 {2}）；删 doc_archive {3} 行、domain_event {4} 行、doc_file {5} 行{6}{7}" -f $genBefore.Count, $genAfter, $removedFiles, $removedRows, $removedEvents, $removedFileRows, $archiveAfter, $dbNote) -ForegroundColor DarkGray
+        }
     }
 }
 

@@ -21,6 +21,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -46,12 +48,26 @@ public class ArchiveService {
     private static final int PAGE_MAX = 100;
     private static final int DUE_DAYS_DEFAULT = 90;
     private static final int DUE_DAYS_MAX = 3650;
+    /** 补登记默认时间窗：只补近 30 天，历史 e2e 产物不再被扫。 */
+    private static final int REBUILD_DAYS_DEFAULT = 30;
+    private static final int REBUILD_DAYS_MAX = 365;
+    /** 生成人解析不到时的兜底角色（{@code sys_role.code}）。 */
+    private static final String FALLBACK_ROLE = "admin";
+    /**
+     * 「来源过滤」（B64）：只有走过 {@code /document/generate} 的文件才有 {@code document.generated}
+     * 事件。e2e 的 render/stamp/sign 产物同样落在 {@code generated/}，但没有事件——rebuild 不该把它们
+     * 当档案扫进来。仅靠时间窗挡不住：e2e 天天跑，产物一直在窗口内。
+     */
+    private static final String GENERATED_EVENT_FILES =
+            "SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.fileId')) AS UNSIGNED) "
+                    + "FROM domain_event WHERE event_type = 'document.generated'";
 
     private final DocArchiveMapper archiveMapper;
     private final DocFileMapper docFileMapper;
     private final ArchiveRegistrar registrar;
     private final NotificationService notificationService;
     private final EmployeeFeignClient employeeFeignClient;
+    private final FileStorageService fileStorageService;
 
     /** 事件消费入口：幂等登记，重复事件不会新增行。 */
     public DocArchive archiveGenerated(DocumentGeneratedEvent event) {
@@ -134,8 +150,11 @@ public class ArchiveService {
     }
 
     /**
-     * 到期扫描：找 90 天内到期的已归档档案，按生成人发定向通知，发完回填 {@code notified_at}。
-     * 收件人查不到账号（或发送失败）计入 {@code skipped}，下次还能重试。
+     * 到期扫描：找窗口内到期的已归档档案，按生成人发定向通知，发完回填 {@code notified_at}。
+     * <p>
+     * 收件人兜底（B64）：生成人解析不到账号（空 / {@code system} / 账号已不存在）时转给
+     * {@code admin} 角色成员，返回体单列 {@code fallback}；连管理员都查不到才进
+     * {@code unresolved}。发送失败（含兜底失败）计入 {@code skipped}，下次还能重试。
      */
     public Map<String, Object> scanDue(Integer days) {
         int window = days == null || days <= 0 ? DUE_DAYS_DEFAULT : Math.min(days, DUE_DAYS_MAX);
@@ -144,19 +163,36 @@ public class ArchiveService {
 
         int notified = 0;
         int skipped = 0;
+        int fallback = 0;
+        List<String> unresolved = new ArrayList<>();
+        List<String> adminIds = null;
         String publisherId = UserContext.getUserId() == null ? "system" : UserContext.getUserId();
         for (DocArchive archive : rows) {
             String userId = resolveUserId(archive.getGeneratedBy());
-            if (userId == null || userId.isBlank()) {
-                skipped++;
-                log.warn("档案到期提醒跳过：找不到生成人账号 archiveNo={}, generatedBy={}",
-                        archive.getArchiveNo(), archive.getGeneratedBy());
-                continue;
+            boolean fallbackUsed = userId == null || userId.isBlank();
+            List<String> receivers;
+            if (!fallbackUsed) {
+                receivers = List.of(userId);
+            } else {
+                if (adminIds == null) {
+                    adminIds = adminUserIds();
+                }
+                if (adminIds.isEmpty()) {
+                    unresolved.add(archive.getArchiveNo());
+                    skipped++;
+                    log.warn("档案到期提醒无收件人 archiveNo={}, generatedBy={}：生成人解析失败且无管理员账号",
+                            archive.getArchiveNo(), archive.getGeneratedBy());
+                    continue;
+                }
+                receivers = adminIds;
             }
             try {
-                notificationService.publish(publisherId, dueNotification(archive, userId));
+                notificationService.publish(publisherId, dueNotification(archive, receivers, fallbackUsed));
                 archiveMapper.markNotified(archive.getId(), LocalDateTime.now());
                 notified++;
+                if (fallbackUsed) {
+                    fallback++;
+                }
             } catch (Exception e) {
                 skipped++;
                 log.warn("档案到期提醒发送失败 archiveNo={}: {}", archive.getArchiveNo(), e.getMessage());
@@ -165,42 +201,96 @@ public class ArchiveService {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("scanned", rows.size());
         body.put("notified", notified);
+        body.put("fallback", fallback);
         body.put("skipped", skipped);
+        body.put("unresolved", unresolved);
         body.put("windowDays", window);
         body.put("limit", limit.toString());
         return body;
     }
 
     /**
-     * 补登记：扫 {@code doc_file} 里「已生成但未归档」的 PDF。
+     * 补登记：扫 {@code doc_file} 里「近 N 天生成、还没归档、且确实走过 /document/generate」的 PDF。
      * <p>
-     * 判定口径（报告里也写了）：{@code mime=application/pdf}、{@code file_path} 含 {@code generated/}、
-     * 未删除、且 {@code id} 不在 {@code doc_archive.file_id} 里。补登记拿不到模板，模板字段留空、
-     * 类别按 DJ、题名用文件名。
+     * 判定口径：{@code mime=application/pdf}、{@code file_path} 含 {@code generated/}、
+     * 未删除、{@code created_at >= now()-sinceDays}、{@code id} 在 {@code document.generated} 事件里、
+     * 且不在 {@code doc_archive.file_id} 里。时间窗 + 来源（事件）双层过滤都是 B64 加的。
+     * 补登记拿不到模板，模板字段留空、类别按 DJ、题名用文件名。
+     * <p>
+     * 磁盘上已经没有实体的行跳过（{@code missing}）：e2e 清理脚本只删文件不删 {@code doc_file} 行，
+     * 若照登记会造出「有档案、无原件」的假档案。
      */
-    public Map<String, Object> rebuild() {
-        List<DocFile> files = docFileMapper.selectList(new QueryWrapper<DocFile>()
-                .eq("deleted", 0)
-                .eq("mime", "application/pdf")
-                .like("file_path", "generated/")
+    public Map<String, Object> rebuild(Integer sinceDays, Long templateId, Boolean dryRun) {
+        int days = sinceDays == null ? REBUILD_DAYS_DEFAULT : sinceDays;
+        if (days <= 0) {
+            throw new BusinessException("时间窗必须大于 0 天");
+        }
+        if (days > REBUILD_DAYS_MAX) {
+            throw new BusinessException("时间窗过大，最多 365 天");
+        }
+        if (templateId != null) {
+            throw new BusinessException("文件表没有 template_id 关联，暂不支持按模板过滤补登记");
+        }
+        LocalDateTime from = LocalDateTime.now().minusDays(days);
+        // 时间窗内、路径是生成目录的所有 PDF（含已归档、无事件的两类，用来报 skipped / noEvent）
+        long skipped = docFileMapper.selectCount(windowQuery(from)
+                .inSql("id", "SELECT file_id FROM doc_archive"));
+        long noEvent = docFileMapper.selectCount(windowQuery(from)
+                .notInSql("id", GENERATED_EVENT_FILES)
                 .notInSql("id", "SELECT file_id FROM doc_archive"));
+        List<DocFile> files = docFileMapper.selectList(windowQuery(from)
+                .inSql("id", GENERATED_EVENT_FILES)
+                .notInSql("id", "SELECT file_id FROM doc_archive")
+                .orderByAsc("created_at"));
+
+        boolean preview = Boolean.TRUE.equals(dryRun);
+        int missing = 0;
+        List<DocFile> present = new ArrayList<>();
+        List<Map<String, Object>> candidates = new ArrayList<>();
+        for (DocFile file : files) {
+            if (!existsOnDisk(file)) {
+                missing++;
+                log.warn("补登记跳过：原件已不在磁盘 fileId={}, path={}", file.getId(), file.getFilePath());
+                continue;
+            }
+            present.add(file);
+            candidates.add(candidate(file));
+        }
 
         int archived = 0;
         int failed = 0;
-        for (DocFile file : files) {
-            try {
-                registrar.archive(file.getId(), null, file.getUploaderId(), null, null, null);
-                archived++;
-            } catch (Exception e) {
-                failed++;
-                log.warn("补登记失败 fileId={}: {}", file.getId(), e.getMessage());
+        if (!preview) {
+            for (DocFile file : present) {
+                try {
+                    registrar.archive(file.getId(), null, file.getUploaderId(), null, null, null);
+                    archived++;
+                } catch (Exception e) {
+                    failed++;
+                    log.warn("补登记失败 fileId={}: {}", file.getId(), e.getMessage());
+                }
             }
         }
         Map<String, Object> body = new LinkedHashMap<>();
+        body.put("dryRun", preview);
+        body.put("sinceDays", days);
+        body.put("from", from.toString());
         body.put("scanned", files.size());
+        body.put("skipped", skipped);
+        body.put("noEvent", noEvent);
+        body.put("missing", missing);
+        body.put("candidates", candidates);
         body.put("archived", archived);
         body.put("failed", failed);
         return body;
+    }
+
+    /** rebuild 的公共过滤：未删除、PDF、落在 {@code generated/}、且创建时间在时间窗内。 */
+    private static QueryWrapper<DocFile> windowQuery(LocalDateTime from) {
+        return new QueryWrapper<DocFile>()
+                .eq("deleted", 0)
+                .eq("mime", "application/pdf")
+                .like("file_path", "generated/")
+                .ge("created_at", from);
     }
 
     private DocArchive require(Long id) {
@@ -224,17 +314,58 @@ public class ArchiveService {
         return files.stream().collect(Collectors.toMap(DocFile::getId, Function.identity(), (a, b) -> a));
     }
 
-    private NotificationPublishDTO dueNotification(DocArchive archive, String userId) {
+    private NotificationPublishDTO dueNotification(DocArchive archive, List<String> receivers,
+                                                   boolean fallback) {
         NotificationPublishDTO dto = new NotificationPublishDTO();
         dto.setTitle("档案 " + archive.getArchiveNo() + " 将在 " + archive.getDueDate() + " 到期");
-        dto.setContent(String.format("档案《%s》（%s）保管期至 %s，请按规定办理后续处置。",
-                archive.getTitle(), archive.getArchiveNo(), archive.getDueDate()));
+        String body = String.format("档案《%s》（%s）保管期至 %s，请按规定办理后续处置。",
+                archive.getTitle(), archive.getArchiveNo(), archive.getDueDate());
+        if (fallback) {
+            // 不把 generated_by 原值写进正文：那个值可能是解析不出的内部标识，没必要泄露给管理员
+            body = body + "该档案原生成人账号已失效，请管理员接手处理。";
+        }
+        dto.setContent(body);
         dto.setType("archive_due");
         dto.setTargetType("specific");
         dto.setTargetMode("subordinates");
-        dto.setTargetUserIds(List.of(userId));
-        dto.setTargetInfo("档案到期提醒");
+        dto.setTargetUserIds(receivers);
+        dto.setTargetInfo(fallback ? "档案到期提醒（管理员兜底）" : "档案到期提醒");
         return dto;
+    }
+
+    /** 兜底收件人：{@code admin} 角色成员的用户 ID；查不到返回空表（由调用方计入 unresolved）。 */
+    private List<String> adminUserIds() {
+        try {
+            Result<List<String>> r = employeeFeignClient.getRoleUserIds(FALLBACK_ROLE);
+            if (r == null || r.getData() == null) {
+                return List.of();
+            }
+            return r.getData().stream()
+                    .filter(id -> id != null && !id.isBlank())
+                    .distinct()
+                    .collect(Collectors.toList());
+        } catch (Exception e) {
+            log.warn("查管理员账号失败 role={}: {}", FALLBACK_ROLE, e.getMessage());
+            return List.of();
+        }
+    }
+
+    private static Map<String, Object> candidate(DocFile file) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("fileId", file.getId());
+        item.put("fileName", file.getFileName());
+        item.put("createdAt", file.getCreatedAt() == null ? null : file.getCreatedAt().toString());
+        return item;
+    }
+
+    private boolean existsOnDisk(DocFile file) {
+        try {
+            Path path = fileStorageService.pathOf(file);
+            return path != null && Files.exists(path);
+        } catch (Exception e) {
+            log.warn("补登记校验原件失败 fileId={}: {}", file.getId(), e.getMessage());
+            return false;
+        }
     }
 
     private String resolveUserId(String employeeNo) {
