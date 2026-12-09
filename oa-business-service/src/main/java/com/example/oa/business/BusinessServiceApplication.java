@@ -11,7 +11,8 @@ import org.springframework.cloud.openfeign.EnableFeignClients;
 @EnableFeignClients(basePackages = "com.example.oa.business.feign")
 @MapperScan({"com.example.oa.business.mapper",
         "com.example.oa.business.document.mapper",
-        "com.example.oa.business.kb.mapper"})
+        "com.example.oa.business.kb.mapper",
+        "com.example.oa.business.semantic.mapper"})
 public class BusinessServiceApplication {
     public static void main(String[] args) {
         SpringApplication.run(BusinessServiceApplication.class, args);

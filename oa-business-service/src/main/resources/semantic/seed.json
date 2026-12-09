@@ -1,0 +1,209 @@
+{
+  "entities": [
+    {
+      "key": "employee",
+      "table": "sys_employee",
+      "pk": "id",
+      "label": "员工",
+      "description": "公司在职人员，含部门、岗位与在职状态",
+      "columns": ["id", "real_name", "employee_no", "department_id", "position", "status"]
+    },
+    {
+      "key": "department",
+      "table": "sys_department",
+      "pk": "id",
+      "label": "部门",
+      "description": "部门树，含上级部门与部门负责人",
+      "columns": ["id", "name", "parent_id", "manager_id", "status"]
+    },
+    {
+      "key": "template",
+      "table": "v_semantic_template",
+      "pk": "id",
+      "label": "文档模板",
+      "description": "公文/单证模板，field_count 是模板字段映射的个数",
+      "columns": ["id", "code", "name", "doc_type", "status", "field_count"]
+    },
+    {
+      "key": "seal_scheme",
+      "table": "doc_seal_scheme",
+      "pk": "id",
+      "label": "印章方案",
+      "description": "一套印章组合，每套方案属于一个文档模板",
+      "columns": ["id", "name", "template_id", "sort_no"]
+    }
+  ],
+  "relations": [
+    {
+      "key": "employee_in_department",
+      "from": "employee",
+      "to": "department",
+      "kind": "fk",
+      "fromCol": "department_id",
+      "toCol": "id",
+      "fragment": "{to_table}.{to_col} = {from_table}.{from_col}",
+      "label": "员工所属部门",
+      "description": "员工档案上的 department_id 指向部门"
+    },
+    {
+      "key": "department_manager",
+      "from": "department",
+      "to": "employee",
+      "kind": "fk",
+      "fromCol": "manager_id",
+      "toCol": "id",
+      "fragment": "{to_table}.{to_col} = {from_table}.{from_col}",
+      "label": "部门负责人",
+      "description": "部门表上的 manager_id 指向员工"
+    },
+    {
+      "key": "department_parent",
+      "from": "department",
+      "to": "department",
+      "kind": "fk",
+      "fromCol": "parent_id",
+      "toCol": "id",
+      "fragment": "{to_table}.{to_col} = {from_table}.{from_col}",
+      "label": "上级部门",
+      "description": "部门树的直接上级（一跳）"
+    },
+    {
+      "key": "department_ancestor",
+      "from": "department",
+      "to": "department",
+      "kind": "recursive",
+      "fromCol": "parent_id",
+      "toCol": "id",
+      "fragment": "{to_table}.{to_col} = {from_table}.{from_col}",
+      "label": "上级部门（可多级）",
+      "description": "沿 parent_id 向上 N 级，depth 由查询指定（默认 1）"
+    },
+    {
+      "key": "employee_superior",
+      "from": "employee",
+      "to": "employee",
+      "kind": "join_table",
+      "fromCol": "id",
+      "toCol": "id",
+      "fragment": "JOIN employee_report_relation rel ON rel.subordinate_id = {from_table}.{from_pk} JOIN {to_table} ON {to_table}.{to_pk} = rel.superior_id",
+      "label": "直属上级",
+      "description": "汇报关系在 employee_report_relation 里，不是 sys_employee 上的列"
+    },
+    {
+      "key": "scheme_in_template",
+      "from": "seal_scheme",
+      "to": "template",
+      "kind": "fk",
+      "fromCol": "template_id",
+      "toCol": "id",
+      "fragment": "{to_table}.{to_col} = {from_table}.{from_col}",
+      "label": "方案所属模板",
+      "description": "印章方案的 template_id 指向模板"
+    }
+  ],
+  "rules": [
+    {
+      "key": "leave_1_to_3_days_needs_dept_manager",
+      "when": { "all": [
+        { "field": "duration_days", "op": "gte", "value": 1 },
+        { "field": "duration_days", "op": "lte", "value": 3 }
+      ] },
+      "then": {
+        "require": ["dept_manager"],
+        "conclusion": "需部门负责人审批",
+        "reason": "请假 1–3 天由部门负责人审批"
+      },
+      "scope": "policy",
+      "kind": "requirement",
+      "priority": 100,
+      "effectiveFrom": "2026-01-01",
+      "label": "请假 1–3 天：部门负责人审批",
+      "source": "《请假与休假管理办法》§3.1"
+    },
+    {
+      "key": "leave_over_3_days_needs_dept_and_parent",
+      "when": { "all": [
+        { "field": "duration_days", "op": "gt", "value": 3 }
+      ] },
+      "then": {
+        "require": ["dept_manager", "parent_dept_manager"],
+        "conclusion": "需部门负责人 + 上级部门负责人审批",
+        "reason": "请假超过 3 天需上级审批"
+      },
+      "scope": "policy",
+      "kind": "requirement",
+      "priority": 100,
+      "effectiveFrom": "2026-01-01",
+      "label": "请假超过 3 天：部门负责人 + 上级",
+      "source": "《请假与休假管理办法》§3.2"
+    },
+    {
+      "key": "leave_over_7_days_needs_hr_director",
+      "when": { "all": [
+        { "field": "duration_days", "op": "gt", "value": 7 }
+      ] },
+      "then": {
+        "require": ["dept_manager", "parent_dept_manager", "hr_director"],
+        "conclusion": "需部门负责人 + 上级部门负责人 + 人事总监审批",
+        "reason": "请假超过 7 天需人事总监会签"
+      },
+      "scope": "policy",
+      "kind": "requirement",
+      "priority": 110,
+      "effectiveFrom": "2026-01-01",
+      "label": "请假超过 7 天：再加人事总监",
+      "source": "《请假与休假管理办法》§3.3"
+    },
+    {
+      "key": "leave_over_30_days_needs_gm",
+      "when": { "all": [
+        { "field": "duration_days", "op": "gt", "value": 30 }
+      ] },
+      "then": {
+        "require": ["dept_manager", "parent_dept_manager", "hr_director", "gm"],
+        "conclusion": "需部门负责人 + 上级部门负责人 + 人事总监 + 总经理审批",
+        "reason": "连续请假超过 30 天须总经理批准"
+      },
+      "scope": "policy",
+      "kind": "requirement",
+      "priority": 120,
+      "effectiveFrom": "2026-01-01",
+      "supersedes": ["leave_over_7_days_needs_hr_director"],
+      "label": "请假超过 30 天：总经理终审",
+      "source": "《请假与休假管理办法》§3.4"
+    },
+    {
+      "key": "leave_dept_manager_self_goes_parent",
+      "when": { "all": [
+        { "field": "applicant_is_dept_manager", "op": "eq", "value": true }
+      ] },
+      "then": {
+        "require": ["parent_dept_manager"],
+        "conclusion": "部门负责人本人请假由上级部门负责人审批",
+        "reason": "自己不能审批自己的请假"
+      },
+      "scope": "policy",
+      "kind": "exception",
+      "priority": 100,
+      "effectiveFrom": "2026-01-01",
+      "label": "例外：部门负责人本人请假走上级",
+      "source": "《请假与休假管理办法》§3.5"
+    },
+    {
+      "key": "leave_duration_must_be_positive",
+      "when": { "all": [
+        { "field": "duration_days", "op": "lte", "value": 0 }
+      ] },
+      "then": {
+        "conclusion": "请假天数必须大于 0",
+        "reason": "天数为 0 或负数不是有效申请"
+      },
+      "scope": "system",
+      "kind": "constraint",
+      "priority": 100,
+      "effectiveFrom": "2026-01-01",
+      "label": "硬约束：请假天数必须大于 0",
+      "source": "系统校验"
+    }
+  ]
+}

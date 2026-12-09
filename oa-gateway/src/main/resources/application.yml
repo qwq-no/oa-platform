@@ -27,7 +27,7 @@ spring:
         - id: oa-business-service
           uri: lb://oa-business-service
           predicates:
-            - Path=/api/attendance/**, /api/leaves/**, /api/notifications/**, /api/dashboard/**, /api/document/**, /api/kb/**
+            - Path=/api/attendance/**, /api/leaves/**, /api/notifications/**, /api/dashboard/**, /api/document/**, /api/kb/**, /api/semantic/**
           filters:
             - StripPrefix=1
         # 模型能力服务：字段配对 + （后置）知识问答
