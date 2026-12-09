@@ -69,6 +69,13 @@ public class KbAskService {
     private final int maxMaterials;
     /** B49：召回模式，默认混合。向量不可用时 KbIndexService 内部自动退回 BM25。 */
     private final RetrievalMode retrievalMode;
+    /**
+     * B54：思考区去噪开关。只在"能不能把原文透传出去"这一层生效——
+     * 关掉是为了看模型原文（验收"过滤前"、判断提示词还要不要收紧），不影响答案与 usage。
+     */
+    private final boolean reasoningFilterEnabled;
+    /** B54：把模型思考原文写进日志（默认关），用于对照"过滤前后"和调提示词。 */
+    private final boolean reasoningLogRaw;
 
     public KbAskService(KbIndexService indexService,
                         KbModelClient modelClient,
@@ -77,7 +84,9 @@ public class KbAskService {
                         @Qualifier("kbAskExecutor") ExecutorService kbAskExecutor,
                         @Value("${kb.judge.threshold:0.6}") double judgeThreshold,
                         @Value("${kb.ask.max-materials:8}") int maxMaterials,
-                        @Value("${kb.retrieval.mode:hybrid}") String retrievalMode) {
+                        @Value("${kb.retrieval.mode:hybrid}") String retrievalMode,
+                        @Value("${kb.reasoning.filter-enabled:true}") boolean reasoningFilterEnabled,
+                        @Value("${kb.reasoning.log-raw:false}") boolean reasoningLogRaw) {
         this.indexService = indexService;
         this.modelClient = modelClient;
         this.askLogMapper = askLogMapper;
@@ -86,6 +95,8 @@ public class KbAskService {
         this.judgeThreshold = judgeThreshold;
         this.maxMaterials = Math.max(1, Math.min(MAX_TOP_K, maxMaterials));
         this.retrievalMode = RetrievalMode.parse(retrievalMode, RetrievalMode.HYBRID);
+        this.reasoningFilterEnabled = reasoningFilterEnabled;
+        this.reasoningLogRaw = reasoningLogRaw;
     }
 
     // ================================================================ 非流式
@@ -377,15 +388,25 @@ public class KbAskService {
      */
     private Generation generateStream(String question, List<KbIndexService.Retrieved> kept,
                                       boolean deepThink, KbEventStream stream, AskContext ctx) {        AtomicBoolean emitted = new AtomicBoolean(false);
-        // B51：思考首句经常是"复述提示词里的格式要求"，先攒首句再决定丢不丢（只丢首句）
+        // B54：思考里会中途复述格式约束（"字数≤120""最多2处依据[1]""注意不要Markdown"），
+        // 按句判、命中噪声整句丢；过滤后不足 20 字则整段不展示
         ReasoningFilter reasoningFilter = new ReasoningFilter();
+        // 默认不攒原文（成本为零）；开了 log-raw 才留一份，用来对照过滤前后
+        StringBuilder rawReasoning = reasoningLogRaw ? new StringBuilder() : null;
         KbModelClient.StreamOutcome outcome = modelClient.answerStream(
                 answerRequest(question, kept, true, deepThink, ctx.plan), delta -> {
                     if (!delta.reasoning().isEmpty()) {
+                        if (rawReasoning != null) {
+                            rawReasoning.append(delta.reasoning());
+                        }
                         if (deepThink) {
-                            String clean = reasoningFilter.feed(delta.reasoning());
-                            if (!clean.isEmpty()) {
-                                stream.event("reasoning", Map.of("delta", clean));
+                            if (!reasoningFilterEnabled) {
+                                stream.event("reasoning", Map.of("delta", delta.reasoning()));
+                            } else {
+                                String clean = reasoningFilter.feed(delta.reasoning());
+                                if (!clean.isEmpty()) {
+                                    stream.event("reasoning", Map.of("delta", clean));
+                                }
                             }
                         }
                     } else if (!delta.content().isEmpty()) {
@@ -394,12 +415,29 @@ public class KbAskService {
                     }
                 });
         if (deepThink) {
-            String tail = reasoningFilter.flush();
-            if (!tail.isEmpty()) {
-                stream.event("reasoning", Map.of("delta", tail));
+            if (rawReasoning != null) {
+                // 换行要转义：否则一条日志被切成多行，抓取时就只剩第一行
+                String raw = rawReasoning.toString().replace("\r", "").replace("\n", "⏎");
+                log.info("思考原文（{} 字，q={}）：{}", rawReasoning.length(), question, raw);
             }
-            if (reasoningFilter.droppedFirst()) {
-                log.info("思考首句是提示词复述，已丢弃（B51）");
+            if (!reasoningFilterEnabled) {
+                log.warn("思考区去噪已关闭（kb.reasoning.filter-enabled=false），原文透传（B54）");
+            } else {
+                String tail = reasoningFilter.flush();
+                if (!tail.isEmpty()) {
+                    stream.event("reasoning", Map.of("delta", tail));
+                }
+                // 一行日志说清"丢了几句、还剩几字"：丢了就 WARN（提示词可能还要收紧），没丢就 INFO
+                int dropped = reasoningFilter.droppedSentences();
+                int keptChars = reasoningFilter.keptChars();
+                if (reasoningFilter.suppressed()) {
+                    log.warn("思考去噪：过滤掉 {} 句 / 剩余 {} 字，不足 {} 字整段不展示（B54）",
+                            dropped, keptChars, ReasoningFilter.MIN_SHOWN);
+                } else if (dropped > 0) {
+                    log.warn("思考去噪：过滤掉 {} 句 / 剩余 {} 字（B54）", dropped, keptChars);
+                } else {
+                    log.info("思考去噪：过滤掉 0 句 / 剩余 {} 字（B54）", keptChars);
+                }
             }
         }
         if (outcome.ok()) {

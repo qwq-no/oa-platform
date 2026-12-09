@@ -53,6 +53,12 @@ kb:
     rewrite-enabled: ${KB_REWRITE_ENABLED:true}
     # 摘要压缩：关掉后保留前端回传的摘要
     summary-enabled: ${KB_SUMMARY_ENABLED:true}
+  # 思考区去噪（B54）：按句过滤模型复述的格式约束（字数/Markdown/依据数量…）
+  # 只作用于展示/透传，不改模型输出、不影响 usage；关掉可看模型原文，用来判断提示词是否还要收紧
+  reasoning:
+    filter-enabled: ${KB_REASONING_FILTER:true}
+    # 把模型原文写进日志（默认关）：用来对照"过滤前后"、判断提示词是否还要收紧；不影响透传
+    log-raw: ${KB_REASONING_LOG_RAW:false}
   judge:
     # 判定阈值：relevant 且 score >= 该值才进生成材料
     threshold: ${KB_JUDGE_THRESHOLD:0.6}
