@@ -22,6 +22,7 @@ import java.math.BigDecimal;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -119,6 +120,19 @@ class LeaveServiceImplTest {
         assertEquals("d10", saved.getDepartmentId());
         verify(lifecycleService).log(saved.getId(), null, "pending", "E1", "employee", "提交请假申请");
         verify(balanceService, never()).ensureAccount(anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    void apply_returns_new_leave_id() {
+        when(mapper.selectOne(any(QueryWrapper.class))).thenReturn(null);
+
+        String id = service.apply("E1", applyDto("sick", "2026-12-01", "2026-12-03"));
+
+        ArgumentCaptor<LeaveRequest> captor = ArgumentCaptor.forClass(LeaveRequest.class);
+        verify(mapper).insert(captor.capture());
+        assertNotNull(id, "B65 起提交请假要回新单 id");
+        assertEquals(captor.getValue().getId(), id, "返回的 id 必须就是插入行的 id");
+        assertTrue(id.length() <= 36);
     }
 
     @Test

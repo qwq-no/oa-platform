@@ -29,6 +29,9 @@ public class NotificationServiceImpl implements NotificationService {
 
     private static final DateTimeFormatter DB_DT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
+    /** 公告（全员可见）的 id 子查询：未读口径里公告只算一次，别和定向回执重复计。 */
+    private static final String ANNOUNCEMENT_IDS = "SELECT id FROM notification WHERE target_type = 'all'";
+
     private final NotificationMapper notificationMapper;
     private final NotificationUserMapper notificationUserMapper;
     private final EmployeeFeignClient employeeFeignClient;
@@ -167,10 +170,13 @@ public class NotificationServiceImpl implements NotificationService {
 
     @Override
     public long unreadCount(String userId) {
+        // B65：公告（target_type='all'）的未读由下面那条「没有已读回执」的查询负责，
+        // 这里必须排除公告，否则「有未读回执的公告」会被算两次（demo 数据曾出现 8 而非 3）。
         long noticeUnread = notificationUserMapper.selectCount(
                 new QueryWrapper<NotificationUser>()
                         .eq("user_id", userId)
-                        .eq("is_read", 0));
+                        .eq("is_read", 0)
+                        .notInSql("notification_id", ANNOUNCEMENT_IDS));
 
         long announcementUnread = notificationMapper.selectCount(
                 new QueryWrapper<Notification>()
@@ -183,11 +189,12 @@ public class NotificationServiceImpl implements NotificationService {
 
     @Override
     public Map<String, Long> unreadCountByType(String userId) {
-        // 定向通知未读：notification_user 中 is_read=0 的记录
+        // 定向通知未读：notification_user 中 is_read=0 的记录（排除公告，公告单列）
         long noticeUnread = notificationUserMapper.selectCount(
                 new QueryWrapper<NotificationUser>()
                         .eq("user_id", userId)
-                        .eq("is_read", 0));
+                        .eq("is_read", 0)
+                        .notInSql("notification_id", ANNOUNCEMENT_IDS));
 
         // 公告未读：无 notification_user 记录或 is_read=0
         long announcementUnread = notificationMapper.selectCount(

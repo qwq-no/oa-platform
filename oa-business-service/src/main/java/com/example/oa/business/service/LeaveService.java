@@ -9,7 +9,8 @@ import java.util.List;
 import java.util.Map;
 
 public interface LeaveService {
-    void apply(String employeeId, LeaveApplyDTO dto);
+    /** 提交请假申请，返回新单 id（{@code leave_request.id}，UUID 字符串）。 */
+    String apply(String employeeId, LeaveApplyDTO dto);
     IPage<LeaveRequest> myList(String employeeId, String status, int page, int pageSize);
     IPage<LeaveRequest> pendingList(String employeeId, int page, int pageSize);
 

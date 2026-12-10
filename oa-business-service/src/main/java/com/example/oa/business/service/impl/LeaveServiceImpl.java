@@ -63,7 +63,7 @@ public class LeaveServiceImpl implements LeaveService {
 
     @Override
     @Transactional
-    public void apply(String employeeId, LeaveApplyDTO dto) {
+    public String apply(String employeeId, LeaveApplyDTO dto) {
         String leaveType = dto.getLeaveType();
         if (leaveType == null || leaveType.isBlank()) {
             throw new BusinessException("请选择请假类型");
@@ -115,8 +115,9 @@ public class LeaveServiceImpl implements LeaveService {
 
         leaveLifecycleService.log(leave.getId(), null, LeaveStateMachine.PENDING, employeeId, "employee", "提交请假申请");
 
-        log.info("请假申请成功: employeeId={}, type={}, {}~{}, {}天",
-                employeeId, leaveType, start, end, days);
+        log.info("请假申请成功: employeeId={}, id={}, type={}, {}~{}, {}天",
+                employeeId, leave.getId(), leaveType, start, end, days);
+        return leave.getId();
     }
 
     @Override

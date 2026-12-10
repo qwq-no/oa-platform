@@ -26,9 +26,8 @@ public class LeaveController {
     @PostMapping
     @OperationLog(module = "leave", action = "apply", needIp = false,
             detail = "申请#{#p1.leaveType}：#{#p1.startDate}~#{#p1.endDate}")
-    public Result<Void> apply(HttpServletRequest request, @RequestBody LeaveApplyDTO dto) {
-        leaveService.apply(getEmployeeId(request), dto);
-        return Result.success();
+    public Result<String> apply(HttpServletRequest request, @RequestBody LeaveApplyDTO dto) {
+        return Result.success(leaveService.apply(getEmployeeId(request), dto));
     }
 
     @GetMapping("/my")

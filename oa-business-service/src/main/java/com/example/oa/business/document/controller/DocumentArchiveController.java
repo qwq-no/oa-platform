@@ -108,6 +108,6 @@ public class DocumentArchiveController {
             detail = "档案补登记")
     public Result<Map<String, Object>> rebuild(@RequestBody(required = false) ArchiveRebuildRequest request) {
         ArchiveRebuildRequest req = request == null ? new ArchiveRebuildRequest() : request;
-        return Result.success(archiveService.rebuild(req.getSinceDays(), req.getTemplateId(), req.getDryRun()));
+        return Result.success(archiveService.rebuild(req.getSinceDays(), req.getDryRun()));
     }
 }

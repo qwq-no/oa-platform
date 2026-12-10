@@ -157,6 +157,14 @@ public class ArchiveService {
      * {@code unresolved}。发送失败（含兜底失败）计入 {@code skipped}，下次还能重试。
      */
     public Map<String, Object> scanDue(Integer days) {
+        return scanDue(days, null);
+    }
+
+    /**
+     * 到期扫描（可指定发布人）：{@code publisherId} 为空时沿用「登录态 / system」口径；
+     * 定时任务传 admin 成员 id，避免前端查不到发布人姓名（B65）。
+     */
+    public Map<String, Object> scanDue(Integer days, String publisherId) {
         int window = days == null || days <= 0 ? DUE_DAYS_DEFAULT : Math.min(days, DUE_DAYS_MAX);
         LocalDate limit = LocalDate.now().plusDays(window);
         List<DocArchive> rows = archiveMapper.selectDue(limit);
@@ -166,7 +174,9 @@ public class ArchiveService {
         int fallback = 0;
         List<String> unresolved = new ArrayList<>();
         List<String> adminIds = null;
-        String publisherId = UserContext.getUserId() == null ? "system" : UserContext.getUserId();
+        String publisher = publisherId == null || publisherId.isBlank()
+                ? (UserContext.getUserId() == null ? "system" : UserContext.getUserId())
+                : publisherId;
         for (DocArchive archive : rows) {
             String userId = resolveUserId(archive.getGeneratedBy());
             boolean fallbackUsed = userId == null || userId.isBlank();
@@ -187,7 +197,7 @@ public class ArchiveService {
                 receivers = adminIds;
             }
             try {
-                notificationService.publish(publisherId, dueNotification(archive, receivers, fallbackUsed));
+                notificationService.publish(publisher, dueNotification(archive, receivers, fallbackUsed));
                 archiveMapper.markNotified(archive.getId(), LocalDateTime.now());
                 notified++;
                 if (fallbackUsed) {
@@ -220,16 +230,13 @@ public class ArchiveService {
      * 磁盘上已经没有实体的行跳过（{@code missing}）：e2e 清理脚本只删文件不删 {@code doc_file} 行，
      * 若照登记会造出「有档案、无原件」的假档案。
      */
-    public Map<String, Object> rebuild(Integer sinceDays, Long templateId, Boolean dryRun) {
+    public Map<String, Object> rebuild(Integer sinceDays, Boolean dryRun) {
         int days = sinceDays == null ? REBUILD_DAYS_DEFAULT : sinceDays;
         if (days <= 0) {
             throw new BusinessException("时间窗必须大于 0 天");
         }
         if (days > REBUILD_DAYS_MAX) {
             throw new BusinessException("时间窗过大，最多 365 天");
-        }
-        if (templateId != null) {
-            throw new BusinessException("文件表没有 template_id 关联，暂不支持按模板过滤补登记");
         }
         LocalDateTime from = LocalDateTime.now().minusDays(days);
         // 时间窗内、路径是生成目录的所有 PDF（含已归档、无事件的两类，用来报 skipped / noEvent）

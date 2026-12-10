@@ -611,3 +611,22 @@ SELECT CONCAT('demo-nu-', MID(MD5(CONCAT('demo-notice-5', e.id)), 1, 24)),
 FROM sys_employee e WHERE e.status = 1
 ON DUPLICATE KEY UPDATE is_read = VALUES(is_read), read_at = VALUES(read_at);
 
+-- 后 3 条给全部在职员工写未读回执（is_read=0、read_at=NULL）→ 重置后红点=3（B65）
+INSERT INTO notification_user (id, notification_id, user_id, is_read, read_at)
+SELECT CONCAT('demo-nu-', MID(MD5(CONCAT('demo-notice-6', e.id)), 1, 24)),
+       'demo-notice-6', e.user_id, 0, NULL
+FROM sys_employee e WHERE e.status = 1
+ON DUPLICATE KEY UPDATE is_read = VALUES(is_read), read_at = VALUES(read_at);
+
+INSERT INTO notification_user (id, notification_id, user_id, is_read, read_at)
+SELECT CONCAT('demo-nu-', MID(MD5(CONCAT('demo-notice-7', e.id)), 1, 24)),
+       'demo-notice-7', e.user_id, 0, NULL
+FROM sys_employee e WHERE e.status = 1
+ON DUPLICATE KEY UPDATE is_read = VALUES(is_read), read_at = VALUES(read_at);
+
+INSERT INTO notification_user (id, notification_id, user_id, is_read, read_at)
+SELECT CONCAT('demo-nu-', MID(MD5(CONCAT('demo-notice-8', e.id)), 1, 24)),
+       'demo-notice-8', e.user_id, 0, NULL
+FROM sys_employee e WHERE e.status = 1
+ON DUPLICATE KEY UPDATE is_read = VALUES(is_read), read_at = VALUES(read_at);
+

@@ -144,17 +144,22 @@ if ($E2E) {
         Axis '端到端' $false ('服务未起（端口 {0} 不通，先跑 start-all.ps1）' -f ($down -join '/'))
         Skip 'UI 脚本' ('服务未起（端口 {0} 不通）' -f ($down -join '/'))
     } else {
-        # ---- B64：e2e 产物清理（文件 + doc_archive + domain_event）----------------
-        # e2e 两个脚本都会 render pdf，而 B63 起「生成即归档」：每跑一次门禁就留下 PDF 文件、
-        # doc_archive 行、domain_event 行。跑前记基线，跑完（含失败）在 finally 里只删本次新增。
-        $genDir = Join-Path $Root 'data\document\generated'
-        $genBefore = @{}
-        if (Test-Path $genDir) {
-            Get-ChildItem -LiteralPath $genDir -Recurse -File | ForEach-Object { $genBefore[$_.FullName] = $true }
+        # ---- B64/B65：e2e 产物清理（四目录文件 + doc_archive + domain_event + doc_file）----
+        # e2e 两个脚本会写 generated/ uploads/ signed/ stamped/ 四个目录，B63 起「生成即归档」：
+        # 每跑一次门禁就留下 PDF、doc_archive 行、domain_event 行。跑前记基线，跑完（含失败）在 finally 里只删本次新增。
+        # 不碰 seals/ certs/ templates/（素材与模板，删了要重建）。
+        $storeRoot = Join-Path $Root 'data\document'
+        $e2eDirs = 'generated', 'uploads', 'signed', 'stamped' | ForEach-Object { Join-Path $storeRoot $_ }
+        $filesBefore = @{}
+        foreach ($d in $e2eDirs) {
+            if (Test-Path $d) {
+                Get-ChildItem -LiteralPath $d -Recurse -File | ForEach-Object { $filesBefore[$_.FullName] = $true }
+            }
         }
         $runStartedAt = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
         $archiveBaseline = -1
         $eventBaseline = ''
+        $docFileBaseline = -1
         $dbPassword = $env:DB_PASSWORD
         if (-not $dbPassword) { $dbPassword = [Environment]::GetEnvironmentVariable('DB_PASSWORD', 'User') }
 
@@ -173,6 +178,7 @@ if ($E2E) {
         if ($dbPassword) {
             try {
                 $archiveBaseline = [int](Invoke-OaSql 'SELECT COALESCE(MAX(id),0) FROM doc_archive')
+                $docFileBaseline = [int](Invoke-OaSql 'SELECT COUNT(*) FROM doc_file')
                 $eventBaseline = Invoke-OaSql ("SELECT COALESCE(MAX(created_at),'') FROM domain_event " + "WHERE event_type='document.generated'")
             } catch {
                 Write-Host ("  [警告] 读不到 DB 基线（{0}）：本次只清理文件" -f $_.Exception.Message) -ForegroundColor Yellow
@@ -229,19 +235,30 @@ if ($E2E) {
 
         Axis 'UI 脚本' ($uiFail -eq 0 -and $pwPass -gt 0 -and $scPass -gt 0) ($parts -join ' + ')
         } finally {
-            # 清理必须走 finally：e2e 红一次也不能把垃圾永久留在 generated/ 和台账里
+            # 清理必须走 finally：e2e 红一次也不能把垃圾永久留在四个目录和台账里
             $removedFiles = 0
             $newFiles = @()
-            if (Test-Path $genDir) {
-                Get-ChildItem -LiteralPath $genDir -Recurse -File | ForEach-Object {
-                    if (-not $genBefore.ContainsKey($_.FullName)) {
-                        Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
-                        $newFiles += $_.FullName
-                        $removedFiles++
+            foreach ($d in $e2eDirs) {
+                if (-not (Test-Path $d)) { continue }
+                Get-ChildItem -LiteralPath $d -Recurse -File | ForEach-Object {
+                    if ($filesBefore.ContainsKey($_.FullName)) { return }
+                    # 断言：只删 data\document\ 下的文件（防跨目录/误删历史）
+                    if (-not $_.FullName.StartsWith($storeRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+                        Write-Host ("  [警告] 跳过越界路径（不在 data\document 下）：{0}" -f $_.FullName) -ForegroundColor Yellow
+                        return
                     }
+                    Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+                    $newFiles += $_.FullName
+                    $removedFiles++
                 }
             }
-            $genAfter = if (Test-Path $genDir) { @(Get-ChildItem -LiteralPath $genDir -Recurse -File).Count } else { 0 }
+            $filesAfter = 0
+            $dirCounts = @()
+            foreach ($d in $e2eDirs) {
+                $n = if (Test-Path $d) { @(Get-ChildItem -LiteralPath $d -Recurse -File).Count } else { 0 }
+                $filesAfter += $n
+                $dirCounts += ('{0} {1}' -f (Split-Path $d -Leaf), $n)
+            }
 
             $removedRows = 0
             $removedEvents = 0
@@ -256,7 +273,6 @@ if ($E2E) {
                     $removedEvents = [int](Invoke-OaSql ("DELETE FROM domain_event WHERE event_type='document.generated' AND created_at >= '{0}'; SELECT ROW_COUNT();" -f $runStartedAt))
                     # doc_file 行：只删「刚被删掉的那批文件」对应的行（按 file_path 精确匹配，不按时间）
                     if ($newFiles.Count -gt 0) {
-                        $storeRoot = Join-Path $Root 'data\document'
                         $paths = @($newFiles | ForEach-Object {
                                 $rel = $_.Substring($storeRoot.Length).TrimStart('\', '/') -replace '\\', '/'
                                 "'" + ($rel -replace "'", "''") + "'"
@@ -275,7 +291,15 @@ if ($E2E) {
                 try { $archiveAfter = '，doc_archive 现有 ' + (Invoke-OaSql 'SELECT COUNT(*) FROM doc_archive') + ' 行' }
                 catch { $archiveAfter = '' }
             }
-            Write-Host ("  e2e 清理：文件 {0} → {1}（删新增 {2}）；删 doc_archive {3} 行、domain_event {4} 行、doc_file {5} 行{6}{7}" -f $genBefore.Count, $genAfter, $removedFiles, $removedRows, $removedEvents, $removedFileRows, $archiveAfter, $dbNote) -ForegroundColor DarkGray
+            Write-Host ("  e2e 清理：文件 {0} → {1}（删新增 {2}：{3}）；删 doc_archive {4} 行、domain_event {5} 行、doc_file {6} 行{7}{8}" -f `
+                    $filesBefore.Count, $filesAfter, $removedFiles, ($dirCounts -join ' / '), $removedRows, $removedEvents, `
+                    $removedFileRows, $archiveAfter, $dbNote) -ForegroundColor DarkGray
+            if ($docFileBaseline -ge 0) {
+                $docFileAfter = ''
+                try { $docFileAfter = Invoke-OaSql 'SELECT COUNT(*) FROM doc_file' } catch { $docFileAfter = '?' }
+                Write-Host ("  e2e 清理：doc_file {0} → {1}（净 {2}）" -f $docFileBaseline, $docFileAfter,
+                    ([int]$docFileAfter - $docFileBaseline)) -ForegroundColor DarkGray
+            }
         }
     }
 }

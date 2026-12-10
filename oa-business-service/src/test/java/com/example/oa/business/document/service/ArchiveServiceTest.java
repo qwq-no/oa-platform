@@ -99,6 +99,19 @@ class ArchiveServiceTest {
     }
 
     @Test
+    void 到期扫描可指定发布人() {
+        when(archiveMapper.selectDue(any(LocalDate.class))).thenReturn(List.of(archive(4L, "EMP0001")));
+        when(employeeFeignClient.getById("EMP0001")).thenReturn(Result.success(employee("u1")));
+
+        Map<String, Object> r = service.scanDue(90, "u9");
+
+        assertEquals(1, r.get("notified"));
+        ArgumentCaptor<NotificationPublishDTO> captor = ArgumentCaptor.forClass(NotificationPublishDTO.class);
+        verify(notificationService).publish(eq("u9"), captor.capture());
+        assertEquals(List.of("u1"), captor.getValue().getTargetUserIds());
+    }
+
+    @Test
     void 生成人无法解析时兜底发给管理员并回填notified_at() {
         when(archiveMapper.selectDue(any(LocalDate.class))).thenReturn(List.of(archive(3L, "system")));
         when(employeeFeignClient.getById("system")).thenReturn(null);
@@ -184,7 +197,7 @@ class ArchiveServiceTest {
         when(registrar.archive(eq(12L), any(), any(), any(), any(), any()))
                 .thenThrow(new BusinessException("坏了"));
 
-        Map<String, Object> r = service.rebuild(30, null, false);
+        Map<String, Object> r = service.rebuild(30, false);
 
         assertEquals(2, r.get("scanned"));
         assertEquals(1, r.get("archived"));
@@ -200,7 +213,7 @@ class ArchiveServiceTest {
         stubOnDisk(a);
         stubOnDisk(b);
 
-        Map<String, Object> r = service.rebuild(30, null, true);
+        Map<String, Object> r = service.rebuild(30, true);
 
         assertEquals(true, r.get("dryRun"));
         assertEquals(2, ((List<?>) r.get("candidates")).size());
@@ -215,7 +228,7 @@ class ArchiveServiceTest {
     void 补登记只扫有生成事件的文件() {
         when(docFileMapper.selectList(any())).thenReturn(List.of());
 
-        service.rebuild(30, null, true);
+        service.rebuild(30, true);
 
         ArgumentCaptor<QueryWrapper<DocFile>> captor = ArgumentCaptor.forClass(QueryWrapper.class);
         verify(docFileMapper).selectList(captor.capture());
@@ -226,16 +239,20 @@ class ArchiveServiceTest {
     @Test
     void 补登记时间窗超上限报错() {
         BusinessException e = assertThrows(BusinessException.class,
-                () -> service.rebuild(400, null, false));
+                () -> service.rebuild(400, false));
         assertEquals("时间窗过大，最多 365 天", e.getMsg());
         verify(docFileMapper, never()).selectList(any());
     }
 
     @Test
-    void 补登记按模板过滤暂不支持() {
-        BusinessException e = assertThrows(BusinessException.class,
-                () -> service.rebuild(30, 9L, false));
-        assertTrue(e.getMsg().contains("模板"));
+    void 补登记不传时间窗时默认30天() {
+        when(docFileMapper.selectList(any())).thenReturn(List.of());
+
+        Map<String, Object> r = service.rebuild(null, true);
+
+        assertEquals(30, r.get("sinceDays"));
+        assertEquals(true, r.get("dryRun"));
+        assertEquals(0, ((List<?>) r.get("candidates")).size());
     }
 
     @Test
@@ -246,7 +263,7 @@ class ArchiveServiceTest {
         stubOnDisk(present);
         when(fileStorageService.pathOf(gone)).thenReturn(tmp.resolve("gone.pdf"));
 
-        Map<String, Object> r = service.rebuild(30, null, false);
+        Map<String, Object> r = service.rebuild(30, false);
 
         assertEquals(2, r.get("scanned"));
         assertEquals(1, r.get("missing"));
@@ -292,3 +309,4 @@ class ArchiveServiceTest {
         return dto;
     }
 }
+
