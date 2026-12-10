@@ -15,16 +15,21 @@ import com.example.oa.business.pojo.dto.ActExecuteRequest;
 import com.example.oa.business.pojo.dto.ActPlanRequest;
 import com.example.oa.business.pojo.entity.AiAction;
 import com.example.oa.business.pojo.entity.AiPlan;
+import com.example.oa.business.pojo.entity.AiPlanRevision;
 import com.example.oa.business.pojo.entity.LeaveBalance;
 import com.example.oa.business.pojo.entity.LeaveRequest;
+import com.example.oa.business.pojo.vo.ActPlanVO;
 import com.example.oa.business.service.LeaveApprovalService;
 import com.example.oa.business.service.LeaveBalanceService;
 import com.example.oa.business.service.LeaveService;
 import com.example.oa.business.service.NotificationService;
 import com.example.oa.business.semantic.service.PeopleDirectory;
 import com.example.oa.business.semantic.support.Json;
+import com.example.oa.common.dto.AiActPatch;
+import com.example.oa.common.dto.AiActReviseResponse;
 import com.example.oa.common.exception.BusinessException;
 import com.example.oa.common.exception.PermissionDeniedException;
+import com.example.oa.common.result.Result;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -48,6 +53,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -378,5 +384,151 @@ class AgentActServiceImplTest {
         BusinessException e = assertThrows(BusinessException.class, () -> service.getPlan("P1", "e5"));
         assertTrue(e.getMsg().contains("已过期"));
         verify(planMapper).expire("P1");
+    }
+
+    // ---------------------------------------------------------------- 修订合并（B74）
+
+    /** 只传一步也不能把方案裁成一步；所有 ai_action 都要升到新 revision。 */
+    @Test
+    void patch_single_step_keeps_other_steps_and_moves_all_to_new_revision() {
+        when(planMapper.selectById("P1")).thenReturn(plan(AiPlan.PROPOSED, null, null), planOfRevision(2));
+        AiAction step1 = approvalAction(1, "L1", "approve", "通过 王子涵 年假 09-20~09-21（2 天）");
+        AiAction step2 = approvalAction(2, "L2", "reject", "驳回 王子涵 年假 09-22~09-23（2 天）");
+        List<AiAction> actions = new ArrayList<>(List.of(step1, step2));
+        when(actionMapper.selectByRevision("P1", 1)).thenReturn(actions);
+        when(actionMapper.selectByRevision("P1", 2)).thenReturn(actions);
+        when(planMapper.bumpRevision(eq("P1"), eq(1), anyString(), anyInt())).thenReturn(1);
+
+        ActPlanVO vo = service.reviseBySteps("P1", "e5", List.of(patch(1, null, "只改这一步的原因")));
+
+        assertEquals(2, vo.getSteps().size());
+        assertEquals("只改这一步的原因", vo.getSteps().get(0).getRationale());
+        // 第 2 步逐字段不变
+        assertEquals(step2.getRationale(), vo.getSteps().get(1).getRationale());
+        assertEquals(step2.getStatus(), vo.getSteps().get(1).getStatus());
+        assertEquals(Json.read(step2.getParamsJson(), Map.class), vo.getSteps().get(1).getParams());
+        // 所有动作都在新版本上，不会再出现「json 是全的、动作只剩一步」
+        assertEquals(2, step1.getPlanRevision());
+        assertEquals(2, step2.getPlanRevision());
+        verify(actionMapper, times(2)).updateById(any(AiAction.class));
+        ArgumentCaptor<AiPlanRevision> captor = ArgumentCaptor.forClass(AiPlanRevision.class);
+        verify(revisionMapper).insert(captor.capture());
+        assertEquals(2, Json.read(captor.getValue().getStepsJson(), List.class).size());
+    }
+
+    /** 对话式修订只回被改步的 patch，同样按整份方案合并。 */
+    @Test
+    void revise_text_patch_keeps_full_plan() {
+        when(planMapper.selectById("P1")).thenReturn(plan(AiPlan.PROPOSED, null, null), planOfRevision(2));
+        AiAction step1 = approvalAction(1, "L1", "approve", "通过 王子涵 年假 09-20~09-21（2 天）");
+        AiAction step2 = approvalAction(2, "L2", "approve", "通过 王子涵 年假 09-22~09-23（2 天）");
+        List<AiAction> actions = new ArrayList<>(List.of(step1, step2));
+        when(actionMapper.selectByRevision("P1", 1)).thenReturn(actions);
+        when(actionMapper.selectByRevision("P1", 2)).thenReturn(actions);
+        when(planMapper.bumpRevision(eq("P1"), eq(1), anyString(), anyInt())).thenReturn(1);
+        when(leaveRequestMapper.selectById("L2"))
+                .thenReturn(pending("L2", "e2", "annual", "2026-09-22", "2026-09-23", 2));
+        AiActReviseResponse response = new AiActReviseResponse();
+        response.setPatch(List.of(patch(2, approvalItems("L2", "reject", "材料不足"),
+                "用户改为驳回：材料不足")));
+        when(aiActClient.revise(any())).thenReturn(Result.success(response));
+
+        ActPlanVO vo = service.reviseByText("P1", "e5", "把第 2 步改成驳回，原因：材料不足");
+
+        assertEquals(2, vo.getSteps().size());
+        assertEquals("用户改为驳回：材料不足", vo.getSteps().get(1).getRationale());
+        // 未被模型改到的第 1 步还是原样
+        assertEquals("通过 王子涵 年假 09-20~09-21（2 天）", vo.getSteps().get(0).getSummary());
+        assertEquals(2, step1.getPlanRevision());
+    }
+
+    /** 改判后 summary 要跟着变，不能还写着「通过」。 */
+    @Test
+    void patch_decision_refreshes_summary_and_rationale() {
+        when(planMapper.selectById("P1")).thenReturn(plan(AiPlan.PROPOSED, null, null), planOfRevision(2));
+        AiAction step = approvalAction(1, "L1", "approve", "通过 王子涵 年假 09-20~09-21（2 天）");
+        List<AiAction> actions = new ArrayList<>(List.of(step));
+        when(actionMapper.selectByRevision("P1", 1)).thenReturn(actions);
+        when(actionMapper.selectByRevision("P1", 2)).thenReturn(actions);
+        when(planMapper.bumpRevision(eq("P1"), eq(1), anyString(), anyInt())).thenReturn(1);
+        when(leaveRequestMapper.selectById("L1"))
+                .thenReturn(pending("L1", "e1", "annual", "2026-09-20", "2026-09-21", 2));
+
+        ActPlanVO vo = service.reviseBySteps("P1", "e5",
+                List.of(patch(1, approvalItems("L1", "reject", "材料不足"), null)));
+
+        assertEquals("驳回 王子涵 年假 09-20~09-21（2 天）", vo.getSteps().get(0).getSummary());
+        assertEquals("用户改为驳回：材料不足", vo.getSteps().get(0).getRationale());
+        assertEquals("reject", vo.getSteps().get(0).getPreview().get("decision"));
+        assertFalse(Boolean.TRUE.equals(vo.getSteps().get(0).getPreview().get("needsHuman")));
+    }
+
+    /** 空 steps / 不存在的 stepNo 都要在写库前拒掉。 */
+    @Test
+    void patch_rejects_empty_and_unknown_steps() {
+        when(planMapper.selectById("P1")).thenReturn(plan(AiPlan.PROPOSED, null, null));
+        AiAction step = approvalAction(1, "L1", "approve", "通过 王子涵 年假 09-20~09-21（2 天）");
+        when(actionMapper.selectByRevision("P1", 1)).thenReturn(new ArrayList<>(List.of(step)));
+
+        BusinessException empty = assertThrows(BusinessException.class,
+                () -> service.reviseBySteps("P1", "e5", List.of()));
+        assertTrue(empty.getMsg().contains("没有要修改的步骤"));
+
+        BusinessException unknown = assertThrows(BusinessException.class,
+                () -> service.reviseBySteps("P1", "e5", List.of(patch(9, null, "改第 9 步"))));
+        assertTrue(unknown.getMsg().contains("方案里没有第 9 步"));
+
+        verify(planMapper, never()).bumpRevision(any(), anyInt(), any(), anyInt());
+        verify(actionMapper, never()).updateById(any(AiAction.class));
+    }
+
+    /** 改判只能改本步那张单，不能借 PATCH 换成别的 leaveId。 */
+    @Test
+    void patch_cannot_switch_to_another_leave() {
+        when(planMapper.selectById("P1")).thenReturn(plan(AiPlan.PROPOSED, null, null));
+        AiAction step = approvalAction(1, "L1", "approve", "通过 王子涵 年假 09-20~09-21（2 天）");
+        when(actionMapper.selectByRevision("P1", 1)).thenReturn(new ArrayList<>(List.of(step)));
+        when(leaveRequestMapper.selectById("L2"))
+                .thenReturn(pending("L2", "e2", "annual", "2026-09-22", "2026-09-23", 2));
+
+        BusinessException e = assertThrows(BusinessException.class,
+                () -> service.reviseBySteps("P1", "e5",
+                        List.of(patch(1, approvalItems("L2", "reject", "材料不足"), null))));
+        assertTrue(e.getMsg().contains("只能改本步的单据"));
+        verify(planMapper, never()).bumpRevision(any(), anyInt(), any(), anyInt());
+    }
+
+    private AiPlan planOfRevision(int revision) {        AiPlan plan = plan(AiPlan.PROPOSED, null, null);
+        plan.setRevision(revision);
+        return plan;
+    }
+
+    private AiAction approvalAction(int stepNo, String leaveId, String decision, String summary) {
+        AiAction action = action(stepNo, AiAction.PROPOSED, ActionRegistry.APPROVAL_BATCH,
+                approvalItems(leaveId, decision, "意见"));
+        Map<String, Object> preview = new LinkedHashMap<>();
+        preview.put("summary", summary);
+        preview.put("leaveId", leaveId);
+        preview.put("employeeName", "王子涵");
+        preview.put("leaveTypeName", "年假");
+        preview.put("startDate", "2026-09-20");
+        preview.put("endDate", "2026-09-21");
+        preview.put("days", 2.0);
+        preview.put("decision", decision);
+        preview.put("needsHuman", false);
+        action.setPreviewJson(Json.write(preview));
+        return action;
+    }
+
+    private static Map<String, Object> approvalItems(String leaveId, String decision, String comment) {
+        return Map.of("items", List.of(Map.of("leaveId", leaveId, "decision", decision, "comment", comment)));
+    }
+
+    private AiActPatch patch(Integer stepNo, Map<String, Object> params, String rationale) {
+        AiActPatch patch = new AiActPatch();
+        patch.setStepNo(stepNo);
+        patch.setParams(params);
+        patch.setRationale(rationale);
+        return patch;
     }
 }

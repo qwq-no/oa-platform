@@ -517,7 +517,7 @@ public class AgentActServiceImpl implements AgentActService {
         AiPlan plan = requireOwnPlan(planId, employeeId);
         requireProposed(plan);
         if (steps == null || steps.isEmpty()) {
-            throw new BusinessException("请给出要修改的步骤");
+            throw new BusinessException("没有要修改的步骤");
         }
         return applyPatches(plan, steps);
     }
@@ -528,109 +528,43 @@ public class AgentActServiceImpl implements AgentActService {
         for (AiAction action : actions) {
             byStep.put(action.getStepNo(), action);
         }
-        int newRevision = plan.getRevision() + 1;
-        List<Draft> updated = new ArrayList<>();
-        List<AiAction> changedActions = new ArrayList<>();
-
+        Map<Integer, AiActPatch> patchByStep = new LinkedHashMap<>();
         for (AiActPatch patch : patches) {
             if (patch.getStepNo() == null) {
                 throw new BusinessException("patch 缺 stepNo");
             }
-            AiAction action = byStep.get(patch.getStepNo());
-            if (action == null) {
+            if (!byStep.containsKey(patch.getStepNo())) {
                 throw new BusinessException("方案里没有第 " + patch.getStepNo() + " 步");
             }
-            if (patch.getAction() != null && !patch.getAction().isBlank()
-                    && !patch.getAction().equals(action.getActionType())) {
-                throw new BusinessException("第 " + patch.getStepNo() + " 步的动作类型不能改");
-            }
-            Map<String, Object> currentParams = map(action.getParamsJson());
-            boolean paramsChanged = patch.getParams() != null && !patch.getParams().isEmpty();
-            Map<String, Object> params = paramsChanged ? patch.getParams() : currentParams;
-            Map<String, Object> validated = paramsChanged
-                    ? ActionRegistry.validate(action.getActionType(), params) : params;
-            Map<String, Object> preview = map(action.getPreviewJson());
-            Map<String, Object> source = map(action.getSourceJson());
-            String summary = string(preview.get("summary"));
-            String rationale = patch.getRationale() == null || patch.getRationale().isBlank()
-                    ? action.getRationale() : truncate(patch.getRationale().trim(), MAX_RATIONALE);
-            boolean needsHuman = AiAction.NEEDS_HUMAN.equals(action.getStatus()) && !paramsChanged;
-
-            if (ActionRegistry.APPROVAL_BATCH.equals(action.getActionType())) {
-                if (paramsChanged) {
-                    // 用户改的审批决定：只允许改自己待办里的单，且必须仍是 pending
-                    Object raw = validated.get("items");
-                    if (!(raw instanceof List<?> items) || items.isEmpty()) {
-                        throw new BusinessException("第 " + patch.getStepNo() + " 步没有有效的审批条目");
-                    }
-                    for (Object value : items) {
-                        if (!(value instanceof Map<?, ?> item)) {
-                            continue;
-                        }
-                        String leaveId = item.get("leaveId") == null ? null : item.get("leaveId").toString();
-                        LeaveRequest leave = leaveId == null ? null : leaveRequestMapper.selectById(leaveId);
-                        if (leave == null) {
-                            throw new BusinessException("第 " + patch.getStepNo() + " 步的请假单不存在：" + leaveId);
-                        }
-                        if (!LeaveStateMachine.PENDING.equals(leave.getStatus())) {
-                            throw new BusinessException("请假单 " + leaveId + " 已不是 pending，不能改动");
-                        }
-                    }
-                    Map<String, Object> first = firstItem(validated);
-                    if (first != null) {
-                        preview.put("decision", first.get("decision"));
-                        preview.put("needsHuman", false);
-                    }
-                    if (patch.getRationale() == null || patch.getRationale().isBlank()) {
-                        rationale = "用户修改：第 " + patch.getStepNo() + " 步改为「"
-                                + decisionLabel(string(preview.get("decision"))) + "」";
-                    }
-                }
-            } else if (ActionRegistry.LEAVE_APPLY.equals(action.getActionType())) {
-                Draft refreshed = applyDraft(action.getUserId(), validated);
-                summary = refreshed.summary();
-                preview = refreshed.preview();
-                source = refreshed.source();
-                if (patch.getRationale() == null || patch.getRationale().isBlank()) {
-                    rationale = refreshed.rationale();
-                }
-            } else if (ActionRegistry.LEAVE_CANCEL.equals(action.getActionType())) {
-                Draft refreshed = cancelDraft(action.getUserId(), validated);
-                summary = refreshed.summary();
-                preview = refreshed.preview();
-                source = refreshed.source();
-                if (patch.getRationale() == null || patch.getRationale().isBlank()) {
-                    rationale = refreshed.rationale();
-                }
-            } else if (ActionRegistry.NOTICE_PUBLISH.equals(action.getActionType())) {
-                Draft refreshed = noticeDraft(validated);
-                summary = refreshed.summary();
-                preview = refreshed.preview();
-                source = refreshed.source();
-                if (patch.getRationale() == null || patch.getRationale().isBlank()) {
-                    rationale = refreshed.rationale();
-                }
-            }
-            updated.add(new Draft(action.getActionType(), validated, summary, rationale, source, preview,
-                    needsHuman, needsHuman ? action.getError() : null));
-            changedActions.add(action);
+            patchByStep.put(patch.getStepNo(), patch);
         }
+        if (patchByStep.isEmpty()) {
+            throw new BusinessException("没有要修改的步骤");
+        }
+        int newRevision = plan.getRevision() + 1;
 
-        // 先做条件更新（status=proposed AND revision=旧版本），抢不到说明有人先改了；
-        // steps_json 必须是「全量步骤」——没改到的步按原样带入，不能只写改过的几步
+        // 按 stepNo 把 patch 合并进「整份」方案：没提到的步原样保留。
+        // 页面直改可能只传一步、对话式 revise 也只会回被改步的 patch，
+        // 若这里只拿 patch 建结果，方案就会被裁成一步。
         List<Draft> merged = new ArrayList<>();
+        List<AiAction> mergedActions = new ArrayList<>();
         for (AiAction action : actions) {
-            int index = indexOfStep(changedActions, action.getStepNo());
-            merged.add(index >= 0 ? updated.get(index) : draftsOf(List.of(action)).get(0));
+            AiActPatch patch = patchByStep.get(action.getStepNo());
+            merged.add(patch == null ? draftsOf(List.of(action)).get(0) : patchedDraft(action, patch));
+            mergedActions.add(action);
         }
         String stepsJson = Json.write(planSteps(merged));
         if (planMapper.bumpRevision(plan.getId(), plan.getRevision(), stepsJson, 1) == 0) {
             throw new BusinessException("方案已变更，请刷新后重试");
         }
+
+        // 全量升版本：所有步都挂到 newRevision 上，未改的步只换版本号、字段原样带过去。
+        // 这样 selectByRevision(planId, plan.getRevision()).size() 才等于步骤数，
+        // 不会出现「steps_json 是全的、ai_action 只剩一步」。
         String now = DB_DT.format(LocalDateTime.now());
-        for (int i = 0; i < changedActions.size(); i++) {
-            AiAction action = changedActions.get(i);
-            Draft draft = updated.get(i);
+        for (int i = 0; i < mergedActions.size(); i++) {
+            AiAction action = mergedActions.get(i);
+            Draft draft = merged.get(i);
             action.setPlanRevision(newRevision);
             action.setParamsJson(Json.write(draft.params()));
             action.setPreviewJson(Json.write(draft.preview()));
@@ -645,16 +579,133 @@ public class AgentActServiceImpl implements AgentActService {
         revision.setId(TokenUtil.newUuid());
         revision.setPlanId(plan.getId());
         revision.setRevision(newRevision);
-        revision.setStepsJson(Json.write(fullStepsOf(actionMapper.selectByRevision(plan.getId(), newRevision))));
+        // 版本快照与 ai_action 用同一份合并结果，二者必须一致
+        revision.setStepsJson(Json.write(fullSteps(merged)));
         revision.setEditedBy(AiPlanRevision.EDITED_BY_USER);
         revision.setCreatedAt(now);
         revisionMapper.insert(revision);
 
         AiPlan fresh = planMapper.selectById(plan.getId());
         List<AiAction> freshActions = actionMapper.selectByRevision(fresh.getId(), fresh.getRevision());
-        log.info("Agent 方案修订: planId={}, revision={}→{}, 改动步数={}",
-                plan.getId(), plan.getRevision(), newRevision, changedActions.size());
+        if (freshActions.size() != merged.size()) {
+            throw new BusinessException("方案步骤数据不一致（" + freshActions.size() + "/" + merged.size()
+                    + "），请刷新后重试");
+        }
+        log.info("Agent 方案修订: planId={}, revision={}→{}, 改动步数={}, 总步数={}",
+                plan.getId(), plan.getRevision(), newRevision, patchByStep.size(), merged.size());
         return toVO(fresh, freshActions, false);
+    }
+
+    /** 按一条 patch 生成改动后的 Draft：参数、原因、标题联动刷新。 */
+    private Draft patchedDraft(AiAction action, AiActPatch patch) {
+        if (patch.getAction() != null && !patch.getAction().isBlank()
+                && !patch.getAction().equals(action.getActionType())) {
+            throw new BusinessException("第 " + patch.getStepNo() + " 步的动作类型不能改");
+        }
+        Map<String, Object> currentParams = map(action.getParamsJson());
+        boolean paramsChanged = patch.getParams() != null && !patch.getParams().isEmpty();
+        Map<String, Object> params = paramsChanged ? patch.getParams() : currentParams;
+        Map<String, Object> validated = paramsChanged
+                ? ActionRegistry.validate(action.getActionType(), params) : params;
+        Map<String, Object> preview = map(action.getPreviewJson());
+        Map<String, Object> source = map(action.getSourceJson());
+        String summary = string(preview.get("summary"));
+        String rationale = patch.getRationale() == null || patch.getRationale().isBlank()
+                ? action.getRationale() : truncate(patch.getRationale().trim(), MAX_RATIONALE);
+        boolean needsHuman = AiAction.NEEDS_HUMAN.equals(action.getStatus()) && !paramsChanged;
+
+        if (ActionRegistry.APPROVAL_BATCH.equals(action.getActionType())) {
+            if (paramsChanged) {
+                // 用户改的审批决定：只允许改自己待办里的单，且必须仍是 pending
+                Object raw = validated.get("items");
+                if (!(raw instanceof List<?> items) || items.isEmpty()) {
+                    throw new BusinessException("第 " + patch.getStepNo() + " 步没有有效的审批条目");
+                }
+                for (Object value : items) {
+                    if (!(value instanceof Map<?, ?> item)) {
+                        continue;
+                    }
+                    String leaveId = item.get("leaveId") == null ? null : item.get("leaveId").toString();
+                    LeaveRequest leave = leaveId == null ? null : leaveRequestMapper.selectById(leaveId);
+                    if (leave == null) {
+                        throw new BusinessException("第 " + patch.getStepNo() + " 步的请假单不存在：" + leaveId);
+                    }
+                    if (!LeaveStateMachine.PENDING.equals(leave.getStatus())) {
+                        throw new BusinessException("请假单 " + leaveId + " 已不是 pending，不能改动");
+                    }
+                    String expected = string(preview.get("leaveId"));
+                    if (expected != null && !expected.equals(leaveId)) {
+                        throw new BusinessException("第 " + patch.getStepNo() + " 步只能改本步的单据（"
+                                + expected + "），不能换成 " + leaveId);
+                    }
+                }
+                Map<String, Object> first = firstItem(validated);
+                if (first != null) {
+                    preview.put("decision", first.get("decision"));
+                    preview.put("needsHuman", false);
+                    // 改判后标题跟着变：通过 X → 驳回 X，不能和 preview.decision 打架
+                    summary = approvalSummary(preview, validated);
+                    if (patch.getRationale() == null || patch.getRationale().isBlank()) {
+                        String comment = trimToNull(string(first.get("comment")));
+                        rationale = "用户改为" + decisionLabel(string(preview.get("decision")))
+                                + "：" + nullToDefault(comment, "用户手动改判");
+                    }
+                }
+            }
+        } else if (ActionRegistry.LEAVE_APPLY.equals(action.getActionType())) {
+            Draft refreshed = applyDraft(action.getUserId(), validated);
+            summary = refreshed.summary();
+            preview = refreshed.preview();
+            source = refreshed.source();
+            if (patch.getRationale() == null || patch.getRationale().isBlank()) {
+                rationale = refreshed.rationale();
+            }
+        } else if (ActionRegistry.LEAVE_CANCEL.equals(action.getActionType())) {
+            Draft refreshed = cancelDraft(action.getUserId(), validated);
+            summary = refreshed.summary();
+            preview = refreshed.preview();
+            source = refreshed.source();
+            if (patch.getRationale() == null || patch.getRationale().isBlank()) {
+                rationale = refreshed.rationale();
+            }
+        } else if (ActionRegistry.NOTICE_PUBLISH.equals(action.getActionType())) {
+            Draft refreshed = noticeDraft(validated);
+            summary = refreshed.summary();
+            preview = refreshed.preview();
+            source = refreshed.source();
+            if (patch.getRationale() == null || patch.getRationale().isBlank()) {
+                rationale = refreshed.rationale();
+            }
+        }
+        // 标题以 summary 为准回写 preview：不然改判后 preview.summary 还是旧的「通过」
+        if (summary != null) {
+            preview.put("summary", summary);
+        }
+        return new Draft(action.getActionType(), validated, summary, rationale, source, preview,
+                needsHuman, needsHuman ? action.getError() : null);
+    }
+
+    /** 改判后按 preview 里的事实重拼标题，格式与 batchDraft 一致。 */
+    private static String approvalSummary(Map<String, Object> preview, Map<String, Object> params) {
+        Map<String, Object> first = firstItem(params);
+        String decision = first == null ? null : string(first.get("decision"));
+        String verb = switch (decision == null ? "" : decision) {
+            case ApprovalAdvisor.APPROVE -> "通过";
+            case ApprovalAdvisor.REJECT -> "驳回";
+            default -> null;
+        };
+        if (verb == null) {
+            return string(preview.get("summary"));
+        }
+        String employeeName = nullToDefault(string(preview.get("employeeName")), "（未知申请人）");
+        String typeName = nullToDefault(string(preview.get("leaveTypeName")), "请假");
+        String start = string(preview.get("startDate"));
+        String end = string(preview.get("endDate"));
+        if (start == null || end == null || !(preview.get("days") instanceof Number number)) {
+            return verb + " " + employeeName;
+        }
+        return verb + " " + employeeName + " " + typeName + " " + shortDate(start) + "~" + shortDate(end)
+                + "（" + ApprovalAdvisor.plain(number.doubleValue()) + " 天）";
     }
 
     // ================================================================ 授权 / 执行
