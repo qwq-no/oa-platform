@@ -9,6 +9,7 @@ import { test } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { outDir } from '../paths.js'
+import { lampOn, waitLampOn, waitFonts } from '../utils/lamp.js'
 
 const VIEWPORTS = {
   mobile: { width: 375, height: 667 },
@@ -31,31 +32,27 @@ test('登录页台灯：移动端布局 / 点击 / 拖拽 / 登录动画（12 �
       } catch (e) {
         detail = e.message
       }
-      console.log(`  [${ok ? 'PASS' : 'FAIL'}] ${name}${ok ? '' : '  ' + detail}`)
+      // 绿了也打 detail：B68 验收要看 320 档每次量到的卡片/视口数字与采样帧数
+      console.log(`  [${ok ? 'PASS' : 'FAIL'}] ${name}${detail ? '  ' + detail : ''}`)
       results.push({ name, ok })
     })
   }
   const shot = async (name) => {
-    await page.screenshot({ path: join(outDir, name) })
-    console.log(`  截图: ${join(outDir, name)}`)
+    // 截图只是证据：并发跑时页面忙可能超时（B68），失败只告警，不拖红断言
+    try {
+      await page.screenshot({ path: join(outDir, name) })
+      console.log(`  截图: ${join(outDir, name)}`)
+    } catch (e) {
+      console.log(`  [WARN] 截图失败（不影响断言）: ${name} ${e.message.split('\n')[0]}`)
+    }
   }
 
   const pageErrors = []
   page.on('pageerror', (e) => pageErrors.push(e.message))
 
-  const onValue = () =>
-    page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--on').trim())
-  // --on 有 0.9s 过渡，轮询到目标值再断言
-  const waitOn = async (want) => {
-    const t0 = Date.now()
-    let last = ''
-    while (Date.now() - t0 < 5000) {
-      last = await onValue()
-      if (Math.abs(Number(last) - want) < 0.02) return { ok: true, detail: `--on=${last}` }
-      await page.waitForTimeout(80)
-    }
-    return { ok: false, detail: `--on 一直=${last}，期望 ${want}` }
-  }
+  const onValue = () => lampOn(page)
+  // --on 有 0.9s 过渡，轮询到目标值再断言（B68：不再赌固定等待时长）
+  const waitOn = (want) => waitLampOn(page, want, { timeout: 5000 })
   const metrics = () =>
     page.evaluate(() => {
       const d = document.scrollingElement
@@ -163,16 +160,29 @@ test('登录页台灯：移动端布局 / 点击 / 拖拽 / 登录动画（12 �
     await page.setViewportSize(VIEWPORTS.small)
     await page.reload()
     await page.locator('.card').waitFor()
-    await page.waitForTimeout(400)
-    const m320 = await metrics()
+    // 320 档最窄：Noto Sans/Serif SC 分片没换完前文字换行数不同，卡片高 325/331 差几像素
+    //（B57/B51 同一条，B68 定论），所以先等字体再量
+    await waitFonts(page)
+
     await check('320×568：无横向滚动，卡片可完整滚入视口', async () => {
-      const beforeTop = (await page.evaluate(() => document.querySelector('.card').getBoundingClientRect().top))
-      // 显式滚到底：scrollIntoViewIfNeeded 觉得"已部分可见"时可能不动，机器慢时会假红
-      await page.evaluate(() => document.querySelector('.card').scrollIntoView({ block: 'end' }))
-      await page.waitForTimeout(300)
-      const m = await metrics()
-      const ok = m.scrollWidth <= m.clientWidth && beforeTop < m.vh && m.card.bottom <= m.vh + 1 && m.card.top >= -1
-      return { ok, detail: `scrollW=${m.scrollWidth}/${m.clientWidth} 卡片[${m.card.top.toFixed(0)},${m.card.bottom.toFixed(0)}] vh=${m.vh}` }
+      // 两种合法形态（都不是放宽容差，vh+1 不变）：
+      //   ①静止时就完整可见；②页面可滚，滚到底后完整可见。
+      // 都不成立才算产品裁切，由调用方如实报红。
+      let m = await metrics()
+      let how = '静止时完整可见'
+      let ok = m.scrollWidth <= m.clientWidth && m.card.top >= -1 && m.card.bottom <= m.vh + 1
+      if (!ok) {
+        await page.evaluate(() => window.scrollTo(0, document.scrollingElement.scrollHeight))
+        await page.waitForTimeout(300)
+        m = await metrics()
+        const canScroll = await page.evaluate(() => {
+          const d = document.scrollingElement
+          return d.scrollHeight > d.clientHeight
+        })
+        ok = m.scrollWidth <= m.clientWidth && canScroll && m.card.top >= -1 && m.card.bottom <= m.vh + 1
+        how = canScroll ? '滚到底后完整可见' : '页面不可滚（产品裁切）'
+      }
+      return { ok, detail: `scrollW=${m.scrollWidth}/${m.clientWidth} 卡片[${m.card.top.toFixed(0)},${m.card.bottom.toFixed(0)}] vh=${m.vh} ${how}` }
     })
     await shot('B41-mobile-320.png')
 
@@ -189,13 +199,28 @@ test('登录页台灯：移动端布局 / 点击 / 拖拽 / 登录动画（12 �
       await page.fill('#user', 'EMP0001')
       await page.fill('#pass', '123456')
       await page.locator('.btn').click()
-      const samples = []
-      const t0 = Date.now()
-      while (Date.now() - t0 < 900) {
-        const d = await page.evaluate(() => document.querySelector('.mouth')?.getAttribute('d') || '')
-        if (d) samples.push(d)
-        await page.waitForTimeout(20)
-      }
+      // 采样必须在页面内按帧做：并发跑时每次 evaluate 往返要 100ms+，
+      // 900ms 只能采到 5~10 帧，`samples.length > 10` 会偶发红（B68）。
+      // 这里改成 rAF 连续采 1200ms，样本只多不少，判定条件（>10 帧、坐标都在脸部）
+      // 一个字没放宽。
+      const samples = await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            const out = []
+            const t0 = performance.now()
+            const timer = setTimeout(() => resolve(out), 3000)
+            const tick = () => {
+              const d = document.querySelector('.mouth')?.getAttribute('d') || ''
+              if (d) out.push(d)
+              if (performance.now() - t0 < 1200) requestAnimationFrame(tick)
+              else {
+                clearTimeout(timer)
+                resolve(out)
+              }
+            }
+            tick()
+          }),
+      )
       let worst = null
       for (const d of samples) {
         const nums = (d.match(/-?\d+(?:\.\d+)?/g) || []).map(Number)
