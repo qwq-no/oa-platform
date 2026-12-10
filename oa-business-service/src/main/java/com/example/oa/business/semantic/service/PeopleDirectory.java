@@ -7,8 +7,11 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 人员/部门的只读目录（B59 审批链 resolver 的数据源）。
@@ -94,7 +97,46 @@ public class PeopleDirectory {
                 departmentId);
     }
 
+    /**
+     * 批量取员工姓名：{@code id → real_name}（B69 列表回填用）。
+     * <p>
+     * 一页只发一条 SQL：id 先去重、空白丢掉，**空集合不发查询**。
+     */
+    public Map<String, String> employeeNames(Collection<String> employeeIds) {
+        return names("SELECT id, real_name FROM sys_employee WHERE id IN (", employeeIds, "real_name");
+    }
+
+    /** 批量取部门名：{@code id → name}；与 {@link #employeeNames} 同口径（去重、空集合不发查询）。 */
+    public Map<String, String> departmentNames(Collection<String> departmentIds) {
+        return names("SELECT id, name FROM sys_department WHERE id IN (", departmentIds, "name");
+    }
+
     // ------------------------------------------------------------------ 内部
+
+    private Map<String, String> names(String sqlPrefix, Collection<String> ids, String nameColumn) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (ids == null) {
+            return out;
+        }
+        Set<String> distinct = new LinkedHashSet<>();
+        for (String id : ids) {
+            if (id != null && !id.isBlank()) {
+                distinct.add(id);
+            }
+        }
+        if (distinct.isEmpty()) {
+            return out;
+        }
+        List<String> args = new ArrayList<>(distinct);
+        String sql = sqlPrefix + placeholders(args.size()) + ")";
+        for (Map<String, Object> row : jdbcTemplate.queryForList(sql, args.toArray())) {
+            String id = text(row, "id");
+            if (id != null) {
+                out.put(id, text(row, nameColumn));
+            }
+        }
+        return out;
+    }
 
     private Employee first(String sql, Object arg) {
         List<Employee> rows = toEmployees(jdbcTemplate.queryForList(sql, arg));

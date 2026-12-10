@@ -43,4 +43,16 @@ public class LeaveRequest {
     /** 审批轨迹（各级 label + decision + 实际审批人），非库字段 */
     @TableField(exist = false)
     private List<LeaveChainStepVO> chain;
+
+    // ---------------------------------------------------------------- B69 展示姓名（非库字段）
+
+    /** 申请人姓名（{@code sys_employee.real_name}，按 {@code employee_id}）；查不到为 null */
+    @TableField(exist = false)
+    private String employeeName;
+    /** 申请人部门名（{@code sys_department.name}，按 {@code department_id}）；部门为空/查不到为 null */
+    @TableField(exist = false)
+    private String departmentName;
+    /** 审批人姓名（按 {@code approver_id}；老单＝实际审批人，多级单＝最后一级实际审批人）；未批为 null */
+    @TableField(exist = false)
+    private String approverName;
 }

@@ -14,10 +14,12 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -52,6 +54,9 @@ class LeaveApprovalServiceTest {
         when(directory.byId("e4")).thenReturn(employee("e4", "u4", "EMP0004", "陈雅琴", "d3"));
         when(directory.byNo("EMP0005")).thenReturn(employee("e5m", "u5m", "EMP0005", "孙丽华", "d4"));
         when(directory.byNo("EMP0004")).thenReturn(employee("e4", "u4", "EMP0004", "陈雅琴", "d3"));
+        // B69：无姓名时回填流程照样跑（默认空映射）
+        when(directory.employeeNames(any())).thenReturn(Map.of());
+        when(directory.departmentNames(any())).thenReturn(Map.of());
     }
 
     private PeopleDirectory.Employee employee(String id, String userId, String no, String name, String dept) {
@@ -214,6 +219,61 @@ class LeaveApprovalServiceTest {
                 List.of(new LeaveApprovalService.Candidate("eX", "EMP9999", "无账号", "人事组", null))));
 
         verify(notificationService, never()).publish(anyString(), any());
+    }
+
+    @Test
+    void fillDisplay_fills_applicant_department_and_approver_names() {
+        LeaveRequest leave = new LeaveRequest();
+        leave.setId("L1");
+        leave.setEmployeeId("e5");
+        leave.setDepartmentId("d4");
+        leave.setApproverId("e5m");
+        when(stepMapper.selectList(any(QueryWrapper.class))).thenReturn(List.of());
+        when(directory.employeeNames(any())).thenReturn(Map.of("e5", "王子涵", "e5m", "孙丽华"));
+        when(directory.departmentNames(any())).thenReturn(Map.of("d4", "产品研发部"));
+
+        service.fillDisplay(leave);
+
+        assertEquals("王子涵", leave.getEmployeeName());
+        assertEquals("产品研发部", leave.getDepartmentName());
+        assertEquals("孙丽华", leave.getApproverName());
+        assertTrue(leave.getChain().isEmpty());
+    }
+
+    @Test
+    void fillDisplay_keeps_null_for_missing_department_and_unapproved_order() {
+        LeaveRequest leave = new LeaveRequest();
+        leave.setId("L2");
+        leave.setEmployeeId("eUnknown");
+        // 部门为空、还没人批（approver_id 为空）
+        when(stepMapper.selectList(any(QueryWrapper.class))).thenReturn(List.of());
+
+        service.fillDisplay(leave);
+
+        assertNull(leave.getEmployeeName());
+        assertNull(leave.getDepartmentName());
+        assertNull(leave.getApproverName(), "未批的单不能瞎填审批人");
+    }
+
+    @Test
+    void fillDisplay_multi_level_approver_name_is_last_level_decider() {
+        LeaveRequest leave = new LeaveRequest();
+        leave.setId("L1"); // step() 默认 leaveId=L1
+        leave.setEmployeeId("e5");
+        leave.setDepartmentId(null);
+        leave.setApproverId("e4"); // 最后一级（陈雅琴）批完才写 approver_id
+        LeaveApprovalStep first = step(1, "部门负责人", LeaveApprovalStep.APPROVED, "[]");
+        first.setDecidedBy("e5m");
+        LeaveApprovalStep second = step(2, "上级部门负责人", LeaveApprovalStep.APPROVED, "[]");
+        second.setDecidedBy("e4");
+        when(stepMapper.selectList(any(QueryWrapper.class))).thenReturn(List.of(first, second));
+        when(directory.employeeNames(any())).thenReturn(Map.of("e5", "王子涵", "e4", "陈雅琴"));
+
+        service.fillDisplay(leave);
+
+        assertEquals("陈雅琴", leave.getApproverName());
+        assertEquals("陈雅琴", leave.getChain().get(1).getDecidedByName());
+        assertNull(leave.getDepartmentName());
     }
 
     private LeaveApprovalStep step(int level, String label, String decision, String candidatesJson) {

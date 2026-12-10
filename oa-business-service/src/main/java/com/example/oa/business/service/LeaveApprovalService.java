@@ -192,11 +192,12 @@ public class LeaveApprovalService {
                 .anyMatch(step -> snapshot(step).stream().anyMatch(c -> employeeId.equals(c.employeeId())));
     }
 
-    /** 补全展示字段：{@code currentLabel} + {@code chain}（批量，一次查完）。 */
+    /** 补全展示字段：{@code currentLabel} + {@code chain} + 三个姓名（批量，一次查完）。 */
     public void fillDisplay(List<LeaveRequest> records) {
         if (records == null || records.isEmpty()) {
             return;
         }
+        fillPeopleNames(records);
         List<String> ids = records.stream().map(LeaveRequest::getId).filter(Objects::nonNull).toList();
         if (ids.isEmpty()) {
             return;
@@ -213,6 +214,35 @@ public class LeaveApprovalService {
                     .map(LeaveApprovalStep::getLabel)
                     .findFirst()
                     .orElse(null));
+        }
+    }
+
+    /**
+     * 回填申请人 / 部门 / 审批人姓名（B69）。
+     * <p>
+     * 一页最多 2 条 SQL（员工一条、部门一条）：申请人 id 与审批人 id 合并到同一个员工查询里，
+     * 不按行查、不循环发 SQL。查不到就是 {@code null}，不填空串。
+     */
+    private void fillPeopleNames(List<LeaveRequest> records) {
+        Set<String> employeeIds = new LinkedHashSet<>();
+        Set<String> departmentIds = new LinkedHashSet<>();
+        for (LeaveRequest leave : records) {
+            employeeIds.add(leave.getEmployeeId());
+            employeeIds.add(leave.getApproverId());
+            departmentIds.add(leave.getDepartmentId());
+        }
+        Map<String, String> personNames = directory.employeeNames(employeeIds);
+        Map<String, String> deptNames = directory.departmentNames(departmentIds);
+        if (personNames == null) {
+            personNames = Map.of();
+        }
+        if (deptNames == null) {
+            deptNames = Map.of();
+        }
+        for (LeaveRequest leave : records) {
+            leave.setEmployeeName(leave.getEmployeeId() == null ? null : personNames.get(leave.getEmployeeId()));
+            leave.setApproverName(leave.getApproverId() == null ? null : personNames.get(leave.getApproverId()));
+            leave.setDepartmentName(leave.getDepartmentId() == null ? null : deptNames.get(leave.getDepartmentId()));
         }
     }
 
