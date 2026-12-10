@@ -19,3 +19,8 @@ export function approveLeave(id, data) {
 export function getApprovedLeaves(params) {
   return request({ url: '/leaves/approved', method: 'get', params })
 }
+
+/** 详情：带 currentLevel / totalLevels / currentLabel / chain（`60` 新增） */
+export function getLeaveDetail(id) {
+  return request({ url: `/leaves/detail/${id}`, method: 'get' })
+}

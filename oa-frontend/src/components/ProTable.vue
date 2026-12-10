@@ -42,6 +42,8 @@ defineProps({
   // 行操作是否显示默认编辑/删除按钮
   showEdit: { type: Boolean, default: true },
   showDelete: { type: Boolean, default: true },
+  // 操作列宽度：默认 180 保持既有页面不变，按钮多的页面自己加宽
+  actionsWidth: { type: [Number, String], default: 180 },
   editPermission: { type: String, default: '' },
   deletePermission: { type: String, default: '' },
 })
@@ -127,7 +129,7 @@ function onDialogCancel() { emit('dialog-cancel') }
         <el-table-column
           v-if="showEdit || showDelete || $slots.actions"
           label="操作"
-          width="180"
+          :width="actionsWidth"
           :fixed="isNarrow ? false : 'right'"
         >
           <template #default="scope">
