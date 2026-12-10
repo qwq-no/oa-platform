@@ -1,11 +1,12 @@
 <script setup>
 import { ref, onMounted } from 'vue'
-import { getMyLeaves } from '@/api/business/leave'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { cancelLeave, getMyLeaves } from '@/api/business/leave'
 import { useTable } from '@/composables/useTable'
 import ProTable from '@/components/ProTable.vue'
 import LeaveDetailDrawer from '@/components/LeaveDetailDrawer.vue'
 import {
-  leaveTypeText, progressText, statusTagType, statusText,
+  approverText, leaveTypeText, progressText, statusTagType, statusText,
 } from '@/utils/leaveStatus'
 
 const columns = [
@@ -36,6 +37,56 @@ const drawerRow = ref(null)
 function openDetail(row) {
   drawerRow.value = row
   drawerVisible.value = true
+}
+
+/**
+ * 撤回 / 撤销的两种口径（`70`）：
+ * - `pending` 撤回：原因可留空，流程立即终止；
+ * - `approved` 撤销：原因必填，后端会回滚已扣的年假额度。
+ */
+const CANCEL_CONFIG = {
+  pending: {
+    title: '撤回请假',
+    tip: '撤回后审批流程立即终止。',
+    reasonRequired: false,
+    success: '已撤回',
+  },
+  approved: {
+    title: '撤销请假',
+    tip: '撤销后将回滚已扣的年假额度，且无法恢复。',
+    reasonRequired: true,
+    success: '已撤销',
+  },
+}
+
+async function handleCancel(row) {
+  const cfg = CANCEL_CONFIG[row.status]
+  if (!cfg) return
+
+  let reason = ''
+  try {
+    const res = await ElMessageBox.prompt(
+      cfg.tip,
+      cfg.title,
+      {
+        inputType: 'textarea',
+        inputPlaceholder: cfg.reasonRequired ? '撤销原因（必填）' : '原因（可留空）',
+        inputValidator: (v) => (!cfg.reasonRequired || (v && v.trim()) ? true : '请填写撤销原因'),
+      },
+    )
+    reason = (res.value || '').trim()
+  } catch {
+    return // 用户取消
+  }
+
+  try {
+    await cancelLeave(row.id, reason ? { reason } : {})
+    ElMessage.success(cfg.success)
+    // 不做乐观更新：以后端状态为准，重新拉列表
+    fetchRecords()
+  } catch {
+    /* 失败时 request 拦截器已把后端 msg 弹出，这里不再弹第二次 */
+  }
 }
 
 function buildParams() {
@@ -77,6 +128,7 @@ onMounted(fetchRecords)
     :pagination="pagination"
     :show-search="false" :show-add="false"
     :show-edit="false" :show-delete="false"
+    :actions-width="190"
     class="my-leaves"
     @size-change="handleSizeChange"
     @page-change="handlePageChange"
@@ -92,10 +144,12 @@ onMounted(fetchRecords)
       <el-tag :type="statusTagType(row.status)" size="small">{{ statusText(row.status) }}</el-tag>
     </template>
     <template #progress="{ row }">{{ progressText(row) }}</template>
-    <template #approverName="{ row }">{{ row.approverName || '-' }}</template>
+    <template #approverName="{ row }">{{ approverText(row) }}</template>
     <template #approveComment="{ row }">{{ row.approveComment || '-' }}</template>
     <template #actions="{ row }">
       <el-button type="primary" link @click.stop="openDetail(row)">详情</el-button>
+      <el-button v-if="row.status === 'pending'" type="warning" link @click.stop="handleCancel(row)">撤回</el-button>
+      <el-button v-else-if="row.status === 'approved'" type="danger" link @click.stop="handleCancel(row)">撤销</el-button>
     </template>
   </ProTable>
 

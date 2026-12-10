@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  approvalHint, decisionText, decisionTagType, isHistoricalLeave,
+  approvalHint, approverText, decisionText, decisionTagType, isHistoricalLeave,
   leaveTypeText, progressText, statusTagType, statusText,
 } from './leaveStatus'
 
@@ -85,5 +85,20 @@ describe('审批弹窗「本次为第 x/y 级」', () => {
   it('chain 里查不到下一级时用级次兜底', () => {
     expect(approvalHint({ status: 'pending', currentLevel: 1, totalLevels: 3, chain: [] }))
       .toBe('本次为第 1/3 级，批完后流转至「第 2 级」。')
+  })
+})
+
+describe('审批人列文案（B69 真名 + pending 兜底）', () => {
+  it('后端给了真名就用真名', () => {
+    expect(approverText({ status: 'approved', approverName: '孙丽华' })).toBe('孙丽华')
+  })
+
+  it('待审批且没有审批人 → 「待审批」，不是 `-`', () => {
+    expect(approverText({ status: 'pending', approverName: null })).toBe('待审批')
+  })
+
+  it('其它状态为空才是 `-`，空行不崩', () => {
+    expect(approverText({ status: 'cancelled', approverName: null })).toBe('-')
+    expect(approverText(null)).toBe('-')
   })
 })

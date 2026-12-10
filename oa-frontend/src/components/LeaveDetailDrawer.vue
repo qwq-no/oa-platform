@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { getLeaveDetail } from '@/api/business/leave'
 import LeaveChainTimeline from './LeaveChainTimeline.vue'
-import { leaveTypeText, progressText, statusTagType, statusText } from '@/utils/leaveStatus'
+import { leaveTypeText, progressText, statusTagType, statusText, approverText } from '@/utils/leaveStatus'
 
 /**
  * 请假详情抽屉：上半是列表字段，下半是审批链时间轴。
@@ -65,12 +65,8 @@ watch(
   >
     <div v-loading="loading" class="leave-detail">
       <el-descriptions :column="1" border size="small">
-        <el-descriptions-item v-if="merged.employeeName" label="申请人">
-          {{ merged.employeeName }}
-        </el-descriptions-item>
-        <el-descriptions-item v-if="merged.departmentName" label="部门">
-          {{ merged.departmentName }}
-        </el-descriptions-item>
+        <el-descriptions-item label="申请人">{{ merged.employeeName || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="部门">{{ merged.departmentName || '-' }}</el-descriptions-item>
         <el-descriptions-item label="类型">{{ leaveTypeText(merged.leaveType) }}</el-descriptions-item>
         <el-descriptions-item label="开始日期">{{ merged.startDate || '-' }}</el-descriptions-item>
         <el-descriptions-item label="结束日期">{{ merged.endDate || '-' }}</el-descriptions-item>
@@ -79,7 +75,7 @@ watch(
           <el-tag :type="statusTagType(merged.status)" size="small">{{ statusText(merged.status) }}</el-tag>
         </el-descriptions-item>
         <el-descriptions-item label="审批进度">{{ progressText(merged) }}</el-descriptions-item>
-        <el-descriptions-item label="审批人">{{ merged.approverName || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="审批人">{{ approverText(merged) }}</el-descriptions-item>
         <el-descriptions-item label="审批意见">{{ merged.approveComment || '-' }}</el-descriptions-item>
         <el-descriptions-item label="申请时间">{{ merged.createdAt || '-' }}</el-descriptions-item>
         <el-descriptions-item label="原因">{{ merged.reason || '-' }}</el-descriptions-item>

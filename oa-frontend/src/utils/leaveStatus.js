@@ -116,3 +116,14 @@ export function approvalHint(row) {
   }
   return `本次为第 ${level}/${total} 级，批完后该单即为已通过。`
 }
+
+/**
+ * 「审批人」列 / 详情里的审批人。
+ * `pending` 时后端本来就不填 `approverName`（还没人批），属预期，显示「待审批」；
+ * 其它状态为空才是数据缺失，给 `-`。不在前端拼审批人姓名（`70` 边界）。
+ */
+export function approverText(row) {
+  if (!row) return '-'
+  if (row.approverName) return row.approverName
+  return row.status === 'pending' ? '待审批' : '-'
+}

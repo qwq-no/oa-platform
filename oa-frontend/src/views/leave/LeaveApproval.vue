@@ -33,7 +33,7 @@ const { data, loading, pagination, fetch, handleSizeChange, handlePageChange } =
 async function handleApprove(row, approved) {
   try {
     const action = approved ? '同意' : '拒绝'
-    const who = row.employeeName || '该员工'
+    const who = row.employeeName || '-'
     const { value: comment } = await ElMessageBox.prompt(
       `${approvalHint(row)}请输入${action}「${who}」的请假意见`,
       `${action}请假申请`,
