@@ -34,4 +34,8 @@ public class KbAskResultVO {
     private String summary;
     /** B52：本次带入的历史轮数 */
     private int usedRounds;
+    /** B59：意图（policy / instance / mixed）；判不出时为 policy */
+    private String intent;
+    /** B59：推导链（instance/mixed 时有值，前端折叠区直接展示） */
+    private String explain;
 }

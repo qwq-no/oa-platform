@@ -12,4 +12,9 @@ public class KbSourceVO {
     private String headingPath;
     /** BM25 原始分（未归一化，只用于排序与展示） */
     private double score;
+    /**
+     * B59：数据出处（如 {@code semantic/approval-chain?employeeNo=EMP9006&days=5}）。
+     * 实例型答案没有 chunk，用它在 {@code sources} 里标明"这段来自语义层查询"。
+     */
+    private String dataPath;
 }

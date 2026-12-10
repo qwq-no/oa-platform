@@ -59,11 +59,17 @@ public class KbAskService {
     private static final int MAX_TOP_K = 20;
     /** SSE 超时：比整轮预算（20s）多留 10s，让 done 事件有机会写出去 */
     private static final long SSE_TIMEOUT_MS = 30_000L;
+    /** mixed 但没检索到条款时的前缀 */
+    private static final String NO_CLAUSE_PREFIX = "（没有检索到相关制度条款，只就实例回答）\n\n";
 
     private final KbIndexService indexService;
     private final KbModelClient modelClient;
     private final KbAskLogMapper askLogMapper;
     private final KbContextService contextService;
+    /** B59：意图判定（policy / instance / mixed），判不出就降级成 policy */
+    private final KbIntentService intentService;
+    /** B59：实例型答案（把审批链写成一段话） */
+    private final InstanceAnswerService instanceService;
     private final ExecutorService kbAskExecutor;
     private final double judgeThreshold;
     private final int maxMaterials;
@@ -81,6 +87,8 @@ public class KbAskService {
                         KbModelClient modelClient,
                         KbAskLogMapper askLogMapper,
                         KbContextService contextService,
+                        KbIntentService intentService,
+                        InstanceAnswerService instanceService,
                         @Qualifier("kbAskExecutor") ExecutorService kbAskExecutor,
                         @Value("${kb.judge.threshold:0.6}") double judgeThreshold,
                         @Value("${kb.ask.max-materials:8}") int maxMaterials,
@@ -91,6 +99,8 @@ public class KbAskService {
         this.modelClient = modelClient;
         this.askLogMapper = askLogMapper;
         this.contextService = contextService;
+        this.intentService = intentService;
+        this.instanceService = instanceService;
         this.kbAskExecutor = kbAskExecutor;
         this.judgeThreshold = judgeThreshold;
         this.maxMaterials = Math.max(1, Math.min(MAX_TOP_K, maxMaterials));
@@ -103,12 +113,22 @@ public class KbAskService {
 
     public KbAskResultVO ask(KbAskRequest request) {
         AskContext ctx = new AskContext(question(request), UserContext.getUserId());
+        // B59：意图判定放在链路最前面——它决定要不要碰人员数据，放在后面省不了任何一次检索
+        ctx.decision = intentService.decide(ctx.question, UserContext.getPermissions());
+        ctx.vo.setIntent(ctx.decision.intent());
         if (ctx.question.isEmpty()) {
             return finish(ctx, RefusalReason.NO_MATERIAL);
         }
+        if (ctx.decision.instanceOnly()) {
+            return finishInstance(ctx);
+        }
         applyContext(ctx, request);
+        applyIntentQuery(ctx);
         Judged judged = retrieveAndJudge(ctx, null, request.resolveTopK());
         if (judged.kept().isEmpty()) {
+            if (ctx.decision.mixed()) {
+                return finishMixedOnly(ctx);
+            }
             return finish(ctx, RefusalReason.NO_MATERIAL);
         }
         Generation gen = generateOnce(ctx.searchQuestion, judged.kept(), request.isDeepThink(), ctx.plan);
@@ -136,6 +156,9 @@ public class KbAskService {
         ctx.vo.setAnalysis(gen.analysis());
         ctx.vo.setCitations(valid);
         ctx.vo.setSources(toSources(judged.kept()));
+        if (ctx.decision.mixed()) {
+            appendInstance(ctx);
+        }
         return finish(ctx, null);
     }
 
@@ -144,6 +167,7 @@ public class KbAskService {
     public SseEmitter askStream(KbAskRequest request) {
         // UserContext 是 ThreadLocal：必须在请求线程上取，工作线程里读不到
         String userId = UserContext.getUserId();
+        List<String> permissions = UserContext.getPermissions();
         String question = question(request);
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
         KbEventStream stream = KbEventStream.forEmitter(emitter);
@@ -152,19 +176,30 @@ public class KbAskService {
             emitter.complete();
         });
         emitter.onError(e -> log.info("SSE 连接异常: {}", e.getMessage()));
-        kbAskExecutor.execute(() -> runStream(question, request, stream, emitter, userId));
+        kbAskExecutor.execute(() -> runStream(question, request, stream, emitter, userId, permissions));
         return emitter;
     }
 
     private void runStream(String question, KbAskRequest request, KbEventStream stream,
-                           SseEmitter emitter, String userId) {
+                           SseEmitter emitter, String userId, List<String> permissions) {
         // userId 必须从请求线程带进来：UserContext 是 ThreadLocal，工作线程里读不到
         AskContext ctx = new AskContext(question, userId);
         try {
+            ctx.decision = intentService.decide(question, permissions);
+            ctx.vo.setIntent(ctx.decision.intent());
+            if (ctx.decision.instanceOnly()) {
+                streamInstance(ctx, stream, emitter);
+                return;
+            }
             applyContext(ctx, request);
+            applyIntentQuery(ctx);
             stream.event("stage", stage("retrieve", "start"));
             Judged judged = retrieveAndJudge(ctx, stream, request.resolveTopK());
             if (judged.kept().isEmpty()) {
+                if (ctx.decision.mixed()) {
+                    finishMixedOnlyStream(ctx, stream, emitter);
+                    return;
+                }
                 finishStream(ctx, RefusalReason.NO_MATERIAL, stream, emitter);
                 return;
             }
@@ -197,6 +232,9 @@ public class KbAskService {
             ctx.vo.setAnswer(shapeAnswer(ctx, gen.answer(), valid));
             ctx.vo.setCitations(valid);
             ctx.vo.setSources(toSources(judged.kept()));
+            if (ctx.decision.mixed()) {
+                appendInstanceStream(ctx, stream);
+            }
             stream.event("sources", Map.of("items", ctx.vo.getSources()));
             stream.event("stage", stageWithMs("verify", "done", ctx.timer.stageMs("verify")));
             finishStream(ctx, null, stream, emitter);
@@ -211,6 +249,128 @@ public class KbAskService {
             }
             persist(ctx, ctx.userId);
         }
+    }
+
+    // ---------------------------------------------------------------- 实例型（B59）
+
+    /**
+     * 纯实例问句：不走检索、不调生成模型——答案完全由审批链决定，
+     * 没有"模型编一个人名"的空间（任务书：实例答案里的人名必须来自 candidates）。
+     */
+    private KbAskResultVO finishInstance(AskContext ctx) {
+        InstanceAnswerService.Instance instance = instanceService.answer(ctx.question, ctx.decision);
+        applyInstance(ctx, instance);
+        ctx.timer.mark("instance");
+        return finish(ctx, null);
+    }
+
+    private void streamInstance(AskContext ctx, KbEventStream stream, SseEmitter emitter) {
+        InstanceAnswerService.Instance instance = instanceService.answer(ctx.question, ctx.decision);
+        applyInstance(ctx, instance);
+        ctx.timer.mark("instance");
+        stream.event("answer", Map.of("delta", ctx.vo.getAnswer() == null ? "" : ctx.vo.getAnswer()));
+        stream.event("sources", Map.of("items", ctx.vo.getSources()));
+        finishStream(ctx, null, stream, emitter);
+    }
+
+    private void applyInstance(AskContext ctx, InstanceAnswerService.Instance instance) {
+        ctx.answer = instance.answer();
+        ctx.refused = false;
+        ctx.vo.setRefused(false);
+        ctx.vo.setAnswer(instance.answer());
+        ctx.vo.setExplain(instance.explain());
+        ctx.vo.setCitations(List.of());
+        List<KbSourceVO> sources = new ArrayList<>();
+        if (instance.dataPath() != null) {
+            sources.add(dataSource(instance.dataPath()));
+        }
+        ctx.vo.setSources(sources);
+    }
+
+    /** mixed：条款答完再补一段实例（同步）。 */
+    private void appendInstance(AskContext ctx) {
+        InstanceAnswerService.Instance instance = instanceService.answer(ctx.question, ctx.decision);
+        ctx.vo.setAnswer(join(ctx.vo.getAnswer(), instance.answer()));
+        ctx.answer = ctx.vo.getAnswer();
+        ctx.vo.setExplain(instance.explain());
+        if (instance.dataPath() != null) {
+            List<KbSourceVO> sources = new ArrayList<>(ctx.vo.getSources());
+            sources.add(dataSource(instance.dataPath()));
+            ctx.vo.setSources(sources);
+        }
+    }
+
+    /** mixed 的流式版本：实例那段作为一次 answer 增量推给前端，sources 随后由调用方再发一次。 */
+    private void appendInstanceStream(AskContext ctx, KbEventStream stream) {
+        InstanceAnswerService.Instance instance = instanceService.answer(ctx.question, ctx.decision);
+        ctx.vo.setAnswer(join(ctx.vo.getAnswer(), instance.answer()));
+        ctx.answer = ctx.vo.getAnswer();
+        ctx.vo.setExplain(instance.explain());
+        if (instance.dataPath() != null) {
+            List<KbSourceVO> sources = new ArrayList<>(ctx.vo.getSources());
+            sources.add(dataSource(instance.dataPath()));
+            ctx.vo.setSources(sources);
+        }
+        stream.event("answer", Map.of("delta", "\n\n" + instance.answer()));
+    }
+
+    /** mixed 的制度检索用"改写后的那半句"（模型给的 policyQuery），失败则退回原问题。 */
+    private void applyIntentQuery(AskContext ctx) {
+        String policyQuery = ctx.decision == null ? null : ctx.decision.policyQuery();
+        if (ctx.decision != null && ctx.decision.mixed() && policyQuery != null && !policyQuery.isBlank()) {
+            ctx.searchQuestion = policyQuery;
+            log.info("mixed 制度检索改用：「{}」（原问题「{}」）", policyQuery, ctx.question);
+        }
+    }
+
+    /** mixed 但一条制度都没检索到：条款那半段如实说没有，实例那半段照样给（不能因此整轮拒答）。 */
+    private KbAskResultVO finishMixedOnly(AskContext ctx) {
+        InstanceAnswerService.Instance instance = instanceService.answer(ctx.question, ctx.decision);
+        ctx.refused = false;
+        ctx.vo.setRefused(false);
+        ctx.vo.setCitations(List.of());
+        ctx.vo.setExplain(instance.explain());
+        ctx.vo.setAnswer(NO_CLAUSE_PREFIX + instance.answer());
+        ctx.answer = ctx.vo.getAnswer();
+        List<KbSourceVO> sources = new ArrayList<>();
+        if (instance.dataPath() != null) {
+            sources.add(dataSource(instance.dataPath()));
+        }
+        ctx.vo.setSources(sources);
+        ctx.timer.mark("instance");
+        return finish(ctx, null);
+    }
+
+    private void finishMixedOnlyStream(AskContext ctx, KbEventStream stream, SseEmitter emitter) {
+        InstanceAnswerService.Instance instance = instanceService.answer(ctx.question, ctx.decision);
+        ctx.refused = false;
+        ctx.vo.setRefused(false);
+        ctx.vo.setCitations(List.of());
+        ctx.vo.setExplain(instance.explain());
+        ctx.vo.setAnswer(NO_CLAUSE_PREFIX + instance.answer());
+        ctx.answer = ctx.vo.getAnswer();
+        List<KbSourceVO> sources = new ArrayList<>();
+        if (instance.dataPath() != null) {
+            sources.add(dataSource(instance.dataPath()));
+        }
+        ctx.vo.setSources(sources);
+        ctx.timer.mark("instance");
+        stream.event("answer", Map.of("delta", ctx.vo.getAnswer()));
+        stream.event("sources", Map.of("items", ctx.vo.getSources()));
+        finishStream(ctx, null, stream, emitter);
+    }
+
+    private static KbSourceVO dataSource(String dataPath) {        KbSourceVO source = new KbSourceVO();
+        source.setDocTitle("审批链（语义层）");
+        source.setDataPath(dataPath);
+        return source;
+    }
+
+    private static String join(String head, String tail) {
+        if (head == null || head.isBlank()) {
+            return tail == null ? "" : tail;
+        }
+        return head + "\n\n" + tail;
     }
 
     // ---------------------------------------------------------------- 上下文
@@ -487,6 +647,7 @@ public class KbAskService {
     // ---------------------------------------------------------------- 收尾
 
     private KbAskResultVO finish(AskContext ctx, RefusalReason reason) {
+        reason = explainRefusalWithNote(ctx, reason);
         if (reason != null) {
             ctx.refused = true;
             ctx.vo.setRefused(true);
@@ -496,11 +657,13 @@ public class KbAskService {
         ctx.vo.setUsage(ctx.usage);
         ctx.vo.setElapsedMs(ctx.timer.elapsedMs());
         ctx.timer.mark("total");
+        appendIntentNote(ctx);
         persist(ctx, UserContext.getUserId());
         return ctx.vo;
     }
 
     private void finishStream(AskContext ctx, RefusalReason reason, KbEventStream stream, SseEmitter emitter) {
+        reason = explainRefusalWithNote(ctx, reason);
         ctx.vo.setDegraded(ctx.degraded);
         ctx.vo.setElapsedMs(ctx.timer.elapsedMs());
         if (reason == null) {
@@ -513,6 +676,10 @@ public class KbAskService {
             ctx.vo.setCitations(List.of());
         }
         ctx.timer.mark("total");
+        if (ctx.noteOnlyAnswer) {
+            stream.event("answer", Map.of("delta", ctx.vo.getAnswer()));
+        }
+        appendIntentNoteStream(ctx, stream);
         stream.event("done", donePayload(ctx, reason));
         emitter.complete();
         persist(ctx, ctx.userId);
@@ -532,7 +699,50 @@ public class KbAskService {
         payload.put("rewrittenQuestion", ctx.plan == null ? null : ctx.plan.rewrittenQuestion());
         payload.put("summary", ctx.plan == null ? "" : ctx.plan.summary());
         payload.put("usedRounds", ctx.plan == null ? 0 : ctx.plan.usedRounds());
+        // B59：intent 与 explain 是新增字段，既有字段与事件名一个都没动
+        payload.put("intent", ctx.vo.getIntent());
+        payload.put("explain", ctx.vo.getExplain());
         return payload;
+    }
+
+    /**
+     * 意图降级/无权限 + 恰好"没检索到材料"时，把提示说出来而不是只回一个空白拒答：
+     * 用户问的是"谁批"，回答"你没有权限查人员数据"比"没找到材料"有用得多（B59）。
+     */
+    private RefusalReason explainRefusalWithNote(AskContext ctx, RefusalReason reason) {
+        String note = ctx.decision == null ? null : ctx.decision.note();
+        if (reason != RefusalReason.NO_MATERIAL || note == null) {
+            return reason;
+        }
+        ctx.degraded = true;
+        ctx.refused = false;
+        ctx.vo.setRefused(false);
+        ctx.vo.setCitations(List.of());
+        ctx.vo.setAnswer("（" + note + "）没有检索到相关制度条款，无法回答该问题。");
+        ctx.answer = ctx.vo.getAnswer();
+        ctx.noteOnlyAnswer = true;
+        return null;
+    }
+
+    /** 意图判定降级 / 无权限时的用户可见提示（同步返回体）。 */
+    private void appendIntentNote(AskContext ctx) {
+        String note = ctx.decision == null ? null : ctx.decision.note();
+        if (note == null || ctx.vo.isRefused() || ctx.noteOnlyAnswer) {
+            return;
+        }
+        ctx.vo.setAnswer(join(ctx.vo.getAnswer(), "（" + note + "）"));
+        ctx.answer = ctx.vo.getAnswer();
+    }
+
+    /** 同上，流式：正文已经逐字推过了，提示要单独发一个 answer 增量才看得见。 */
+    private void appendIntentNoteStream(AskContext ctx, KbEventStream stream) {
+        String note = ctx.decision == null ? null : ctx.decision.note();
+        if (note == null || ctx.vo.isRefused() || ctx.noteOnlyAnswer) {
+            return;
+        }
+        stream.event("answer", Map.of("delta", "\n\n（" + note + "）"));
+        ctx.vo.setAnswer(join(ctx.vo.getAnswer(), "（" + note + "）"));
+        ctx.answer = ctx.vo.getAnswer();
     }
 
     // ---------------------------------------------------------------- 落库
@@ -659,6 +869,8 @@ public class KbAskService {
         final KbAskResultVO vo = new KbAskResultVO();
         /** B52：本轮上下文计划（没有历史时是单轮计划），落库与 done 事件都取它 */
         KbContextService.Plan plan;
+        /** B59：意图判定结果（policy / instance / mixed + 抽取到的实例参数） */
+        KbIntentService.Decision decision;
         /** B52：实际用于检索/判定/生成的问题（= 改写结果，改写失败则 = 原问题） */
         String searchQuestion;
         List<KbIndexService.Retrieved> hits = List.of();
@@ -672,6 +884,8 @@ public class KbAskService {
         String answer;
         boolean degraded;
         boolean refused = true;
+        /** B59：本轮答案只是"意图降级说明"（没检索到材料时），流式要补发一次 answer */
+        boolean noteOnlyAnswer;
         /** B51：收口后的答案（正文 / 汉字数 / 原始段数），落库用 */
         AnswerShaper.Shaped shaped;
 

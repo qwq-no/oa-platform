@@ -4,6 +4,8 @@ import com.example.oa.business.kb.support.KbModelException;
 import com.example.oa.business.kb.vo.KbUsageVO;
 import com.example.oa.common.dto.KbAnswerRequest;
 import com.example.oa.common.dto.KbAnswerResponse;
+import com.example.oa.common.dto.KbIntentRequest;
+import com.example.oa.common.dto.KbIntentResponse;
 import com.example.oa.common.dto.KbJudgeRequest;
 import com.example.oa.common.dto.KbJudgeResponse;
 import com.example.oa.common.dto.KbRewriteRequest;
@@ -85,6 +87,21 @@ public class KbModelClient {
             return MAPPER.treeToValue(data, KbJudgeResponse.class);
         } catch (Exception e) {
             throw new KbModelException(KbModelException.Kind.PARSE_ERROR, "判定结果结构不符: " + e.getMessage());
+        }
+    }
+
+    // ---------------------------------------------------------------- 意图判定
+
+    /**
+     * 意图判定（B59）。时限用 {@code context-ms}（小任务，比整轮短）：
+     * 判定是路由的"前置增强"，卡住就该立刻退回去走 policy。
+     */
+    public KbIntentResponse intent(KbIntentRequest request) {
+        JsonNode data = unwrap(post("/kb/intent", request, contextMs));
+        try {
+            return MAPPER.treeToValue(data, KbIntentResponse.class);
+        } catch (Exception e) {
+            throw new KbModelException(KbModelException.Kind.PARSE_ERROR, "意图判定结果结构不符: " + e.getMessage());
         }
     }
 

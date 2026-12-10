@@ -1,8 +1,11 @@
 package com.example.oa.business.semantic.controller;
 
+import com.example.oa.business.semantic.dto.ApprovalChainRequest;
 import com.example.oa.business.semantic.dto.SemanticQueryRequest;
+import com.example.oa.business.semantic.service.ApprovalChainService;
 import com.example.oa.business.semantic.service.SemanticQueryService;
 import com.example.oa.business.semantic.support.SemanticRequestException;
+import com.example.oa.business.semantic.vo.ApprovalChainVO;
 import com.example.oa.business.semantic.vo.SemanticCatalogVO;
 import com.example.oa.business.semantic.vo.SemanticConflictVO;
 import com.example.oa.business.semantic.vo.SemanticQueryResultVO;
@@ -28,6 +31,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class SemanticController {
 
     private final SemanticQueryService queryService;
+    private final ApprovalChainService chainService;
 
     @GetMapping("/catalog")
     @RequirePermission("semantic:read")
@@ -41,6 +45,21 @@ public class SemanticController {
             @RequestBody(required = false) SemanticQueryRequest request) {
         try {
             return ResponseEntity.ok(Result.success(queryService.query(request)));
+        } catch (SemanticRequestException e) {
+            return ResponseEntity.badRequest().body(Result.error(e.getMessage()));
+        }
+    }
+
+    /**
+     * 审批链：规则算"要谁"，resolver 算"是谁"（B59）。{@code days<=0} 是业务拒绝（code=0），
+     * 缺参/员工不存在是调用方错误（400），空池是 `incomplete`（200 + code=1）。
+     */
+    @PostMapping("/approval-chain")
+    @RequirePermission("semantic:read")
+    public ResponseEntity<Result<ApprovalChainVO>> approvalChain(
+            @RequestBody(required = false) ApprovalChainRequest request) {
+        try {
+            return ResponseEntity.ok(Result.success(chainService.resolve(request)));
         } catch (SemanticRequestException e) {
             return ResponseEntity.badRequest().body(Result.error(e.getMessage()));
         }
