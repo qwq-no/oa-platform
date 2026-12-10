@@ -1,10 +1,12 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { cancelLeave, getMyLeaves } from '@/api/business/leave'
+import { createActPlan } from '@/api/business/agent'
 import { useTable } from '@/composables/useTable'
 import ProTable from '@/components/ProTable.vue'
 import LeaveDetailDrawer from '@/components/LeaveDetailDrawer.vue'
+import ActPlanDrawer from '@/components/ActPlanDrawer.vue'
 import {
   approverText, leaveTypeText, progressText, statusTagType, statusText,
 } from '@/utils/leaveStatus'
@@ -119,6 +121,56 @@ function handleStatusChange() {
 }
 
 onMounted(fetchRecords)
+
+/**
+ * 入口 B（`73`）：小表单 → 生成 `leave.apply` 方案 → 同一个抽屉里授权/执行/撤回。
+ * 这里只生成方案，**不直接建单**：建单必须经过抽屉里的授权 + 执行。
+ */
+const aiVisible = ref(false)
+const aiLoading = ref(false)
+const aiFormRef = ref(null)
+const aiForm = reactive({ leaveType: 'annual', startDate: '', endDate: '', reason: '' })
+
+const aiRules = {
+  leaveType: [{ required: true, message: '请选择类型', trigger: 'change' }],
+  startDate: [{ required: true, message: '请选择开始日期', trigger: 'change' }],
+  endDate: [{ required: true, message: '请选择结束日期', trigger: 'change' }],
+  reason: [{ required: true, message: '请填写理由', trigger: 'blur' }],
+}
+
+// 后端 `leave.apply` 只接这四种（`72` §5.5），下拉不要给更多
+const aiLeaveTypes = [
+  { value: 'annual', label: '年假' },
+  { value: 'sick', label: '病假' },
+  { value: 'personal', label: '事假' },
+  { value: 'marriage', label: '婚假' },
+]
+
+const planVisible = ref(false)
+const planId = ref('')
+
+function openAiForm() {
+  Object.assign(aiForm, { leaveType: 'annual', startDate: '', endDate: '', reason: '' })
+  aiVisible.value = true
+}
+
+async function submitAiPlan() {
+  const valid = await aiFormRef.value?.validate().catch(() => false)
+  if (!valid) return
+  aiLoading.value = true
+  try {
+    const res = await createActPlan({ actionType: 'leave.apply', params: { ...aiForm } })
+    const id = res?.data?.planId
+    if (!id) { ElMessage.warning('没拿到方案，请重试'); return }
+    planId.value = id
+    aiVisible.value = false
+    planVisible.value = true
+  } catch {
+    /* 拦截器已提示（日期/天数/材料校验） */
+  } finally {
+    aiLoading.value = false
+  }
+}
 </script>
 
 <template>
@@ -134,6 +186,9 @@ onMounted(fetchRecords)
     @page-change="handlePageChange"
     @row-click="openDetail"
   >
+    <template #card-header-extra>
+      <el-button type="primary" plain @click="openAiForm">让 AI 提交请假</el-button>
+    </template>
     <template #filter-bar>
       <el-select v-model="statusFilter" clearable placeholder="全部状态" style="width: 140px" @change="handleStatusChange">
         <el-option v-for="opt in statusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
@@ -154,4 +209,34 @@ onMounted(fetchRecords)
   </ProTable>
 
   <LeaveDetailDrawer v-model="drawerVisible" :leave-id="drawerRow?.id || ''" :row="drawerRow" />
+
+  <el-dialog v-model="aiVisible" title="让 AI 提交请假" width="min(92vw, 480px)">
+    <div class="ai-tip">AI 只出方案，不直接建单；下一步在方案里授权后才会执行。</div>
+    <el-form ref="aiFormRef" :model="aiForm" :rules="aiRules" label-width="76px">
+      <el-form-item label="类型" prop="leaveType">
+        <el-select v-model="aiForm.leaveType" style="width: 100%">
+          <el-option v-for="opt in aiLeaveTypes" :key="opt.value" :label="opt.label" :value="opt.value" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="开始日期" prop="startDate">
+        <el-date-picker v-model="aiForm.startDate" type="date" style="width: 100%" value-format="YYYY-MM-DD" />
+      </el-form-item>
+      <el-form-item label="结束日期" prop="endDate">
+        <el-date-picker v-model="aiForm.endDate" type="date" style="width: 100%" value-format="YYYY-MM-DD" />
+      </el-form-item>
+      <el-form-item label="理由" prop="reason">
+        <el-input v-model="aiForm.reason" type="textarea" :rows="3" />
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="aiVisible = false">取消</el-button>
+      <el-button type="primary" :loading="aiLoading" @click="submitAiPlan">生成方案</el-button>
+    </template>
+  </el-dialog>
+
+  <ActPlanDrawer v-model="planVisible" :plan-id="planId" @changed="fetchRecords" />
 </template>
+
+<style scoped>
+.ai-tip { margin-bottom: 12px; font-size: 12px; color: #909399; line-height: 1.5; }
+</style>

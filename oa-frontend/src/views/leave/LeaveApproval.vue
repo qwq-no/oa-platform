@@ -2,9 +2,11 @@
 import { ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getPendingLeaves, approveLeave } from '@/api/business/leave'
+import { createActPlan } from '@/api/business/agent'
 import { useTable } from '@/composables/useTable'
 import ProTable from '@/components/ProTable.vue'
 import LeaveDetailDrawer from '@/components/LeaveDetailDrawer.vue'
+import ActPlanDrawer from '@/components/ActPlanDrawer.vue'
 import { approvalHint, leaveTypeText } from '@/utils/leaveStatus'
 
 const columns = [
@@ -46,6 +48,26 @@ async function handleApprove(row, approved) {
     fetch()
   } catch { /* cancel or error */ }
 }
+
+// 入口 A（`73`）：把「我的待办」交给 Agent 出方案，抽屉里改/授权/执行
+const planVisible = ref(false)
+const planId = ref('')
+const planLoading = ref(false)
+
+async function createBatchPlan() {
+  planLoading.value = true
+  try {
+    const res = await createActPlan({ actionType: 'approval.batch', params: {} })
+    const id = res?.data?.planId
+    if (!id) { ElMessage.warning('没拿到方案，请重试'); return }
+    planId.value = id
+    planVisible.value = true
+  } catch {
+    /* 拦截器已提示（待办 > 20 等） */
+  } finally {
+    planLoading.value = false
+  }
+}
 </script>
 
 <template>
@@ -61,6 +83,11 @@ async function handleApprove(row, approved) {
     @page-change="handlePageChange"
     @row-click="openDetail"
   >
+    <template #card-header-extra>
+      <el-button type="primary" plain :loading="planLoading" @click="createBatchPlan">
+        AI 帮我处理待办
+      </el-button>
+    </template>
     <template #leaveType="{ row }">{{ leaveTypeText(row.leaveType) }}</template>
     <template #employeeName="{ row }">{{ row.employeeName || '-' }}</template>
     <template #departmentName="{ row }">{{ row.departmentName || '-' }}</template>
@@ -73,4 +100,5 @@ async function handleApprove(row, approved) {
   </ProTable>
 
   <LeaveDetailDrawer v-model="drawerVisible" :leave-id="drawerRow?.id || ''" :row="drawerRow" />
+  <ActPlanDrawer v-model="planVisible" :plan-id="planId" @changed="fetch()" />
 </template>
