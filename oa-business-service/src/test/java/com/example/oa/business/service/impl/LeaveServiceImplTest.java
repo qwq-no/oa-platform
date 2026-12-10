@@ -7,8 +7,10 @@ import com.example.oa.business.mapper.LeaveRequestMapper;
 import com.example.oa.business.pojo.dto.EmployeeInternalDTO;
 import com.example.oa.business.pojo.dto.LeaveApplyDTO;
 import com.example.oa.business.pojo.dto.LeaveApproveDTO;
+import com.example.oa.business.pojo.entity.LeaveApprovalStep;
 import com.example.oa.business.pojo.entity.LeaveBalance;
 import com.example.oa.business.pojo.entity.LeaveRequest;
+import com.example.oa.business.service.LeaveApprovalService;
 import com.example.oa.business.service.LeaveBalanceService;
 import com.example.oa.business.service.LeaveLifecycleService;
 import com.example.oa.common.exception.BusinessException;
@@ -19,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -44,6 +48,7 @@ class LeaveServiceImplTest {
     private DepartmentFeignClient departmentFeignClient;
     private LeaveBalanceService balanceService;
     private LeaveLifecycleService lifecycleService;
+    private LeaveApprovalService approvalService;
     private LeaveServiceImpl service;
 
     @BeforeEach
@@ -53,14 +58,46 @@ class LeaveServiceImplTest {
         departmentFeignClient = mock(DepartmentFeignClient.class);
         balanceService = mock(LeaveBalanceService.class);
         lifecycleService = mock(LeaveLifecycleService.class);
+        approvalService = mock(LeaveApprovalService.class);
         service = new LeaveServiceImpl(mapper, employeeFeignClient, departmentFeignClient,
-                balanceService, lifecycleService);
+                balanceService, lifecycleService, approvalService);
 
         EmployeeInternalDTO self = new EmployeeInternalDTO();
         self.setId("E1");
         self.setDepartmentId("d10");
         when(employeeFeignClient.getById("E1")).thenReturn(Result.success(self));
         when(employeeFeignClient.getDirectSubordinateIds("M1")).thenReturn(Result.success(List.of("E1")));
+
+        // B60：提交必经算链；默认给 1 级链（具体级数在各自用例里覆盖）
+        when(approvalService.plan(anyString(), anyString(), anyInt(), anyString())).thenReturn(plan(1));
+    }
+
+    private LeaveApprovalService.Plan plan(int levels) {
+        List<LeaveApprovalService.PlannedStep> steps = new ArrayList<>();
+        for (int i = 1; i <= levels; i++) {
+            steps.add(new LeaveApprovalService.PlannedStep(i, "dept_manager", "部门负责人", "any",
+                    List.of(new LeaveApprovalService.Candidate("M1", "EMP0002", "周建国", "总经理办公室", "u2"))));
+        }
+        return new LeaveApprovalService.Plan(steps, "{\"steps\":[]}", List.of());
+    }
+
+    private LeaveApprovalStep step(int level, String label, String decision) {
+        LeaveApprovalStep step = new LeaveApprovalStep();
+        step.setId("s" + level);
+        step.setLeaveId("L1");
+        step.setLevel(level);
+        step.setLabel(label);
+        step.setDecision(decision);
+        step.setCandidatesJson("[{\"employeeId\":\"M1\",\"employeeNo\":\"EMP0002\",\"realName\":\"周建国\",\"deptName\":\"总经理办公室\"}]");
+        return step;
+    }
+
+    private LeaveRequest chainLeave(String id, String status, int level, int total, String type, double days) {
+        LeaveRequest lr = leave(id, type, "2026-12-01", "2026-12-05", status, days);
+        lr.setChainJson("{\"steps\":[]}");
+        lr.setCurrentLevel(level);
+        lr.setTotalLevels(total);
+        return lr;
     }
 
     private LeaveApplyDTO applyDto(String type, String start, String end) {
@@ -294,5 +331,173 @@ class LeaveServiceImplTest {
                 () -> service.cancel("L1", "E1", "employee", null));
         assertEquals("该申请状态已变更，请刷新重试", e.getMsg());
         verify(lifecycleService, never()).log(anyString(), anyString(), anyString(), anyString(), anyString(), any());
+    }
+
+    // ---------- 多级链（B60） ----------
+
+    @Test
+    void apply_snapshots_chain_levels_and_steps() {
+        when(mapper.selectOne(any(QueryWrapper.class))).thenReturn(null);
+        when(approvalService.plan("E1", "sick", 3, "2026-12-01")).thenReturn(plan(2));
+
+        service.apply("E1", applyDto("sick", "2026-12-01", "2026-12-03"));
+
+        ArgumentCaptor<LeaveRequest> captor = ArgumentCaptor.forClass(LeaveRequest.class);
+        verify(mapper).insert(captor.capture());
+        LeaveRequest saved = captor.getValue();
+        assertEquals(2, saved.getTotalLevels());
+        assertEquals(1, saved.getCurrentLevel());
+        assertNotNull(saved.getChainJson(), "提交时必须快照审批链");
+        verify(approvalService).insertSteps(saved.getId(), plan(2));
+        verify(approvalService).notifyLevel(org.mockito.ArgumentMatchers.eq(saved),
+                org.mockito.ArgumentMatchers.argThat(step -> step.level() == 1));
+    }
+
+    @Test
+    void apply_incomplete_chain_rejected_before_insert() {
+        when(mapper.selectOne(any(QueryWrapper.class))).thenReturn(null);
+        when(approvalService.plan(anyString(), anyString(), anyInt(), anyString()))
+                .thenThrow(new BusinessException("未配置审批人：第 3 级「人事总监」无可用审批人，该级跳过"));
+
+        BusinessException e = assertThrows(BusinessException.class,
+                () -> service.apply("E1", applyDto("sick", "2026-12-01", "2026-12-03")));
+
+        assertTrue(e.getMsg().startsWith("未配置审批人："), e.getMsg());
+        verify(mapper, never()).insert(any(LeaveRequest.class));
+    }
+
+    @Test
+    void approve_chain_first_level_advances_without_deduct_or_event() {
+        LeaveRequest pending = chainLeave("L1", "pending", 1, 2, "annual", 5);
+        when(mapper.selectById("L1")).thenReturn(pending);
+        LeaveApprovalStep first = step(1, "部门负责人", "pending");
+        LeaveApprovalStep second = step(2, "上级部门负责人", "pending");
+        when(approvalService.currentStep("L1", 1)).thenReturn(first);
+        when(approvalService.isCandidate(first, "M1")).thenReturn(true);
+        when(approvalService.decide("L1", 1, true, "M1", "ok")).thenReturn(true);
+        when(mapper.advanceLevel("L1", 1)).thenReturn(1);
+        when(approvalService.activate("L1", 2)).thenReturn(true);
+        when(approvalService.currentStep("L1", 2)).thenReturn(second);
+
+        service.approve("L1", "M1", "manager", approveDto(true));
+
+        verify(mapper, never()).transitionApproval(anyString(), anyString(), anyString(), anyString(), anyString());
+        verify(mapper, never()).transitionFinalApproval(anyString(), anyInt(), anyString(), anyString());
+        verify(balanceService, never()).deduct(anyString(), anyString(), anyInt(), any());
+        verify(lifecycleService, never()).emitApproved(any(), anyString());
+        verify(approvalService).notifyStep(pending, second);
+        verify(lifecycleService, never()).log(anyString(), anyString(), anyString(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void approve_chain_final_level_deducts_once_and_emits() {
+        LeaveRequest pending = chainLeave("L1", "pending", 2, 2, "annual", 5);
+        when(mapper.selectById("L1")).thenReturn(pending);
+        LeaveApprovalStep second = step(2, "上级部门负责人", "pending");
+        when(approvalService.currentStep("L1", 2)).thenReturn(second);
+        when(approvalService.isCandidate(second, "M1")).thenReturn(true);
+        when(approvalService.decide("L1", 2, true, "M1", "ok")).thenReturn(true);
+        when(mapper.transitionFinalApproval("L1", 2, "M1", "ok")).thenReturn(1);
+
+        service.approve("L1", "M1", "manager", approveDto(true));
+
+        verify(balanceService).deduct(eq("E1"), eq("annual"), eq(2026),
+                argThat(d -> d.compareTo(new BigDecimal("5")) == 0));
+        verify(lifecycleService).log("L1", "pending", "approved", "M1", "manager", "ok");
+        verify(lifecycleService).emitApproved(pending, "M1");
+        verify(mapper, never()).advanceLevel(anyString(), anyInt());
+    }
+
+    @Test
+    void approve_chain_not_current_approver_rejected() {
+        LeaveRequest pending = chainLeave("L1", "pending", 1, 2, "annual", 5);
+        when(mapper.selectById("L1")).thenReturn(pending);
+        LeaveApprovalStep first = step(1, "部门负责人", "pending");
+        when(approvalService.currentStep("L1", 1)).thenReturn(first);
+        when(approvalService.isCandidate(first, "E9")).thenReturn(false);
+
+        BusinessException e = assertThrows(BusinessException.class,
+                () -> service.approve("L1", "E9", "manager", approveDto(true)));
+
+        assertEquals("当前是第 1 级「部门负责人」，你不在该级审批人里", e.getMsg());
+        verify(approvalService, never()).decide(anyString(), anyInt(), anyBoolean(), anyString(), any());
+        verify(mapper, never()).advanceLevel(anyString(), anyInt());
+    }
+
+    @Test
+    void approve_chain_level_already_handled_rejected() {
+        LeaveRequest pending = chainLeave("L1", "pending", 1, 2, "annual", 5);
+        when(mapper.selectById("L1")).thenReturn(pending);
+        when(approvalService.currentStep("L1", 1)).thenReturn(step(1, "部门负责人", "approved"));
+
+        BusinessException e = assertThrows(BusinessException.class,
+                () -> service.approve("L1", "M1", "manager", approveDto(true)));
+        assertEquals("该级已处理", e.getMsg());
+    }
+
+    @Test
+    void approve_chain_lost_race_on_advance_rejected() {
+        LeaveRequest pending = chainLeave("L1", "pending", 1, 2, "annual", 5);
+        when(mapper.selectById("L1")).thenReturn(pending);
+        LeaveApprovalStep first = step(1, "部门负责人", "pending");
+        when(approvalService.currentStep("L1", 1)).thenReturn(first);
+        when(approvalService.isCandidate(first, "M1")).thenReturn(true);
+        when(approvalService.decide("L1", 1, true, "M1", "ok")).thenReturn(true);
+        when(mapper.advanceLevel("L1", 1)).thenReturn(0);
+
+        BusinessException e = assertThrows(BusinessException.class,
+                () -> service.approve("L1", "M1", "manager", approveDto(true)));
+        assertEquals("该申请已处理", e.getMsg());
+        verify(balanceService, never()).deduct(anyString(), anyString(), anyInt(), any());
+    }
+
+    @Test
+    void approve_chain_reject_cancels_remaining_levels() {
+        LeaveRequest pending = chainLeave("L1", "pending", 1, 3, "annual", 5);
+        when(mapper.selectById("L1")).thenReturn(pending);
+        LeaveApprovalStep first = step(1, "部门负责人", "pending");
+        when(approvalService.currentStep("L1", 1)).thenReturn(first);
+        when(approvalService.isCandidate(first, "M1")).thenReturn(true);
+        when(approvalService.decide("L1", 1, false, "M1", "ok")).thenReturn(true);
+        when(mapper.transitionApproval("L1", "pending", "rejected", "M1", "ok")).thenReturn(1);
+
+        service.approve("L1", "M1", "manager", approveDto(false));
+
+        verify(approvalService).cancelFrom("L1", 2);
+        verify(balanceService, never()).deduct(anyString(), anyString(), anyInt(), any());
+        verify(lifecycleService, never()).emitApproved(any(), anyString());
+        verify(lifecycleService).log("L1", "pending", "rejected", "M1", "manager", "ok");
+    }
+
+    @Test
+    void cancel_chain_cancels_unfinished_levels() {
+        LeaveRequest pending = chainLeave("L1", "pending", 2, 3, "annual", 5);
+        when(mapper.selectById("L1")).thenReturn(pending);
+        when(mapper.transitionCancel("L1", "pending")).thenReturn(1);
+
+        service.cancel("L1", "E1", "employee", "不请了");
+
+        verify(approvalService).cancelFrom("L1", 2);
+        verify(balanceService, never()).refund(anyString(), anyString(), anyInt(), any());
+    }
+
+    @Test
+    void detail_forbidden_for_unrelated_employee() {
+        when(mapper.selectById("L1")).thenReturn(chainLeave("L1", "pending", 1, 2, "annual", 5));
+        when(approvalService.isInChain("L1", "E9")).thenReturn(false);
+
+        assertThrows(PermissionDeniedException.class, () -> service.detail("L1", "E9"));
+    }
+
+    @Test
+    void detail_visible_to_chain_member() {
+        LeaveRequest pending = chainLeave("L1", "pending", 1, 2, "annual", 5);
+        when(mapper.selectById("L1")).thenReturn(pending);
+        when(approvalService.isInChain("L1", "M1")).thenReturn(true);
+
+        LeaveRequest detail = service.detail("L1", "M1");
+
+        assertEquals("L1", detail.getId());
+        verify(approvalService).fillDisplay(pending);
     }
 }

@@ -47,6 +47,12 @@ public class LeaveController {
         return Result.success(leaveService.pendingList(getEmployeeId(request), page, pageSize));
     }
 
+    /** 请假单详情（B60）：带审批链轨迹，申请人/链上审批人可看。 */
+    @GetMapping("/detail/{id}")
+    public Result<LeaveRequest> detail(HttpServletRequest request, @PathVariable String id) {
+        return Result.success(leaveService.detail(id, getEmployeeId(request)));
+    }
+
     @PutMapping("/{id}/approve")
     @OperationLog(module = "leave", action = "approve", needIp = true,
             detail = "审批请假单", businessId = "#p1")

@@ -15,6 +15,12 @@ public interface LeaveService {
     IPage<LeaveRequest> pendingList(String employeeId, int page, int pageSize);
 
     /**
+     * 请假单详情（B60）：带 {@code currentLevel / totalLevels / currentLabel / chain}。
+     * 可见性 = 申请人本人 / 审批链上的人 /（老单）申请人的直属上级。
+     */
+    LeaveRequest detail(String leaveId, String employeeId);
+
+    /**
      * 审批（B61 起统一走状态机 + 额度）。
      *
      * @param operatorRole 操作人身份（网关 X-User-Roles 原值），写进 leave_status_log

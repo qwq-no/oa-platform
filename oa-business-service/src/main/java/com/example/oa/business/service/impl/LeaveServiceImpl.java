@@ -10,8 +10,10 @@ import com.example.oa.business.pojo.dto.DepartmentInternalDTO;
 import com.example.oa.business.pojo.dto.EmployeeInternalDTO;
 import com.example.oa.business.pojo.dto.LeaveApplyDTO;
 import com.example.oa.business.pojo.dto.LeaveApproveDTO;
+import com.example.oa.business.pojo.entity.LeaveApprovalStep;
 import com.example.oa.business.pojo.entity.LeaveBalance;
 import com.example.oa.business.pojo.entity.LeaveRequest;
+import com.example.oa.business.service.LeaveApprovalService;
 import com.example.oa.business.service.LeaveBalanceService;
 import com.example.oa.business.service.LeaveLifecycleService;
 import com.example.oa.business.service.LeaveService;
@@ -48,17 +50,20 @@ public class LeaveServiceImpl implements LeaveService {
     private final DepartmentFeignClient departmentFeignClient;
     private final LeaveBalanceService leaveBalanceService;
     private final LeaveLifecycleService leaveLifecycleService;
+    private final LeaveApprovalService leaveApprovalService;
 
     public LeaveServiceImpl(LeaveRequestMapper leaveRequestMapper,
                             EmployeeFeignClient employeeFeignClient,
                             DepartmentFeignClient departmentFeignClient,
                             LeaveBalanceService leaveBalanceService,
-                            LeaveLifecycleService leaveLifecycleService) {
+                            LeaveLifecycleService leaveLifecycleService,
+                            LeaveApprovalService leaveApprovalService) {
         this.leaveRequestMapper = leaveRequestMapper;
         this.employeeFeignClient = employeeFeignClient;
         this.departmentFeignClient = departmentFeignClient;
         this.leaveBalanceService = leaveBalanceService;
         this.leaveLifecycleService = leaveLifecycleService;
+        this.leaveApprovalService = leaveApprovalService;
     }
 
     @Override
@@ -97,6 +102,12 @@ public class LeaveServiceImpl implements LeaveService {
         }
 
         String departmentId = resolveDepartmentId(employeeId);
+
+        // B60：按 semantic_rule 算审批链并快照。链不完整（某级没人）直接拒单——
+        // 不许落一张"没人能批"的单，文案里带是哪一级缺人。
+        LeaveApprovalService.Plan plan = leaveApprovalService.plan(
+                employeeId, leaveType, (int) days, start.toString());
+
         String now = LocalDateTime.now().format(DB_DT);
 
         LeaveRequest leave = new LeaveRequest();
@@ -109,14 +120,22 @@ public class LeaveServiceImpl implements LeaveService {
         leave.setDurationDays((double) days);
         leave.setReason(dto.getReason());
         leave.setStatus(LeaveStateMachine.PENDING);
+        leave.setCurrentLevel(1);
+        leave.setTotalLevels(plan.steps().size());
+        leave.setChainJson(plan.chainJson());
         leave.setCreatedAt(now);
         leave.setUpdatedAt(now);
         leaveRequestMapper.insert(leave);
 
+        // 逐级审批行（第 1 级 pending，其余 waiting）+ 通知第 1 级候选人
+        leaveApprovalService.insertSteps(leave.getId(), plan);
+        leaveApprovalService.notifyLevel(leave, plan.steps().get(0));
+
         leaveLifecycleService.log(leave.getId(), null, LeaveStateMachine.PENDING, employeeId, "employee", "提交请假申请");
 
-        log.info("请假申请成功: employeeId={}, id={}, type={}, {}~{}, {}天",
-                employeeId, leave.getId(), leaveType, start, end, days);
+        log.info("请假申请成功: employeeId={}, id={}, type={}, {}~{}, {}天, 审批链 {} 级: {}",
+                employeeId, leave.getId(), leaveType, start, end, days, plan.steps().size(),
+                plan.steps().stream().map(LeaveApprovalService.PlannedStep::label).toList());
         return leave.getId();
     }
 
@@ -126,12 +145,15 @@ public class LeaveServiceImpl implements LeaveService {
                 .eq("employee_id", employeeId)
                 .eq(status != null && !status.isBlank(), "status", status)
                 .orderByDesc("created_at");
-        return leaveRequestMapper.selectPage(new Page<>(page, pageSize), qw);
+        IPage<LeaveRequest> result = leaveRequestMapper.selectPage(new Page<>(page, pageSize), qw);
+        // B60：补 currentLabel / chain（前端 67 直接渲染审批轨迹）
+        leaveApprovalService.fillDisplay(result.getRecords());
+        return result;
     }
 
     @Override
     public IPage<LeaveRequest> pendingList(String employeeId, int page, int pageSize) {
-        // 查直属下属 ID 列表
+        // 老单：我是申请人的直属上级（B61 口径）；新单：我是当前级候选人（B60 口径）
         List<String> directSubIds = List.of();
         if (employeeId != null && !employeeId.isBlank()) {
             try {
@@ -144,16 +166,44 @@ public class LeaveServiceImpl implements LeaveService {
             }
         }
 
-        if (directSubIds.isEmpty()) {
-            // 无下属 → 返回空页
-            return new Page<>(page, pageSize);
-        }
+        IPage<LeaveRequest> result = leaveRequestMapper.selectPendingPage(
+                new Page<>(page, pageSize), employeeId, String.join(",", directSubIds));
+        leaveApprovalService.fillDisplay(result.getRecords());
+        return result;
+    }
 
-        QueryWrapper<LeaveRequest> qw = new QueryWrapper<LeaveRequest>()
-                .in("employee_id", directSubIds)
-                .eq("status", LeaveStateMachine.PENDING)
-                .orderByAsc("created_at");
-        return leaveRequestMapper.selectPage(new Page<>(page, pageSize), qw);
+    @Override
+    public LeaveRequest detail(String leaveId, String employeeId) {
+        LeaveRequest leave = leaveRequestMapper.selectById(leaveId);
+        if (leave == null) {
+            throw new BusinessException("请假申请不存在");
+        }
+        if (!canView(leave, employeeId)) {
+            throw new PermissionDeniedException("无权查看该请假单");
+        }
+        leaveApprovalService.fillDisplay(leave);
+        return leave;
+    }
+
+    /** 申请人本人、审批链上的人、或（老单）申请人的直属上级可以看详情。 */
+    private boolean canView(LeaveRequest leave, String employeeId) {
+        if (employeeId == null || employeeId.isBlank()) {
+            return false;
+        }
+        if (Objects.equals(leave.getEmployeeId(), employeeId)) {
+            return true;
+        }
+        if (leave.getChainJson() != null) {
+            return leaveApprovalService.isInChain(leave.getId(), employeeId);
+        }
+        try {
+            Result<List<String>> r = employeeFeignClient.getDirectSubordinateIds(employeeId);
+            List<String> subIds = (r != null && r.getData() != null) ? r.getData() : List.of();
+            return subIds.contains(leave.getEmployeeId());
+        } catch (Exception e) {
+            log.warn("Feign 校验详情可见性失败: {}", e.getMessage());
+            return false;
+        }
     }
 
     @Override
@@ -166,6 +216,20 @@ public class LeaveServiceImpl implements LeaveService {
         if (!LeaveStateMachine.PENDING.equals(leave.getStatus())) {
             throw new BusinessException("该申请已处理");
         }
+
+        boolean approved = dto.getApproved() != null && dto.getApproved();
+        if (leave.getChainJson() == null) {
+            // 历史单：chain_json 为空，行为与 B61 完全一致（直属上级一次批完）
+            approveLegacy(leave, approverEmployeeId, operatorRole, dto, approved);
+        } else {
+            approveByChain(leave, approverEmployeeId, operatorRole, dto, approved);
+        }
+    }
+
+    /** B61 老逻辑：审批人必须是申请人直属上级，批一次即终态。 */
+    private void approveLegacy(LeaveRequest leave, String approverEmployeeId, String operatorRole,
+                               LeaveApproveDTO dto, boolean approved) {
+        String leaveId = leave.getId();
 
         // 校验权限：审批人必须是申请人的直属上级
         if (approverEmployeeId != null && !approverEmployeeId.isBlank()) {
@@ -183,9 +247,7 @@ public class LeaveServiceImpl implements LeaveService {
             }
         }
 
-        String toStatus = (dto.getApproved() != null && dto.getApproved())
-                ? LeaveStateMachine.APPROVED
-                : LeaveStateMachine.REJECTED;
+        String toStatus = approved ? LeaveStateMachine.APPROVED : LeaveStateMachine.REJECTED;
         LeaveStateMachine.assertCanTransit(leave.getStatus(), toStatus);
 
         // 批准年假：先扣额度（同事务），扣不动直接 400，状态不变
@@ -209,7 +271,82 @@ public class LeaveServiceImpl implements LeaveService {
             leaveLifecycleService.emitApproved(leave, approverEmployeeId);
         }
 
-        log.info("请假审批: leaveId={}, result={}, approverId={}", leaveId, toStatus, approverEmployeeId);
+        log.info("请假审批（历史单）: leaveId={}, result={}, approverId={}", leaveId, toStatus, approverEmployeeId);
+    }
+
+    /**
+     * B60 新逻辑：按 {@code leave_approval_step} 逐级批。
+     * <p>
+     * 顺序固定为「状态 → 该级是否待批 → 我是不是该级候选人 → 条件更新该级」，
+     * 每条错误文案对应验收里的一个用例（越级 / 重复批 / 已处理）。
+     */
+    private void approveByChain(LeaveRequest leave, String approverEmployeeId, String operatorRole,
+                                LeaveApproveDTO dto, boolean approved) {
+        String leaveId = leave.getId();
+        int level = leave.getCurrentLevel() == null ? 1 : leave.getCurrentLevel();
+        int total = leave.getTotalLevels() == null ? 1 : leave.getTotalLevels();
+
+        LeaveApprovalStep step = leaveApprovalService.currentStep(leaveId, level);
+        if (step == null) {
+            throw new BusinessException("该单缺少第 " + level + " 级审批记录，请联系管理员");
+        }
+        if (!LeaveApprovalStep.PENDING.equals(step.getDecision())) {
+            throw new BusinessException("该级已处理");
+        }
+        if (!leaveApprovalService.isCandidate(step, approverEmployeeId)) {
+            throw new BusinessException("当前是第 " + level + " 级「" + step.getLabel() + "」，你不在该级审批人里");
+        }
+        // 该级落定（条件更新：两个候选人同时批只有一个成功）
+        if (!leaveApprovalService.decide(leaveId, level, approved, approverEmployeeId, dto.getComment())) {
+            throw new BusinessException("该级已处理");
+        }
+
+        if (!approved) {
+            // 驳回：当前级之后全部 cancelled，整单 rejected，不扣额度
+            leaveApprovalService.cancelFrom(leaveId, level + 1);
+            if (leaveRequestMapper.transitionApproval(leaveId, LeaveStateMachine.PENDING,
+                    LeaveStateMachine.REJECTED, approverEmployeeId, dto.getComment()) == 0) {
+                throw new BusinessException("该申请已处理");
+            }
+            leaveLifecycleService.log(leaveId, LeaveStateMachine.PENDING, LeaveStateMachine.REJECTED,
+                    approverEmployeeId, operatorRole, dto.getComment());
+            log.info("请假审批（链）驳回: leaveId={}, level={}/{}, approverId={}",
+                    leaveId, level, total, approverEmployeeId);
+            return;
+        }
+
+        if (level < total) {
+            // 过级：状态仍 pending，不扣额度，下一级置 pending 并通知
+            if (leaveRequestMapper.advanceLevel(leaveId, level) == 0) {
+                throw new BusinessException("该申请已处理");
+            }
+            if (!leaveApprovalService.activate(leaveId, level + 1)) {
+                throw new BusinessException("该单状态已变更，请刷新重试");
+            }
+            LeaveApprovalStep next = leaveApprovalService.currentStep(leaveId, level + 1);
+            if (next != null) {
+                leaveApprovalService.notifyStep(leave, next);
+            }
+            log.info("请假审批（链）过级: leaveId={}, {}→{}/{}, approverId={}",
+                    leaveId, level, level + 1, total, approverEmployeeId);
+            return;
+        }
+
+        // 最后一级：先落 approved（条件更新，防与撤回/别人并发），再扣额度（同事务，扣不动一起回滚）
+        if (leaveRequestMapper.transitionFinalApproval(leaveId, level, approverEmployeeId, dto.getComment()) == 0) {
+            throw new BusinessException("该申请已处理");
+        }
+        if (ANNUAL.equals(leave.getLeaveType())) {
+            leaveBalanceService.deduct(leave.getEmployeeId(), ANNUAL,
+                    LocalDate.parse(leave.getStartDate()).getYear(),
+                    BigDecimal.valueOf(leave.getDurationDays()));
+        }
+        leaveLifecycleService.log(leaveId, LeaveStateMachine.PENDING, LeaveStateMachine.APPROVED,
+                approverEmployeeId, operatorRole, dto.getComment());
+        leaveLifecycleService.emitApproved(leave, approverEmployeeId);
+        log.info("请假审批（链）终审通过: leaveId={}, level={}/{}, approverId={}, 扣额度={}",
+                leaveId, level, total, approverEmployeeId,
+                ANNUAL.equals(leave.getLeaveType()) ? leave.getDurationDays() : 0);
     }
 
     @Override
@@ -227,6 +364,12 @@ public class LeaveServiceImpl implements LeaveService {
         int rows = leaveRequestMapper.transitionCancel(leaveId, fromStatus);
         if (rows == 0) {
             throw new BusinessException("该申请状态已变更，请刷新重试");
+        }
+
+        // B60：多级单把当前级及其后的 step 一起置 cancelled，审批轨迹上能看出来"到哪一级撤的"
+        if (leave.getChainJson() != null) {
+            int level = leave.getCurrentLevel() == null ? 1 : leave.getCurrentLevel();
+            leaveApprovalService.cancelFrom(leaveId, level);
         }
 
         if (LeaveStateMachine.APPROVED.equals(fromStatus) && ANNUAL.equals(leave.getLeaveType())) {
