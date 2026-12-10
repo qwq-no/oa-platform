@@ -30,6 +30,15 @@ spring:
             - Path=/api/attendance/**, /api/leaves/**, /api/notifications/**, /api/dashboard/**, /api/document/**, /api/kb/**, /api/semantic/**
           filters:
             - StripPrefix=1
+        # Agent 执行层（B72）：/api/ai/act/** 归 business（方案/授权/执行/补偿都在 business 落库）
+        # RewritePath 保留 /ai/act 前缀，business 的 AgentActController 直接映射 /ai/act/**；
+        # ai-service 的 /ai/act/** 只在服务内网被 Feign 调用，不经网关。
+        - id: oa-business-ai-act
+          uri: lb://oa-business-service
+          predicates:
+            - Path=/api/ai/act/**
+          filters:
+            - RewritePath=/api/ai/act/(?<remainder>.*), /ai/act/$\{remainder}
         # 模型能力服务：字段配对 + （后置）知识问答
         # StripPrefix=2：/api/ai/health -> /health，ai 服务不感知 /api/ai 前缀
         - id: oa-ai-service

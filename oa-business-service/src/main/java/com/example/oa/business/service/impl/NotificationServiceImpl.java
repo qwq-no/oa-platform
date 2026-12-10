@@ -49,7 +49,7 @@ public class NotificationServiceImpl implements NotificationService {
 
     @Override
     @Transactional
-    public void publish(String publisherId, NotificationPublishDTO dto) {
+    public String publish(String publisherId, NotificationPublishDTO dto) {
         String now = LocalDateTime.now().format(DB_DT);
 
         // 1. 插入 notification 记录
@@ -108,6 +108,7 @@ public class NotificationServiceImpl implements NotificationService {
         } else {
             log.info("公告发布成功: title={}, 全员可见", dto.getTitle());
         }
+        return n.getId();
     }
 
     @Override

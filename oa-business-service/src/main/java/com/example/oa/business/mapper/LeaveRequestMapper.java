@@ -64,6 +64,19 @@ public interface LeaveRequestMapper extends BaseMapper<LeaveRequest> {
                                 @Param("comment") String comment);
 
     /**
+     * B72：同一员工与目标区间重叠的 pending/approved 单（判定「时间冲突」用，只读）。
+     * <p>
+     * 不含自己（{@code excludeId}），所以「这单跟别人重了没有」不会被自己误判成冲突。
+     */
+    @Select("SELECT * FROM leave_request WHERE employee_id = #{employeeId} "
+            + "AND status IN ('pending', 'approved') AND start_date <= #{endDate} "
+            + "AND end_date >= #{startDate} AND id <> #{excludeId} ORDER BY start_date LIMIT 1")
+    LeaveRequest selectOverlapping(@Param("employeeId") String employeeId,
+                                   @Param("startDate") String startDate,
+                                   @Param("endDate") String endDate,
+                                   @Param("excludeId") String excludeId);
+
+    /**
      * 待办并集（B60）：老单看「我是申请人直属上级」，新单看「我是当前级候选人」。
      * <p>
      * 新单用 {@code JSON_CONTAINS} 在 {@code candidates_json} 里找我，不依赖调用方先算候选池；

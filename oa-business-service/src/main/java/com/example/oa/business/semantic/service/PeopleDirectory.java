@@ -111,6 +111,13 @@ public class PeopleDirectory {
         return names("SELECT id, name FROM sys_department WHERE id IN (", departmentIds, "name");
     }
 
+    /** 在职员工人数（B72：全员公告预览要显示「将发给 N 人」）。 */
+    public long countActiveEmployees() {
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sys_employee WHERE status = 1", Long.class);
+        return count == null ? 0L : count;
+    }
+
     // ------------------------------------------------------------------ 内部
 
     private Map<String, String> names(String sqlPrefix, Collection<String> ids, String nameColumn) {
