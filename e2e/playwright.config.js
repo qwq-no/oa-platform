@@ -3,6 +3,9 @@ import { outDir } from './paths.js'
 
 export default defineConfig({
   testDir: './specs',
+  // 演示套件（B75）有自己的 config 和节奏（有头、慢放、字幕），
+  // 绝不能进门禁：这里的 94 项 UI 计数必须保持不变。
+  testIgnore: ['**/demo/**'],
   outputDir: outDir,
   fullyParallel: false,
   workers: 1,
