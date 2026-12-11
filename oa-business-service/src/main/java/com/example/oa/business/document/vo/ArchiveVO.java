@@ -27,6 +27,8 @@ public class ArchiveVO {
     private String templateCode;
     private String templateName;
     private String generatedBy;
+    /** 生成人姓名（B80）：{@code generated_by} 解析得到；解析不到（含 {@code system}）为 {@code null}。 */
+    private String generatedByName;
 
     private String signerId;
     private String certFingerprint;

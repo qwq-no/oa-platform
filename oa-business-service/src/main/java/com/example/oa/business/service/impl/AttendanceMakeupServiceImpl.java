@@ -20,6 +20,7 @@ import com.example.oa.business.pojo.entity.AttendanceMakeup;
 import com.example.oa.business.pojo.entity.AttendanceRecord;
 import com.example.oa.business.pojo.entity.AttendanceTimeConfig;
 import com.example.oa.business.pojo.entity.LeaveRequest;
+import com.example.oa.business.semantic.service.PeopleDirectory;
 import com.example.oa.business.service.AttendanceMakeupLifecycleService;
 import com.example.oa.business.service.AttendanceMakeupService;
 import com.example.oa.business.service.NotificationService;
@@ -89,6 +90,7 @@ public class AttendanceMakeupServiceImpl implements AttendanceMakeupService {
     private final EmployeeFeignClient employeeFeignClient;
     private final DepartmentFeignClient departmentFeignClient;
     private final AttendanceMakeupLifecycleService lifecycleService;
+    private final PeopleDirectory directory;
     private final int monthlyLimit;
 
     public AttendanceMakeupServiceImpl(AttendanceMakeupMapper makeupMapper,
@@ -100,6 +102,7 @@ public class AttendanceMakeupServiceImpl implements AttendanceMakeupService {
                                        EmployeeFeignClient employeeFeignClient,
                                        DepartmentFeignClient departmentFeignClient,
                                        AttendanceMakeupLifecycleService lifecycleService,
+                                       PeopleDirectory directory,
                                        @Value("${attendance.makeup.monthly-limit:3}") int monthlyLimit) {
         this.makeupMapper = makeupMapper;
         this.attendanceRecordMapper = attendanceRecordMapper;
@@ -110,6 +113,7 @@ public class AttendanceMakeupServiceImpl implements AttendanceMakeupService {
         this.employeeFeignClient = employeeFeignClient;
         this.departmentFeignClient = departmentFeignClient;
         this.lifecycleService = lifecycleService;
+        this.directory = directory;
         this.monthlyLimit = monthlyLimit;
     }
 
@@ -520,7 +524,7 @@ public class AttendanceMakeupServiceImpl implements AttendanceMakeupService {
                 .eq(status != null && !status.isBlank(), "status", status)
                 .orderByDesc("created_at");
         IPage<AttendanceMakeup> result = makeupMapper.selectPage(new Page<>(page, pageSize), qw);
-        return toMapPage(result, page, pageSize, false);
+        return toMapPage(result, page, pageSize);
     }
 
     @Override
@@ -544,30 +548,40 @@ public class AttendanceMakeupServiceImpl implements AttendanceMakeupService {
                         .in("employee_id", directSubIds)
                         .eq("status", AttendanceMakeupStateMachine.PENDING)
                         .orderByAsc("created_at"));
-        return toMapPage(result, page, pageSize, true);
+        return toMapPage(result, page, pageSize);
     }
 
-    private IPage<Map<String, Object>> toMapPage(IPage<AttendanceMakeup> result, int page, int pageSize,
-                                                 boolean withEmployeeName) {
+    /**
+     * 出参补展示姓名（B80，口径照 B69 请假列表）。
+     * <p>
+     * 一页最多 2 条 SQL：申请人 id 与审批人 id 合并成一条员工查询、部门一条。
+     * 查不到就是 {@code null}（不填空串），{@code approverId} 为空时 {@code approverName} 也为 {@code null}。
+     */
+    private IPage<Map<String, Object>> toMapPage(IPage<AttendanceMakeup> result, int page, int pageSize) {
         List<AttendanceMakeup> records = result.getRecords();
-        Map<String, String> names = withEmployeeName
-                ? batchFetchEmployeeNames(records.stream().map(AttendanceMakeup::getEmployeeId)
-                        .collect(Collectors.toCollection(LinkedHashSet::new)))
-                : Map.of();
+        Set<String> employeeIds = new LinkedHashSet<>();
+        Set<String> departmentIds = new LinkedHashSet<>();
+        for (AttendanceMakeup m : records) {
+            employeeIds.add(m.getEmployeeId());
+            employeeIds.add(m.getApproverId());
+            departmentIds.add(m.getDepartmentId());
+        }
+        Map<String, String> personNames = records.isEmpty() ? Map.of() : directory.employeeNames(employeeIds);
+        Map<String, String> deptNames = records.isEmpty() ? Map.of() : directory.departmentNames(departmentIds);
 
         List<Map<String, Object>> list = records.stream().map(m -> {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", m.getId());
             item.put("employeeId", m.getEmployeeId());
-            if (withEmployeeName) {
-                item.put("employeeName", names.getOrDefault(m.getEmployeeId(), ""));
-            }
+            item.put("employeeName", m.getEmployeeId() == null ? null : personNames.get(m.getEmployeeId()));
             item.put("departmentId", m.getDepartmentId());
+            item.put("departmentName", m.getDepartmentId() == null ? null : deptNames.get(m.getDepartmentId()));
             item.put("checkDate", m.getCheckDate());
             item.put("checkType", m.getCheckType());
             item.put("reason", m.getReason());
             item.put("status", m.getStatus());
             item.put("approverId", m.getApproverId());
+            item.put("approverName", m.getApproverId() == null ? null : personNames.get(m.getApproverId()));
             item.put("approveTime", m.getApproveTime());
             item.put("approveComment", m.getApproveComment());
             item.put("source", m.getSource());
@@ -595,17 +609,6 @@ public class AttendanceMakeupServiceImpl implements AttendanceMakeupService {
     private String resolveDepartmentId(String employeeId) {
         EmployeeInternalDTO employee = fetchEmployee(employeeId);
         return employee == null ? null : employee.getDepartmentId();
-    }
-
-    private Map<String, String> batchFetchEmployeeNames(Set<String> employeeIds) {
-        Map<String, String> names = new LinkedHashMap<>();
-        for (String id : employeeIds) {
-            EmployeeInternalDTO employee = fetchEmployee(id);
-            if (employee != null) {
-                names.put(id, employee.getRealName());
-            }
-        }
-        return names;
     }
 
     private static LocalDate parseDate(String value) {

@@ -103,12 +103,25 @@ public class PeopleDirectory {
      * 一页只发一条 SQL：id 先去重、空白丢掉，**空集合不发查询**。
      */
     public Map<String, String> employeeNames(Collection<String> employeeIds) {
-        return names("SELECT id, real_name FROM sys_employee WHERE id IN (", employeeIds, "real_name");
+        return names("SELECT id, real_name FROM sys_employee WHERE id IN (", employeeIds,
+                "id", "real_name");
+    }
+
+    /**
+     * 批量按工号取姓名：{@code employee_no → real_name}（B80 档案兜底）。
+     * <p>
+     * {@code doc_archive.generated_by} 的口径是「员工 id 或工号或 system」，
+     * 先按 id 查、查不到再按工号查，两种历史值都能显示成人名。同样去重、空集合不发查询。
+     */
+    public Map<String, String> employeeNamesByNo(Collection<String> employeeNos) {
+        return names("SELECT employee_no, real_name FROM sys_employee WHERE employee_no IN (",
+                employeeNos, "employee_no", "real_name");
     }
 
     /** 批量取部门名：{@code id → name}；与 {@link #employeeNames} 同口径（去重、空集合不发查询）。 */
     public Map<String, String> departmentNames(Collection<String> departmentIds) {
-        return names("SELECT id, name FROM sys_department WHERE id IN (", departmentIds, "name");
+        return names("SELECT id, name FROM sys_department WHERE id IN (", departmentIds,
+                "id", "name");
     }
 
     /** 在职员工人数（B72：全员公告预览要显示「将发给 N 人」）。 */
@@ -120,7 +133,8 @@ public class PeopleDirectory {
 
     // ------------------------------------------------------------------ 内部
 
-    private Map<String, String> names(String sqlPrefix, Collection<String> ids, String nameColumn) {
+    private Map<String, String> names(String sqlPrefix, Collection<String> ids,
+                                      String keyColumn, String nameColumn) {
         Map<String, String> out = new LinkedHashMap<>();
         if (ids == null) {
             return out;
@@ -137,7 +151,7 @@ public class PeopleDirectory {
         List<String> args = new ArrayList<>(distinct);
         String sql = sqlPrefix + placeholders(args.size()) + ")";
         for (Map<String, Object> row : jdbcTemplate.queryForList(sql, args.toArray())) {
-            String id = text(row, "id");
+            String id = text(row, keyColumn);
             if (id != null) {
                 out.put(id, text(row, nameColumn));
             }

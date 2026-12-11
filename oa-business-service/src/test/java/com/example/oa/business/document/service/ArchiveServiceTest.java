@@ -12,6 +12,7 @@ import com.example.oa.business.feign.EmployeeFeignClient;
 import com.example.oa.business.pojo.dto.EmployeeInternalDTO;
 import com.example.oa.business.pojo.dto.NotificationPublishDTO;
 import com.example.oa.business.service.NotificationService;
+import com.example.oa.business.semantic.service.PeopleDirectory;
 import com.example.oa.common.exception.BusinessException;
 import com.example.oa.common.result.Result;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,6 +25,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -50,6 +52,7 @@ class ArchiveServiceTest {
     private NotificationService notificationService;
     private EmployeeFeignClient employeeFeignClient;
     private FileStorageService fileStorageService;
+    private PeopleDirectory directory;
     private ArchiveService service;
 
     @BeforeEach
@@ -60,8 +63,9 @@ class ArchiveServiceTest {
         notificationService = mock(NotificationService.class);
         employeeFeignClient = mock(EmployeeFeignClient.class);
         fileStorageService = mock(FileStorageService.class);
+        directory = mock(PeopleDirectory.class);
         service = new ArchiveService(archiveMapper, docFileMapper, registrar,
-                notificationService, employeeFeignClient, fileStorageService);
+                notificationService, employeeFeignClient, fileStorageService, directory);
         when(docFileMapper.selectCount(any())).thenReturn(0L);
     }
 
@@ -269,6 +273,67 @@ class ArchiveServiceTest {
         assertEquals(1, r.get("missing"));
         assertEquals(1, r.get("archived"));
         verify(registrar, never()).archive(eq(32L), any(), any(), any(), any(), any());
+    }
+
+    // ---------- 展示姓名（B80） ----------
+
+    @Test
+    void 列表回填生成人姓名_system为null且只发一条查询() {
+        DocArchive named = archive(41L, "e1");
+        DocArchive system = archive(42L, "system");
+        Page<DocArchive> page = new Page<>(1, 20, 2);
+        page.setRecords(List.of(named, system));
+        when(archiveMapper.selectPage(any(), any())).thenReturn(page);
+        when(docFileMapper.selectBatchIds(any())).thenReturn(List.of());
+        when(directory.employeeNames(any())).thenReturn(Map.of("e1", "王子涵"));
+
+        IPage<ArchiveVO> result = service.list(null, null, null, null, 1, 20);
+
+        assertEquals("王子涵", result.getRecords().get(0).getGeneratedByName());
+        assertEquals(null, result.getRecords().get(1).getGeneratedByName(), "system 解析不到姓名，返回 null");
+        ArgumentCaptor<Collection<String>> ids = ArgumentCaptor.forClass(Collection.class);
+        verify(directory).employeeNames(ids.capture());
+        assertTrue(ids.getValue().contains("e1"));
+        assertTrue(ids.getValue().stream().noneMatch("system"::equalsIgnoreCase),
+                "system 不该进查询");
+        verify(directory, never()).employeeNamesByNo(any());
+    }
+
+    @Test
+    void 生成人id查不到时按工号兜底() {
+        DocArchive legacy = archive(43L, "EMP0001");
+        Page<DocArchive> page = new Page<>(1, 20, 1);
+        page.setRecords(List.of(legacy));
+        when(archiveMapper.selectPage(any(), any())).thenReturn(page);
+        when(docFileMapper.selectBatchIds(any())).thenReturn(List.of());
+        when(directory.employeeNames(any())).thenReturn(Map.of());
+        when(directory.employeeNamesByNo(any())).thenReturn(Map.of("EMP0001", "陈雅琴"));
+
+        IPage<ArchiveVO> result = service.list(null, null, null, null, 1, 20);
+
+        assertEquals("陈雅琴", result.getRecords().get(0).getGeneratedByName());
+    }
+
+    @Test
+    void 详情回填生成人姓名() {
+        when(archiveMapper.selectById(44L)).thenReturn(archive(44L, "e1"));
+        when(directory.employeeNames(any())).thenReturn(Map.of("e1", "王子涵"));
+
+        ArchiveVO vo = service.detail(44L);
+
+        assertEquals("王子涵", vo.getGeneratedByName());
+    }
+
+    @Test
+    void 生成人解析不到时返回null() {
+        when(archiveMapper.selectById(45L)).thenReturn(archive(45L, "nobody"));
+        when(directory.employeeNames(any())).thenReturn(Map.of());
+        when(directory.employeeNamesByNo(any())).thenReturn(Map.of());
+
+        ArchiveVO vo = service.detail(45L);
+
+        assertEquals(null, vo.getGeneratedByName(), "解析不到就是 null，不回落成原始 id");
+        assertEquals("nobody", vo.getGeneratedBy(), "原始值仍然保留，页面可选择显示");
     }
 
     private DocFile file(Long id, String name) {

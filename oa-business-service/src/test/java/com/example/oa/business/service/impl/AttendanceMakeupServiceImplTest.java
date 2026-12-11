@@ -1,6 +1,7 @@
 package com.example.oa.business.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.example.oa.business.feign.DepartmentFeignClient;
 import com.example.oa.business.feign.EmployeeFeignClient;
 import com.example.oa.business.mapper.AttendanceMakeupMapper;
@@ -17,8 +18,10 @@ import com.example.oa.business.pojo.dto.NotificationPublishDTO;
 import com.example.oa.business.pojo.entity.AttendanceMakeup;
 import com.example.oa.business.pojo.entity.AttendanceRecord;
 import com.example.oa.business.pojo.entity.AttendanceTimeConfig;
+import com.example.oa.business.semantic.service.PeopleDirectory;
 import com.example.oa.business.service.AttendanceMakeupLifecycleService;
 import com.example.oa.business.service.NotificationService;
+import com.example.oa.business.support.AttendanceMakeupStateMachine;
 import com.example.oa.business.support.AttendanceWorkday;
 import com.example.oa.common.exception.BusinessException;
 import com.example.oa.common.exception.PermissionDeniedException;
@@ -29,6 +32,8 @@ import org.mockito.ArgumentCaptor;
 
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -56,6 +61,7 @@ class AttendanceMakeupServiceImplTest {
     private EmployeeFeignClient employeeFeignClient;
     private DepartmentFeignClient departmentFeignClient;
     private AttendanceMakeupLifecycleService lifecycleService;
+    private PeopleDirectory directory;
     private AttendanceMakeupServiceImpl service;
 
     @BeforeEach
@@ -69,9 +75,10 @@ class AttendanceMakeupServiceImplTest {
         employeeFeignClient = mock(EmployeeFeignClient.class);
         departmentFeignClient = mock(DepartmentFeignClient.class);
         lifecycleService = mock(AttendanceMakeupLifecycleService.class);
+        directory = mock(PeopleDirectory.class);
         service = new AttendanceMakeupServiceImpl(makeupMapper, attendanceRecordMapper, timeConfigMapper,
                 leaveRequestMapper, notificationMapper, notificationService, employeeFeignClient,
-                departmentFeignClient, lifecycleService, 3);
+                departmentFeignClient, lifecycleService, directory, 3);
 
         EmployeeInternalDTO self = new EmployeeInternalDTO();
         self.setId("E1");
@@ -421,5 +428,72 @@ class AttendanceMakeupServiceImplTest {
         dto.setMonth(YearMonth.now().plusMonths(1).toString());
         BusinessException e = assertThrows(BusinessException.class, () -> service.scan(dto, "admin-1"));
         assertEquals("不能扫描未来月份", e.getMsg());
+    }
+
+    // ---------- 列表展示字段（B80） ----------
+
+    @Test
+    void my_list_fills_employee_department_and_approver_names() {
+        Page<AttendanceMakeup> page = new Page<>(1, 10, 1);
+        page.setRecords(List.of(listed("M1", "E1", "d10", "E2")));
+        when(makeupMapper.selectPage(any(), any())).thenReturn(page);
+        when(directory.employeeNames(any())).thenReturn(Map.of("E1", "张三", "E2", "李四"));
+        when(directory.departmentNames(any())).thenReturn(Map.of("d10", "产品研发部"));
+
+        Map<String, Object> item = service.myList("E1", null, 1, 10).getRecords().get(0);
+
+        assertEquals("张三", item.get("employeeName"));
+        assertEquals("产品研发部", item.get("departmentName"));
+        assertEquals("李四", item.get("approverName"));
+        // 一页只发两条批量查询：申请人 id 与审批人 id 合并成一次
+        ArgumentCaptor<Collection<String>> ids = ArgumentCaptor.forClass(Collection.class);
+        verify(directory).employeeNames(ids.capture());
+        assertEquals(List.of("E1", "E2"), new ArrayList<>(ids.getValue()), "申请人与审批人要合并成一条查询");
+    }
+
+    @Test
+    void pending_list_keeps_approverName_null_before_decision() {
+        Page<AttendanceMakeup> page = new Page<>(1, 10, 1);
+        page.setRecords(List.of(listed("M2", "E3", "d20", null)));
+        when(employeeFeignClient.getDirectSubordinateIds("E1")).thenReturn(Result.success(List.of("E3")));
+        when(makeupMapper.selectPage(any(), any())).thenReturn(page);
+        when(directory.employeeNames(any())).thenReturn(Map.of("E3", "王五"));
+        when(directory.departmentNames(any())).thenReturn(Map.of("d20", "人事组"));
+
+        Map<String, Object> item = service.pendingList("E1", 1, 10).getRecords().get(0);
+
+        assertEquals("王五", item.get("employeeName"));
+        assertEquals("人事组", item.get("departmentName"));
+        assertNull(item.get("approverName"), "待审批单的审批人还没产生，必须是 null");
+    }
+
+    @Test
+    void list_returns_null_names_when_directory_misses() {
+        Page<AttendanceMakeup> page = new Page<>(1, 10, 1);
+        page.setRecords(List.of(listed("M3", "E9", "d99", null)));
+        when(makeupMapper.selectPage(any(), any())).thenReturn(page);
+        when(directory.employeeNames(any())).thenReturn(Map.of());
+        when(directory.departmentNames(any())).thenReturn(Map.of());
+
+        Map<String, Object> item = service.myList("E9", null, 1, 10).getRecords().get(0);
+
+        assertNull(item.get("employeeName"), "查不到就是 null，不填空串");
+        assertNull(item.get("departmentName"));
+        assertNull(item.get("approverName"));
+    }
+
+    private AttendanceMakeup listed(String id, String employeeId, String departmentId, String approverId) {
+        AttendanceMakeup m = new AttendanceMakeup();
+        m.setId(id);
+        m.setEmployeeId(employeeId);
+        m.setDepartmentId(departmentId);
+        m.setApproverId(approverId);
+        m.setCheckDate(lastMonthWorkday().toString());
+        m.setCheckType("check_in");
+        m.setReason("忘记打卡");
+        m.setStatus(approverId == null
+                ? AttendanceMakeupStateMachine.PENDING : AttendanceMakeupStateMachine.APPROVED);
+        m.setCreatedAt("2026-12-01 09:00:00");
+        return m;
     }
 }

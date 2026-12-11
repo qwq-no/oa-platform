@@ -13,6 +13,7 @@ import com.example.oa.business.document.vo.ArchiveVO;
 import com.example.oa.business.feign.EmployeeFeignClient;
 import com.example.oa.business.pojo.dto.EmployeeInternalDTO;
 import com.example.oa.business.pojo.dto.NotificationPublishDTO;
+import com.example.oa.business.semantic.service.PeopleDirectory;
 import com.example.oa.business.service.NotificationService;
 import com.example.oa.common.exception.BusinessException;
 import com.example.oa.common.result.Result;
@@ -27,6 +28,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -53,6 +55,8 @@ public class ArchiveService {
     private static final int REBUILD_DAYS_MAX = 365;
     /** 生成人解析不到时的兜底角色（{@code sys_role.code}）。 */
     private static final String FALLBACK_ROLE = "admin";
+    /** {@code generated_by} 的系统占位值：无可显示的人名（页面显示「系统」）。 */
+    private static final String SYSTEM_GENERATED_BY = "system";
     /**
      * 「来源过滤」（B64）：只有走过 {@code /document/generate} 的文件才有 {@code document.generated}
      * 事件。e2e 的 render/stamp/sign 产物同样落在 {@code generated/}，但没有事件——rebuild 不该把它们
@@ -68,6 +72,7 @@ public class ArchiveService {
     private final NotificationService notificationService;
     private final EmployeeFeignClient employeeFeignClient;
     private final FileStorageService fileStorageService;
+    private final PeopleDirectory directory;
 
     /** 事件消费入口：幂等登记，重复事件不会新增行。 */
     public DocArchive archiveGenerated(DocumentGeneratedEvent event) {
@@ -103,12 +108,15 @@ public class ArchiveService {
         voPage.setRecords(result.getRecords().stream()
                 .map(a -> ArchiveVO.of(a, files.get(a.getFileId())))
                 .collect(Collectors.toList()));
+        fillGeneratedByNames(voPage.getRecords());
         return voPage;
     }
 
     public ArchiveVO detail(Long id) {
         DocArchive archive = require(id);
-        return ArchiveVO.of(archive, docFileMapper.selectById(archive.getFileId()));
+        ArchiveVO vo = ArchiveVO.of(archive, docFileMapper.selectById(archive.getFileId()));
+        fillGeneratedByNames(List.of(vo));
+        return vo;
     }
 
     /** 下载用：先按档案 id 找文件，再由文件服务判存在。 */
@@ -338,6 +346,50 @@ public class ArchiveService {
         dto.setTargetUserIds(receivers);
         dto.setTargetInfo(fallback ? "档案到期提醒（管理员兜底）" : "档案到期提醒");
         return dto;
+    }
+
+    /**
+     * 回填生成人姓名（B80）：列表一次、详情一次，一页最多 2 条 SQL。
+     * <p>
+     * {@code generated_by} 的历史取值有三种：员工 id（{@code e1}）、工号（{@code EMP0001}）、
+     * {@code system}。先按 id 批量查，没命中的再按工号批量查；{@code system} 与解析不到的值返回
+     * {@code null}，由页面显示「系统」或原值。空集合不发查询。
+     */
+    private void fillGeneratedByNames(List<ArchiveVO> records) {
+        if (records == null || records.isEmpty()) {
+            return;
+        }
+        Set<String> raw = new LinkedHashSet<>();
+        for (ArchiveVO vo : records) {
+            String value = trimToNull(vo.getGeneratedBy());
+            if (value != null && !SYSTEM_GENERATED_BY.equalsIgnoreCase(value)) {
+                raw.add(value);
+            }
+        }
+        Map<String, String> byId = raw.isEmpty() ? Map.of() : directory.employeeNames(raw);
+        Set<String> unresolved = raw.stream()
+                .filter(v -> !byId.containsKey(v))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        Map<String, String> byNo = unresolved.isEmpty() ? Map.of() : directory.employeeNamesByNo(unresolved);
+        for (ArchiveVO vo : records) {
+            String value = trimToNull(vo.getGeneratedBy());
+            String name = null;
+            if (value != null) {
+                name = byId.get(value);
+                if (name == null) {
+                    name = byNo.get(value);
+                }
+            }
+            vo.setGeneratedByName(name);
+        }
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     /** 兜底收件人：{@code admin} 角色成员的用户 ID；查不到返回空表（由调用方计入 unresolved）。 */
