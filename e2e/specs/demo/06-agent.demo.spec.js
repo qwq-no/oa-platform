@@ -11,7 +11,7 @@
  * - **入口 B 会执行再撤回**，净效果为零（多一行「已撤回」记录，与 B73 同口径）。
  */
 import { test } from '@playwright/test'
-import { prepare, step, dwell, finish, holdOnFailure, shot, saveVideo, loginUi, ensureApprovableLeave, demoCfg } from '../../utils/demo.js'
+import { prepare, step, dwell, finish, holdOnFailure, shot, saveVideo, loginUi, ensureApprovableLeave, timed, demoCfg } from '../../utils/demo.js'
 
 const TOTAL = 14
 const ACCOUNT = 'EMP0005' // 审批人：待办里有演示基线单；本人也能提请假
@@ -26,6 +26,15 @@ test('06 Agent：方案卡片、改判、强确认、执行与撤回', async ({ 
   let authorizeCalls = 0
   page.on('request', (r) => {
     if (/\/ai\/act\/plan\/[^/]+\/authorize/.test(r.url())) authorizeCalls++
+  })
+  // 改判那一步会等后端重出方案（`76` 实测 40s+），单独量一下，避免把接口等待算成「页面卡」
+  const sent = new Map()
+  page.on('request', (r) => sent.set(r, Date.now()))
+  page.on('requestfinished', (r) => {
+    const t = sent.get(r)
+    if (!t) return
+    const ms = Date.now() - t
+    if (ms > 2000) console.log(`  [耗时] 慢接口 ${r.method()} ${new URL(r.url()).pathname} ${ms}ms`)
   })
 
   const menu = page.locator('.el-menu').first()
@@ -72,7 +81,7 @@ test('06 Agent：方案卡片、改判、强确认、执行与撤回', async ({ 
       }
     })
     console.log(`  [观察] 目标=${head.goal} ${head.rev} 倒计时=${head.countdown} 步数=${head.steps} 标签=${head.human}`)
-    await shot(page, 'B75-agent-plan-1440.png')
+    await shot(page, 'B76-agent-plan-1440.png')
 
     await step(page, 5, TOTAL, '点「展开原文」：看到请假理由全文，不是 AI 摘要', page.locator('.act-source button').first())
     const firstStep = page.locator('.act-step').first()
@@ -82,7 +91,7 @@ test('06 Agent：方案卡片、改判、强确认、执行与撤回', async ({ 
       await firstStep.locator('.act-source button').first().click()
       await page.waitForTimeout(300)
     }
-    const reason = await firstStep.locator('.act-reason').first().textContent().catch(() => '')
+    const reason = await firstStep.locator('.act-reason').first().textContent({ timeout: 2000 }).catch(() => '')
     console.log(`  [观察] 原文区可见=${await body.isVisible().catch(() => false)} 理由="${(reason || '').trim()}"`)
     await dwell(page)
 
@@ -106,25 +115,35 @@ test('06 Agent：方案卡片、改判、强确认、执行与撤回', async ({ 
 
     await step(page, 8, TOTAL, '改判一步：勾「驳回」+ 填原因 → 保存这一步', page.locator('.act-step .act-edit').first())
     // 优先挑「AI 判通过」那步：改判才有意义（转人工的步本来就没定）
+    // 注意：不要在**可能为空**的定位器上直接 textContent() —— 空匹配会一直等到 30s 超时，
+    // `76` 里那 40s「卡」就是它，不是应用慢。这里一次 evaluate 拿全，零等待。
     const steps = page.locator('.act-step')
-    let editStep = null
-    for (let i = 0; i < (await steps.count()); i++) {
-      const s = steps.nth(i)
-      if ((await s.locator('.act-edit').count()) === 0) continue
-      if (!editStep) editStep = s
-      const active = (await s.locator('.el-radio-button.is-active').first().textContent().catch(() => ''))?.trim()
-      if (active === '通过') { editStep = s; break }
-    }
-    if (!editStep) throw new Error('方案里没有可改判的步')
-    await editStep.locator('.el-radio-button').filter({ hasText: '驳回' }).first().click()
-    await editStep.locator('.act-edit textarea').first().fill('演示：材料不足，改为驳回')
+    let editIdx = -1
+    await timed('量可改判的步', async () => {
+      const infos = await page.$$eval('.act-step', (nodes) =>
+        nodes.map((n) => ({
+          hasEdit: !!n.querySelector('.act-edit'),
+          active: (n.querySelector('.el-radio-button.is-active')?.textContent || '').trim(),
+        })),
+      )
+      infos.forEach((x, i) => {
+        if (!x.hasEdit) return
+        if (editIdx < 0) editIdx = i
+        if (x.active === '通过') editIdx = i
+      })
+      console.log(`  [观察] 可改判步：${infos.map((x, i) => `${i + 1}${x.hasEdit ? `(${x.active || '未选'})` : ''}`).join(' / ')}`)
+    })
+    if (editIdx < 0) throw new Error('方案里没有可改判的步')
+    const editStep = steps.nth(editIdx)
+    await timed('勾「驳回」', () => editStep.locator('.el-radio-button').filter({ hasText: '驳回' }).first().click())
+    await timed('填改判原因', () => editStep.locator('.act-edit textarea').first().fill('演示：材料不足，改为驳回'))
     await dwell(page)
-    await editStep.getByRole('button', { name: '保存这一步' }).click()
-    await page.locator('.el-message').first().waitFor({ timeout: 10_000 })
+    await timed('点「保存这一步」', () => editStep.getByRole('button', { name: '保存这一步' }).click())
+    await timed('等保存提示', () => page.locator('.el-message').first().waitFor({ timeout: 10_000 }))
     await page.waitForTimeout(900)
     const revText = (await page.locator('.act-rev').first().textContent())?.trim()
     console.log(`  [观察] 保存后版本=${revText}（应为「第 2 版」）`)
-    await shot(page, 'B75-agent-edited-1440.png')
+    await shot(page, 'B76-agent-edited-1440.png')
 
     await step(page, 9, TOTAL, demoCfg.execApproval
       ? '真执行：输「确认」→ 确认并执行（会处理演示待办）'
@@ -137,7 +156,7 @@ test('06 Agent：方案卡片、改判、强确认、执行与撤回', async ({ 
       await page.locator('.act-result').waitFor({ timeout: 90_000 })
       await page.waitForTimeout(900)
       console.log(`  [观察] 执行结果：${(await page.locator('.act-result-title').first().textContent())?.trim()}`)
-      await shot(page, 'B75-agent-executed-1440.png')
+      await shot(page, 'B76-agent-executed-1440.png')
     }
     await page.locator('.act-actions button', { hasText: '关闭' }).first().click()
     await page.waitForTimeout(600)
@@ -165,7 +184,7 @@ test('06 Agent：方案卡片、改判、强确认、执行与撤回', async ({ 
     await page.locator('.act-plan .act-step').first().waitFor({ timeout: 90_000 })
     await page.waitForTimeout(700)
     console.log(`  [观察] 入口 B 方案：${(await page.locator('.act-step-summary').first().textContent())?.trim()}`)
-    await shot(page, 'B75-agent-entryB-plan-1440.png')
+    await shot(page, 'B76-agent-entryB-plan-1440.png')
 
     await step(page, 12, TOTAL, '读方案 → 授权并执行（要输「确认」就输）', page.locator('.act-actions .el-button--primary').first())
     const bBtn = page.locator('.act-actions .el-button--primary').first()
@@ -176,7 +195,7 @@ test('06 Agent：方案卡片、改判、强确认、执行与撤回', async ({ 
     await page.waitForTimeout(900)
     const bResult = (await page.locator('.act-result-title').first().textContent())?.trim()
     console.log(`  [观察] 入口 B 执行结果：${bResult}`)
-    await shot(page, 'B75-agent-entryB-executed-1440.png')
+    await shot(page, 'B76-agent-entryB-executed-1440.png')
 
     await step(page, 13, TOTAL, '不想要了就点「撤回」——已执行的请假可以撤回', page.locator('.act-step-foot button', { hasText: '撤回' }).first())
     await page.locator('.act-step-foot button', { hasText: '撤回' }).first().click()
@@ -188,7 +207,7 @@ test('06 Agent：方案卡片、改判、强确认、执行与撤回', async ({ 
     await page.waitForTimeout(1000)
     const stepTags = await page.locator('.act-step-tag').allTextContents()
     console.log(`  [观察] 撤回后步骤状态：${stepTags.join(' / ')}`)
-    await shot(page, 'B75-agent-withdrawn-1440.png')
+    await shot(page, 'B76-agent-withdrawn-1440.png')
 
     await step(page, 14, TOTAL, '关掉方案，回列表看这张单已经是「已撤回」', page.locator('.act-actions button', { hasText: '关闭' }).first())
     await page.locator('.act-actions button', { hasText: '关闭' }).first().click()
@@ -196,7 +215,7 @@ test('06 Agent：方案卡片、改判、强确认、执行与撤回', async ({ 
     const row = page.locator('.el-table__row').filter({ hasText: '演示：家里有点事' }).first()
     const rowText = (await row.textContent({ timeout: 10_000 }).catch(() => ''))?.replace(/\s+/g, ' ').trim()
     console.log(`  [断言] 列表可见撤回单 ${rowText.includes('已撤回') ? 'PASS' : 'FAIL'} 行="${rowText.slice(0, 80)}"`)
-    await shot(page, 'B75-agent-list-withdrawn-1440.png')
+    await shot(page, 'B76-agent-list-withdrawn-1440.png')
 
     await finish(page, '方案看得懂、改判留痕、没确认不让执行、执行能撤回')
   } catch (e) {

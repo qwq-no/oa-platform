@@ -1,8 +1,10 @@
 /**
- * 演示套件（B75）的公共工具：字幕、点击高亮、步骤节奏、失败保持、录屏。
+ * 演示套件（`75` 起，`76` 加节奏预设与测量）的公共工具：
+ * 字幕、点击高亮、步骤节奏、失败保持、录屏、每步耗时、帧间隔采样。
  *
  * 设计约束（计划 `75` §二）：**观感参数一律从环境变量读**，由 `e2e/demo.ps1`
  * 注入；本文件不写死任何时长，改观感不用改代码。
+ * 计划 `76` §二：卡顿先量再改 —— 每步耗时 / 帧间隔 / 停顿占比，都在这里量。
  */
 import { mkdir } from 'node:fs/promises'
 import { join, resolve, isAbsolute } from 'node:path'
@@ -12,40 +14,70 @@ const flag = (v, d = true) => (v === undefined || v === '' ? d : !['0', 'false',
 const int = (v, d) => (v === undefined || v === '' || Number.isNaN(Number(v)) ? d : Math.round(Number(v)))
 const dirOf = (v, d) => (v ? (isAbsolute(v) ? v : resolve(repoRoot, v)) : resolve(repoRoot, d))
 
+/** 节奏预设（计划 `76` §二.2）：显式 `-SlowMo/-Dwell` 由 demo.ps1 注入，优先于预设 */
+const PACES = {
+  calm: { slowMo: 500, dwellMs: 900 },
+  normal: { slowMo: 200, dwellMs: 600 },
+  fast: { slowMo: 80, dwellMs: 300 },
+}
+const pace = String(process.env.DEMO_PACE || 'normal').toLowerCase()
+const preset = PACES[pace] || PACES.normal
+
 export const demoCfg = {
   headless: flag(process.env.DEMO_HEADLESS, false),
-  slowMo: int(process.env.DEMO_SLOWMO, 350),
-  dwellMs: int(process.env.DEMO_DWELL, 600),
+  pace,
+  slowMo: int(process.env.DEMO_SLOWMO, preset.slowMo),
+  dwellMs: int(process.env.DEMO_DWELL, preset.dwellMs),
   captionOn: flag(process.env.DEMO_CAPTION, true),
   highlightOn: flag(process.env.DEMO_HIGHLIGHT, true),
-  failHoldMs: int(process.env.DEMO_FAIL_HOLD, 10_000),
-  pos: process.env.DEMO_CAPTION_POS || 'br',
+  failHoldMs: int(process.env.DEMO_FAIL_HOLD, 10000),
+  /** `auto` = 窄屏（<768）顶部居中、宽屏右下（`76` 验收发现的遮挡问题） */
+  pos: process.env.DEMO_CAPTION_POS || 'auto',
   scale: Number(process.env.DEMO_CAPTION_SCALE || 1),
   videoOn: flag(process.env.DEMO_VIDEO, false),
   execApproval: flag(process.env.DEMO_EXEC_APPROVAL, false),
+  /**
+   * 关键帧截图默认**关**（`76` 诊断结论）：登录页首帧截图要 7.2s（`75` 每次都在拍），
+   * 现场演示会看到画面定住 —— 要留证据时加 `-Shot`。
+   */
+  shotOn: flag(process.env.DEMO_SHOT, false),
+  /** 自测用：在第 N 步故意抛错，验证「失败停在现场」这条链路（正常演示不传） */
+  failAtStep: int(process.env.DEMO_STEP_FAIL, 0),
   videoDir: dirOf(process.env.DEMO_VIDEO_DIR, 'docs/evidence/demo'),
-  shotDir: dirOf(process.env.DEMO_SHOT_DIR, 'docs/evidence/B75'),
+  shotDir: dirOf(process.env.DEMO_SHOT_DIR, 'docs/evidence/B76'),
 }
 
 export const paramLine = () =>
-  `headless=${demoCfg.headless} slowMo=${demoCfg.slowMo} dwell=${demoCfg.dwellMs} caption=${demoCfg.captionOn}` +
-  `(${demoCfg.pos} x${demoCfg.scale}) highlight=${demoCfg.highlightOn} failHold=${demoCfg.failHoldMs}` +
-  ` video=${demoCfg.videoOn} execApproval=${demoCfg.execApproval}`
+  `headless=${demoCfg.headless} pace=${demoCfg.pace}(slowMo=${demoCfg.slowMo} dwell=${demoCfg.dwellMs})` +
+  ` caption=${demoCfg.captionOn}(${demoCfg.pos} x${demoCfg.scale}) highlight=${demoCfg.highlightOn}` +
+  ` failHold=${demoCfg.failHoldMs} video=${demoCfg.videoOn} shot=${demoCfg.shotOn} execApproval=${demoCfg.execApproval}`
 
 /**
  * 在每个导航前注入字幕层。用 `addInitScript` 而不是一次性注入，
  * 是因为登录这一场会跳转页面，跳完字幕得还在。
  */
 export async function prepare(page) {
-  await mkdir(demoCfg.shotDir, { recursive: true })
+  if (demoCfg.shotOn) await mkdir(demoCfg.shotDir, { recursive: true })
+  else console.log('  [关键帧] 未开 -Shot（截图很贵，默认不拍；要证据时加 -Shot）')
   if (demoCfg.videoOn) await mkdir(demoCfg.videoDir, { recursive: true })
   if (!demoCfg.captionOn) return
   await page.addInitScript(
     ({ pos, scale }) => {
       const POS = {
-        br: 'right:24px;bottom:24px;',
-        bl: 'left:24px;bottom:24px;',
-        tc: 'left:50%;top:24px;transform:translateX(-50%);',
+        br: { right: '24px', bottom: '24px' },
+        bl: { left: '24px', bottom: '24px' },
+        tc: { left: '50%', top: '24px', transform: 'translateX(-50%)' },
+      }
+      // `auto`：窄屏顶居中（不盖表单），宽屏右下；窄屏字号再降一档（18→14px），少占地方
+      const pick = (p) => (p === 'auto' ? (window.innerWidth < 768 ? 'tc' : 'br') : p)
+      const fontOf = () => Math.round(18 * scale * (window.innerWidth < 768 ? 0.8 : 1))
+      const place = (el) => {
+        const spec = POS[pick(pos)] || POS.br
+        el.style.left = el.style.right = el.style.top = el.style.bottom = 'auto'
+        el.style.transform = 'none'
+        for (const k of Object.keys(spec)) el.style[k] = spec[k]
+        el.style.fontSize = `${fontOf()}px`
+        el.dataset.pos = pick(pos)
       }
       const mount = () => {
         if (!document.body) return null
@@ -55,15 +87,17 @@ export async function prepare(page) {
           el.id = 'demo-caption'
           el.style.cssText =
             'position:fixed;z-index:2147483647;pointer-events:none;' +
-            (POS[pos] || POS.br) +
             `font:600 ${Math.round(18 * scale)}px/1.45 "Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;` +
             'color:#fff;background:rgba(17,24,39,.88);padding:10px 16px;border-radius:10px;' +
             'box-shadow:0 6px 24px rgba(0,0,0,.3);max-width:min(760px,86vw);' +
             'transition:opacity .25s ease;opacity:0;white-space:pre-wrap;'
           document.body.appendChild(el)
+          window.addEventListener('resize', () => place(el))
         }
+        place(el)
         return el
       }
+      // 字幕只改文本、不重建节点（计划 `76` §二.3）
       window.__demoCaption = (text) => {
         const el = mount()
         if (!el) return
@@ -125,15 +159,129 @@ export async function spotlight(page, locator, ms = 2000) {
 
 export const dwell = (page, ms = demoCfg.dwellMs) => page.waitForTimeout(ms)
 
+/* ---------- 每步耗时（计划 `76` §二.1） ----------
+ * 一步的耗时 = 上一步开始 → 这一步开始，包含「上一步的动作 + 上一步的停顿」；
+ * 停顿 = 字幕 + 描边 + dwell，剩下的就是真实操作（含 Playwright action 与页面响应）。
+ */
+const timings = []
+let tip = null // { no, text, t0, capMs, spotMs, dwellMs }
+
+const flushTip = (end) => {
+  if (!tip) return
+  const inner = tip.capMs + tip.spotMs + tip.dwellMs
+  const elapsed = Math.max(inner, Math.round(end - tip.t0))
+  timings.push({ no: tip.no, text: tip.text, elapsed, inner, action: elapsed - inner, ...tip })
+  tip = null
+}
+
+/** 打印「步骤 / 耗时」表与停顿占比（`finish()` 自动调用，也可手动调） */
+export function reportTimings(title = '节奏') {
+  flushTip(performance.now())
+  if (!timings.length) return null
+  const total = timings.reduce((a, t) => a + t.elapsed, 0)
+  const pause = timings.reduce((a, t) => a + t.inner, 0)
+  const action = total - pause
+  console.log(`  [${title}] 每步耗时（ms）：`)
+  for (const t of timings) {
+    console.log(
+      `    ${String(t.no).padStart(2)}. ${t.text.slice(0, 28).padEnd(30, '·')}` +
+        ` 合计 ${String(t.elapsed).padStart(5)} = 字幕 ${String(t.capMs).padStart(3)}` +
+        ` + 描边 ${String(t.spotMs).padStart(3)} + 停留 ${String(t.dwellMs).padStart(3)}` +
+        ` + 操作 ${String(t.action).padStart(5)}`,
+    )
+  }
+  console.log(
+    `  [${title}] 合计 ${total}ms：停顿 ${pause}ms（${((pause / total) * 100).toFixed(1)}%）` +
+      ` / 操作 ${action}ms（${((action / total) * 100).toFixed(1)}%）`,
+  )
+  return { total, pause, action, ratio: pause / total, steps: timings.slice() }
+}
+
+/**
+ * 帧间隔采样（计划 `76` §二.1）：在**灯亮着**的登录页跑 `ms` 毫秒 `requestAnimationFrame`，
+ * 判断是应用自身掉帧（>50ms）还是演示节奏慢。返回 null 表示拿不到数据（不影响演示）。
+ */
+export async function frameGaps(page, ms = 2000) {
+  try {
+    const r = await page.evaluate(async (dur) => {
+      const gaps = []
+      let prev = performance.now()
+      const end = prev + dur
+      await new Promise((res) => {
+        const loop = () => {
+          const t = performance.now()
+          gaps.push(t - prev)
+          prev = t
+          if (t < end) requestAnimationFrame(loop)
+          else res()
+        }
+        requestAnimationFrame(loop)
+      })
+      const s = gaps.slice(1).sort((a, b) => a - b)
+      if (!s.length) return null
+      const sum = s.reduce((a, b) => a + b, 0)
+      const q = (p) => s[Math.min(s.length - 1, Math.floor(s.length * p))]
+      return {
+        ms: dur,
+        n: s.length,
+        avg: +(sum / s.length).toFixed(1),
+        p50: +q(0.5).toFixed(1),
+        p95: +q(0.95).toFixed(1),
+        worst: +s[s.length - 1].toFixed(1),
+        over50: s.filter((x) => x > 50).length,
+      }
+    }, ms)
+    if (!r) return null
+    console.log(
+      `  [帧间隔] ${r.ms}ms 采样 ${r.n} 帧：平均 ${r.avg}ms / p50 ${r.p50}ms / p95 ${r.p95}ms` +
+        ` / 最差 ${r.worst}ms / >50ms ${r.over50} 帧`,
+    )
+    return r
+  } catch (e) {
+    console.log(`  [WARN] 帧间隔采样失败: ${String(e.message).split('\n')[0]}`)
+    return null
+  }
+}
+
+/** 导航后等字体就绪，避免首帧闪一下（`B57`/`B68` 的教训） */
+export const fontsReady = (page) =>
+  page
+    .evaluate(() => (document.fonts ? document.fonts.ready.then(() => true) : true))
+    .catch(() => false)
+
+/** 给单个动作计时并打日志（`76` 诊断用：看这一步到底花在哪） */
+export async function timed(label, fn) {
+  const t0 = performance.now()
+  try {
+    return await fn()
+  } finally {
+    console.log(`  [耗时] ${label} ${Math.round(performance.now() - t0)}ms`)
+  }
+}
+
 /** 一步：先亮字幕 → 再给目标描边 → 停 `dwell` 后返回，由调用方执行动作 */
 export async function step(page, no, total, text, target) {
+  const t0 = performance.now()
+  flushTip(t0)
+  tip = { no, text, t0, capMs: 0, spotMs: 0, dwellMs: 0 }
   await caption(page, `步骤 ${no}/${total} · ${text}`)
+  const tCap = performance.now()
   if (target) await spotlight(page, target)
+  const tSpot = performance.now()
   await dwell(page)
+  if (tip) {
+    tip.capMs = Math.round(tCap - t0)
+    tip.spotMs = Math.round(tSpot - tCap)
+    tip.dwellMs = Math.round(performance.now() - tSpot)
+  }
+  if (demoCfg.failAtStep && no === demoCfg.failAtStep) {
+    throw new Error(`-SelfTestFail ${no}：演示套件自测（这一步是故意的失败）`)
+  }
 }
 
 /** 场景收尾：字幕显示结论并停留，让人看清最后一个画面 */
 export async function finish(page, text) {
+  reportTimings()
   await caption(page, `场景完成 ✅ ${text}`)
   await page.waitForTimeout(2200)
 }
@@ -168,6 +316,7 @@ export async function loginUi(page, username = 'EMP0001', password = '123456') {
   await page.fill('#pass', password)
   await page.locator('.btn').click()
   await page.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 30_000 })
+  await fontsReady(page)
 }
 
 export const API_BASE = 'http://localhost:8080/api'
@@ -207,8 +356,9 @@ export async function ensureApprovableLeave(request, applicant = 'EMP9006') {
   return created.id
 }
 
-/** 关键帧截图（失败只告警，不影响演示） */
+/** 关键帧截图（失败只告警，不影响演示；未开 `-Shot` 时直接跳过 —— 截图本身很贵） */
 export async function shot(page, name) {
+  if (!demoCfg.shotOn) return null
   const file = join(demoCfg.shotDir, name)
   try {
     await page.screenshot({ path: file })
