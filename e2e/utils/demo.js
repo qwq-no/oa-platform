@@ -465,6 +465,60 @@ export async function loginUi(page, username = 'EMP0001', password = '123456') {
 export const API_BASE = 'http://localhost:8080/api'
 
 /**
+ * 侧栏导航（`77` 加，`07-agent` 里的 openMenu 提升为公共函数）：
+ * 子菜单已经展开就直接点，没展开就先点一级菜单。桌面/手机都适用
+ * （手机上 `.el-menu` 在抽屉里，这里只负责点，开抽屉由场景自己调 `openDrawer`）。
+ */
+export async function openMenu(page, parent, item) {
+  const menu = page.locator('.el-menu').first()
+  const target = menu.getByText(item, { exact: true }).first()
+  if (!(await target.isVisible().catch(() => false))) {
+    await menu.getByText(parent, { exact: true }).first().click()
+    await page.waitForTimeout(400)
+  }
+  await target.click()
+}
+
+/** 走界面退出登录（换角色演示用）：点右上角头像 → 退出登录 → 确认 → 回登录页 */
+export async function logoutUi(page) {
+  await page.locator('.header-user').first().click()
+  await page.getByText('退出登录', { exact: true }).first().click()
+  const box = page.locator('.el-message-box')
+  await box.waitFor()
+  await box.locator('.el-message-box__btns .el-button--primary').click()
+  await page.waitForURL(/\/login/, { timeout: 30_000 })
+  await page.waitForTimeout(400)
+}
+
+/** 接口登录拿 token（演示准备用；不在画面上走登录） */
+export async function apiToken(request, username = 'EMP0001', password = '123456') {
+  const r = await request.post(`${API_BASE}/auth/login`, { data: { username, password } })
+  const b = await r.json()
+  if (!b?.data?.accessToken) throw new Error(`${username} 登录失败：${b?.msg || r.status()}`)
+  return b.data.accessToken
+}
+
+/** 带 token 的 GET，直接返回 `data` */
+export async function apiGet(request, token, path) {
+  const r = await request.get(`${API_BASE}${path}`, { headers: { Authorization: `Bearer ${token}` } })
+  const b = await r.json()
+  if (b?.code !== 1) throw new Error(`GET ${path} 失败：${b?.msg || r.status()}`)
+  return b.data
+}
+
+/** 带 token 的 POST/PUT，直接返回 `data`（`code=0` 时抛出后端 msg） */
+export async function apiSend(request, token, method, path, data) {
+  const r = await request.fetch(`${API_BASE}${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    data,
+  })
+  const b = await r.json().catch(() => null)
+  if (b?.code !== 1) throw new Error(`${method} ${path} 失败：${b?.msg || r.status()}`)
+  return b.data
+}
+
+/**
  * 演示准备：保证审批人的待办里有一张「能批」的单。
  *
  * 为什么需要：演示库里那两张基线单（10 天病假 / 7 天年假）按规则必然判「转人工」，

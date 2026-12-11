@@ -1,5 +1,5 @@
 /**
- * 演示场景 06（`75`）：Agent 方案卡片 —— 一个有表格 + 抽屉的复杂页面。
+ * 演示场景 07（`75` 起为 `06`，`77` 因新增 `06-kb-qa` 改号）：Agent 方案卡片 —— 一个有表格 + 抽屉的复杂页面。
  *
  * 演什么：审批页「AI 帮我处理待办」→ 方案卡片（原文展开、转人工标记）→
  * 不输「确认」被拦住 → 改判一步（第 2 版）→ 关闭 →
@@ -21,7 +21,7 @@ const ACCOUNT = 'EMP0005' // 审批人：待办里有演示基线单；本人也
 
 test.use({ viewport: demoCfg.viewport })
 
-test('06 Agent：方案卡片、改判、强确认、执行与撤回', async ({ page, request }) => {
+test('07 Agent：方案卡片、改判、强确认、执行与撤回', async ({ page, request }) => {
   test.setTimeout(180_000)
   await prepare(page)
   await blockOffline(page)
@@ -226,6 +226,6 @@ test('06 Agent：方案卡片、改判、强确认、执行与撤回', async ({ 
   } catch (e) {
     await holdOnFailure(page, e)
   } finally {
-    if (demoCfg.videoOn) await saveVideo(page, '06-agent').catch((e) => console.log(`  [WARN] 录屏保存失败: ${e.message}`))
+    if (demoCfg.videoOn) await saveVideo(page, '07-agent').catch((e) => console.log(`  [WARN] 录屏保存失败: ${e.message}`))
   }
 })

@@ -1,14 +1,24 @@
 # =============================================================
-# 演示套件（B75 起；B76 加节奏预设与设备拆分；B79 按设备分组 + 窗口放得下）
+# 演示套件（B75 起；B76 加节奏预设与设备拆分；B79 按设备分组 + 窗口放得下；
+#           B77 补齐 6 个场景 + -List + 按演示顺序逐个跑）
 #
 #   pwsh e2e/demo.ps1                          有头带字幕，**先整组桌面、再整组手机**
-#   pwsh e2e/demo.ps1 -Group desktop           只跑桌面组：login-desktop → agent
+#   pwsh e2e/demo.ps1 -List                    只列出场景与分组，不启动浏览器
+#   pwsh e2e/demo.ps1 -Group desktop           只跑桌面组：登录 → 请假 → Agent → 问答 → 补卡 → 归档
 #   pwsh e2e/demo.ps1 -Group mobile            只跑手机组：login-mobile
 #   pwsh e2e/demo.ps1 -Scenario login-desktop  只演桌面登录
 #   pwsh e2e/demo.ps1 -Scenario login-mobile   只演手机登录（375×667 触摸）
+#   pwsh e2e/demo.ps1 -Scenario leave          只演请假多级审批
 #   pwsh e2e/demo.ps1 -Scenario agent          只演 Agent 方案卡片
+#   pwsh e2e/demo.ps1 -Scenario kb             只演知识库问答
+#   pwsh e2e/demo.ps1 -Scenario makeup         只演补卡闭环
+#   pwsh e2e/demo.ps1 -Scenario archive        只演归档闭环
 #   pwsh e2e/demo.ps1 -Headless                无头（开发自测，不弹窗）
 #   pwsh e2e/demo.ps1 -Video                   顺带录 webm 到 docs/evidence/demo/
+#
+# 顺序：文件编号 = 场景编号（01/02 登录、03 请假、04 补卡、05 归档、06 问答、07 Agent），
+#       但**演示顺序**按下面的 `$Order` 走（登录 → 请假 → Agent → 问答 → 补卡 → 归档），
+#       所以桌面组是**一个场景一次 playwright**，不是一次 grep 全部。
 #
 # 窗口：默认读主屏工作区，自动把视口收进屏内（1080p/125% 下 1440×900 会超出，
 #       右下角字幕就看不见了）；要强制全屏演示用 -Size 1440x900。
@@ -48,6 +58,8 @@ param(
     [switch]$Shot,
     [switch]$ExecuteApproval,
     [switch]$Offline,
+    # 只列出场景清单与分组（B77 加的：演示前挑场景用，不启动浏览器）
+    [switch]$List,
     # 外网请求先拖 N 毫秒再断（模拟慢网/外链字体卡住），0 = 不拖
     [int]$SlowFont = 0,
     # 等字体的上限（毫秒），0 = 无限等（复现 `79` 之前的旧行为做对比）
@@ -150,34 +162,60 @@ $env:DEMO_VIEWPORT        = "$($vpW)x$($vpH)"
 # 屏幕工作区也给 spec，让它能断言「窗口真的没超出屏幕」（B79 §一.4）
 $env:DEMO_WORK            = if ($Work) { "$($Work.W)x$($Work.H)" } else { '' }
 
-$Scenarios = @{
-    'login-desktop' = '01 登录桌面'
-    'login-mobile'  = '02 登录手机'
-    login           = '(01 登录桌面|02 登录手机)'   # 旧名兼容：桌面 + 手机两场都跑
-    agent           = '06 Agent'
+# 场景清单（`-List` 与 `-Scenario` 共用）：key = 命令行名字，Grep 匹配 spec 的 test 标题前缀。
+# 编号顺序 = 文件顺序；演示顺序见 `$Order`。
+$Scenarios = [ordered]@{
+    'login-desktop' = @{ Title = '01 登录桌面（台灯开与关）'; Group = 'desktop'; Grep = '01 登录桌面' }
+    'login-mobile'  = @{ Title = '02 登录手机（375 触摸 + 抽屉导航）'; Group = 'mobile'; Grep = '02 登录手机' }
+    'leave'         = @{ Title = '03 请假多级审批（提交 → 两级 → 撤销）'; Group = 'desktop'; Grep = '03 请假多级' }
+    'makeup'        = @{ Title = '04 补卡闭环（提交 → 批准 → 记录出现）'; Group = 'desktop'; Grep = '04 补卡' }
+    'archive'       = @{ Title = '05 归档闭环（生成即归档 → 检索 → 扫描）'; Group = 'desktop'; Grep = '05 归档' }
+    'kb'            = @{ Title = '06 知识库问答（真模型 + 引用 + 拒答）'; Group = 'desktop'; Grep = '06 知识库问答' }
+    'agent'         = @{ Title = '07 Agent 方案卡片（改判 / 强确认 / 撤回）'; Group = 'desktop'; Grep = '07 Agent' }
 }
-$Groups = [ordered]@{
-    desktop = @('01 登录桌面', '06 Agent')
-    mobile  = @('02 登录手机')
+# 旧名兼容：`-Scenario login` = 桌面 + 手机两场都跑
+$Scenarios.Add('login', @{ Title = '01 + 02 登录（桌面与手机）'; Group = 'all'; Grep = '(01 登录桌面|02 登录手机)' })
+# 演示顺序（计划 `77` §一.五：登录桌面 → 请假 → Agent → 问答 → 补卡 → 归档）
+$Order = @{
+    desktop = @('login-desktop', 'leave', 'agent', 'kb', 'makeup', 'archive')
+    mobile  = @('login-mobile')
+    all     = @('login-desktop', 'leave', 'agent', 'kb', 'makeup', 'archive', 'login-mobile')
 }
 
-# ---- 决定跑几轮、每轮的 grep（按设备分组，不在设备之间来回跳）----
+if ($List) {
+    Write-Host '=== 演示场景清单（-Scenario 后面的名字就是第一列）===' -ForegroundColor Cyan
+    foreach ($g in @('desktop', 'mobile')) {
+        Write-Host ("  [{0}]" -f $g) -ForegroundColor Yellow
+        $i = 1
+        foreach ($k in $Order[$g]) {
+            Write-Host ("    {0,2}. {1,-14} {2}" -f $i, $k, $Scenarios[$k].Title)
+            $i++
+        }
+    }
+    Write-Host ''
+    Write-Host ('  单跑一个：pwsh e2e/demo.ps1 -Scenario <名字>') -ForegroundColor DarkGray
+    Write-Host ('  跑一整组：pwsh e2e/demo.ps1 -Group desktop   （顺序同上，一个场景一次 playwright）') -ForegroundColor DarkGray
+    Pop-Location
+    exit 0
+}
+
+# ---- 决定跑几轮（每个场景一轮，顺序按 `$Order`，不在设备之间来回跳）----
 $Runs = @()
 if ($Scenario) {
-    $g = if ($Scenarios.ContainsKey($Scenario)) { $Scenarios[$Scenario] } else { $Scenario }
+    $s = if ($Scenarios.Contains($Scenario)) { $Scenarios[$Scenario] } else { $null }
+    $g = if ($s) { $s.Grep } else { $Scenario }
     $Runs += @{ Name = "$Scenario → grep '$g'"; Grep = $g }
     if ($PSBoundParameters.ContainsKey('Group') -and $Group -ne 'all') {
         Write-Host ("  注意：给了 -Scenario，-Group {0} 就不起作用了" -f $Group) -ForegroundColor Yellow
     }
-} elseif ($Group -eq 'all') {
-    foreach ($k in $Groups.Keys) {
-        $Runs += @{ Name = "$k 组：$($Groups[$k] -join ' → ')"; Grep = ($Groups[$k] -join '|') }
-    }
 } else {
-    $Runs += @{ Name = "$Group 组：$($Groups[$Group] -join ' → ')"; Grep = ($Groups[$Group] -join '|') }
+    $pick = if ($Group -eq 'all') { $Order.all } else { $Order[$Group] }
+    foreach ($k in $pick) {
+        $Runs += @{ Name = "$($Scenarios[$k].Title) → grep '$($Scenarios[$k].Grep)'"; Grep = $Scenarios[$k].Grep }
+    }
 }
 
-Write-Host '=== 演示套件（B79）：窗口按屏幕收、按设备分组跑、抽屉导航 ===' -ForegroundColor Cyan
+Write-Host '=== 演示套件（B77）：6 个场景、窗口按屏幕收、按演示顺序逐个跑 ===' -ForegroundColor Cyan
 Write-Host ("  屏幕     {0}" -f $(if ($Work) { "主屏工作区 $($Work.W)×$($Work.H)（视口留 40/160 余量）" } else { '读不到桌面会话，按 1440×900 走' }))
 Write-Host ("  视口     {0}×{1}{2}，窗口 ≈ 视口 + 边框/标签栏" -f $vpW, $vpH, $SizeNote)
 Write-Host ("  顺序     {0}" -f (($Runs | ForEach-Object { $_.Name }) -join '  ⇒  '))
