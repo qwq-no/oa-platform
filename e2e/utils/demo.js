@@ -13,6 +13,11 @@ import { repoRoot } from '../paths.js'
 const flag = (v, d = true) => (v === undefined || v === '' ? d : !['0', 'false', 'no'].includes(String(v).toLowerCase()))
 const int = (v, d) => (v === undefined || v === '' || Number.isNaN(Number(v)) ? d : Math.round(Number(v)))
 const dirOf = (v, d) => (v ? (isAbsolute(v) ? v : resolve(repoRoot, v)) : resolve(repoRoot, d))
+/** `1440x752` → `{ width, height }`；解析不出来返回 null（调用方给默认值） */
+const sizeOf = (v) => {
+  const m = /^\s*(\d{3,4})\s*[xX×]\s*(\d{3,4})\s*$/.exec(String(v || ''))
+  return m ? { width: Number(m[1]), height: Number(m[2]) } : null
+}
 
 /** 节奏预设（计划 `76` §二.2）：显式 `-SlowMo/-Dwell` 由 demo.ps1 注入，优先于预设 */
 const PACES = {
@@ -44,7 +49,17 @@ export const demoCfg = {
   /** 自测用：在第 N 步故意抛错，验证「失败停在现场」这条链路（正常演示不传） */
   failAtStep: int(process.env.DEMO_STEP_FAIL, 0),
   videoDir: dirOf(process.env.DEMO_VIDEO_DIR, 'docs/evidence/demo'),
-  shotDir: dirOf(process.env.DEMO_SHOT_DIR, 'docs/evidence/B76'),
+  shotDir: dirOf(process.env.DEMO_SHOT_DIR, 'docs/evidence/B79'),
+  /** 视口（计划 `79` §一）：由 demo.ps1 按主屏工作区算好注入，spec 一律用它，不再写死 1440×900 */
+  viewport: sizeOf(process.env.DEMO_VIEWPORT) || { width: 1440, height: 900 },
+  /** 主屏工作区（读不到时为 null）：用来断言窗口真的没超出屏幕 */
+  work: sizeOf(process.env.DEMO_WORK),
+  /** 拦掉外网（验证字体等不到也不卡演示） */
+  offline: flag(process.env.DEMO_OFFLINE, false),
+  /** 把外网请求人为拖慢 N 毫秒再断（模拟慢网/外链字体卡住） */
+  slowFontMs: int(process.env.DEMO_SLOW_FONT, 0),
+  /** 等字体的上限（`0` = 无限等，用来复现 `79` 之前的旧行为做对比） */
+  fontWaitMs: int(process.env.DEMO_FONT_WAIT, 800),
 }
 
 export const paramLine = () =>
@@ -69,7 +84,12 @@ export async function prepare(page) {
         tc: { left: '50%', top: '24px', transform: 'translateX(-50%)' },
       }
       // `auto`：窄屏顶居中（不盖表单），宽屏右下；窄屏字号再降一档（18→14px），少占地方
-      const pick = (p) => (p === 'auto' ? (window.innerWidth < 768 ? 'tc' : 'br') : p)
+      // `override`（计划 `79` §二）：个别步骤临时换位（比如手机演抽屉时顶部会被字幕挡住）
+      let override = null
+      const pick = (p) => {
+        const want = override || p
+        return want === 'auto' ? (window.innerWidth < 768 ? 'tc' : 'br') : want
+      }
       const fontOf = () => Math.round(18 * scale * (window.innerWidth < 768 ? 0.8 : 1))
       const place = (el) => {
         const spec = POS[pick(pos)] || POS.br
@@ -107,6 +127,12 @@ export async function prepare(page) {
       window.__demoCaptionHide = () => {
         const el = document.getElementById('demo-caption')
         if (el) el.style.opacity = '0'
+      }
+      /** 临时换位置（传 null 恢复配置值）：手机演抽屉时用，顶部字幕会挡住汉堡和第一项菜单 */
+      window.__demoCaptionPlace = (p) => {
+        override = p || null
+        const el = document.getElementById('demo-caption')
+        if (el) place(el)
       }
       if (document.body) mount()
       else document.addEventListener('DOMContentLoaded', mount, { once: true })
@@ -243,11 +269,122 @@ export async function frameGaps(page, ms = 2000) {
   }
 }
 
-/** 导航后等字体就绪，避免首帧闪一下（`B57`/`B68` 的教训） */
-export const fontsReady = (page) =>
-  page
-    .evaluate(() => (document.fonts ? document.fonts.ready.then(() => true) : true))
-    .catch(() => false)
+/**
+ * 导航后等字体就绪，避免首帧闪一下（`B57`/`B68` 的教训）。
+ * **计划 `79` §四：最多等 `ms`（默认 800ms）**——外链 Google Fonts 在慢网/断网时会拖
+ * 2–10s，那是首屏最贵的一段等待；等不到就继续，字形退化成系统字体也不影响演示。
+ * @returns {Promise<{ok:boolean,capped:boolean,waited:number}>}
+ */
+export async function fontsReady(page, ms = demoCfg.fontWaitMs) {
+  const t0 = performance.now()
+  const cap = ms > 0 ? ms : 0
+  const r = await page
+    .evaluate(async (cap) => {
+      if (!document.fonts) return { ok: true, capped: false, waited: 0 }
+      if (document.fonts.status === 'loaded') return { ok: true, capped: false, waited: 0 }
+      const t = performance.now()
+      // `cap === 0` → 不设上限（旧行为，只用于对比测量）
+      if (!cap) {
+        await document.fonts.ready
+        return { ok: true, capped: false, waited: Math.round(performance.now() - t) }
+      }
+      const hit = await Promise.race([
+        document.fonts.ready.then(() => true),
+        new Promise((res) => setTimeout(() => res(false), cap)),
+      ])
+      return { ok: hit, capped: !hit, waited: Math.round(performance.now() - t) }
+    }, cap)
+    .catch(() => ({ ok: false, capped: true, waited: 0, failed: true }))
+  console.log(
+    `  [字体] ${r.ok ? `就绪，等 ${r.waited}ms` : `等满 ${cap}ms 还没就绪 → 直接继续（外链字体不该拖住演示）`}` +
+      `（总 ${Math.round(performance.now() - t0)}ms）`,
+  )
+  return r
+}
+
+/**
+ * 屏幕适配护栏（计划 `79` §一.4）：**字幕必须整块落在视口里**；
+ * 有头时再查一次真实窗口尺寸有没有超出主屏工作区 —— 用户反馈的正是后者：
+ * 视口还在，但窗口底边被屏幕切掉，右下角字幕就看不见了。不满足直接失败。
+ */
+export async function assertCaptionInsideViewport(page, label = '首帧') {
+  const geo = await page.evaluate(() => {
+    const cap = document.getElementById('demo-caption')
+    const c = cap?.getBoundingClientRect()
+    return {
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      outerW: window.outerWidth,
+      outerH: window.outerHeight,
+      pos: cap?.dataset.pos || '-',
+      cap: c ? { x: c.left, y: c.top, w: c.width, h: c.height } : null,
+    }
+  })
+  const vp = `${geo.vw}×${geo.vh}`
+  if (!geo.cap) {
+    console.log(`  [断言] ${label} 字幕层还没挂载（-NoCaption 或还没出字幕），跳过位置检查`)
+    return { ok: true, skipped: true, ...geo }
+  }
+  const eps = 0.5
+  const inside =
+    geo.cap.x >= -eps && geo.cap.y >= -eps &&
+    geo.cap.x + geo.cap.w <= geo.vw + eps && geo.cap.y + geo.cap.h <= geo.vh + eps
+  const box = `x ${Math.round(geo.cap.x)}–${Math.round(geo.cap.x + geo.cap.w)} / y ${Math.round(geo.cap.y)}–${Math.round(geo.cap.y + geo.cap.h)}`
+  console.log(`  [断言] ${label} 字幕整块在视口内（${geo.pos}，${box}，视口 ${vp}）${inside ? 'PASS' : 'FAIL'}`)
+
+  let fits = true
+  if (!demoCfg.headless && demoCfg.work) {
+    fits = geo.outerW <= demoCfg.work.width + 1 && geo.outerH <= demoCfg.work.height + 1
+    console.log(
+      `  [断言] ${label} 窗口 ${geo.outerW}×${geo.outerH} 落在主屏工作区 ` +
+        `${demoCfg.work.width}×${demoCfg.work.height} 内 ${fits ? 'PASS' : 'FAIL'}`,
+    )
+  } else if (!demoCfg.headless) {
+    console.log(`  [断言] ${label} 窗口 ${geo.outerW}×${geo.outerH}（没读到主屏工作区，跳过对比）`)
+  }
+
+  if (!inside || !fits) {
+    const hint = demoCfg.work
+      ? `改用更小的 -Size，例如 -Size 1280x720（工作区 ${demoCfg.work.width}×${demoCfg.work.height}）`
+      : '改用更小的 -Size'
+    throw new Error(`放不下：${label} 字幕 ${box}（视口 ${vp}），窗口 ${geo.outerW}×${geo.outerH}；${hint}`)
+  }
+  return { ok: true, inside, fits, ...geo }
+}
+
+/**
+ * 外网请求守卫（计划 `79` §四）：
+ * - `-Offline`：外网全部拦掉（字体拿不到也不能卡住演示）；
+ * - `-SlowFont N`：只把**字体文件**（`fonts.gstatic.com`）拖 N 毫秒再断 ——
+ *   `index.html` 里 Google Fonts 的 CSS 是 `media=print` 异步加载的，CSS 本身不阻塞渲染，
+ *   真正会挂住 `document.fonts.ready` 的是字体文件，所以要卡就卡这一层。
+ */
+export async function blockOffline(page) {
+  const slow = demoCfg.slowFontMs
+  if (!demoCfg.offline && !slow) return
+  const local = (u) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(u) || /^(data|blob|about):/.test(u)
+  const fontFile = (u) => /fonts\.gstatic\.com/.test(u)
+  if (slow) {
+    await page.route(fontFile, async (route) => {
+      await new Promise((r) => setTimeout(r, slow))
+      return route.abort()
+    })
+    console.log(`  [慢网] 字体文件（fonts.gstatic.com）都会拖 ${slow}ms 再断（模拟外链字体卡住首屏）`)
+  }
+  if (demoCfg.offline) {
+    await page.route('**/*', (route) => {
+      if (local(route.request().url())) return route.continue()
+      return route.abort()
+    })
+    console.log('  [离线] 已拦掉外网请求（外链字体/图标会失败，演示不能因此卡住）')
+  }
+}
+
+/** 临时换字幕位置（`null` 恢复配置值）；只在 `-CaptionPos auto` 时由场景自行决定用不用 */
+export async function captionPos(page, pos) {
+  if (!demoCfg.captionOn) return
+  await page.evaluate((p) => window.__demoCaptionPlace?.(p), pos).catch(() => {})
+}
 
 /** 给单个动作计时并打日志（`76` 诊断用：看这一步到底花在哪） */
 export async function timed(label, fn) {
@@ -301,22 +438,28 @@ export async function holdOnFailure(page, err) {
   throw err
 }
 
-/** 走真实登录页登录（不用注入 token，演示要看到登录这一屏） */
+/** 走真实登录页登录（不用注入 token，演示要看到登录这一屏）；每段都计时，别把慢接口算成「页面卡」 */
 export async function loginUi(page, username = 'EMP0001', password = '123456') {
-  await page.goto('/login')
-  await page.locator('.card').waitFor()
+  await timed('打开 /login（含首帧）', async () => {
+    await page.goto('/login')
+    await page.locator('.card').waitFor()
+  })
   // 灯关着时表单是 disabled 的（「太黑了，先开灯」），所以先拉灯绳
   const userInput = page.locator('#user')
   if (!(await userInput.isEnabled().catch(() => false))) {
-    await page.locator('.knob-hit-layer').click().catch(() => {})
-    await userInput.waitFor({ state: 'visible' })
-    await page.waitForTimeout(1100) // `--on` 过渡 0.9s
+    await timed('开灯（点灯绳 + 等过渡 0.9s）', async () => {
+      await page.locator('.knob-hit-layer').click().catch(() => {})
+      await userInput.waitFor({ state: 'visible' })
+      await page.waitForTimeout(1100) // `--on` 过渡 0.9s
+    })
   }
-  await page.fill('#user', username)
-  await page.fill('#pass', password)
-  await page.locator('.btn').click()
-  await page.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 30_000 })
-  await fontsReady(page)
+  await timed('填账号密码', async () => {
+    await page.fill('#user', username)
+    await page.fill('#pass', password)
+  })
+  await timed('点登录', () => page.locator('.btn').click())
+  await timed('等跳转出登录页', () => page.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 30_000 }))
+  await timed('等字体', () => fontsReady(page))
 }
 
 export const API_BASE = 'http://localhost:8080/api'

@@ -5,6 +5,8 @@
  * `pw 94` 计数不变。
  *
  * 所有观感参数由 `e2e/demo.ps1` 通过环境变量注入，这里只做读取。
+ * B79 起视口也由 ps1 按**主屏工作区**算好注入（`DEMO_VIEWPORT=1440x752`），
+ * 免得 1080p + 缩放时窗口比屏幕高、右下角字幕被切掉。
  */
 import { defineConfig } from '@playwright/test'
 import { resolve } from 'node:path'
@@ -12,10 +14,16 @@ import { repoRoot } from './paths.js'
 
 const flag = (v, d = true) => (v === undefined || v === '' ? d : !['0', 'false', 'no'].includes(String(v).toLowerCase()))
 const int = (v, d) => (v === undefined || v === '' || Number.isNaN(Number(v)) ? d : Math.round(Number(v)))
+/** `1440x752` → `{ width: 1440, height: 752 }`；格式不对就用默认值 */
+const size = (v, dw = 1440, dh = 900) => {
+  const m = /^\s*(\d{3,4})\s*[xX×]\s*(\d{3,4})\s*$/.exec(String(v || ''))
+  return m ? { width: Number(m[1]), height: Number(m[2]) } : { width: dw, height: dh }
+}
 
 const headless = flag(process.env.DEMO_HEADLESS, false)
 const slowMo = int(process.env.DEMO_SLOWMO, 350)
 const videoOn = flag(process.env.DEMO_VIDEO, false)
+const viewport = size(process.env.DEMO_VIEWPORT)
 
 export default defineConfig({
   testDir: './specs/demo',
@@ -30,11 +38,12 @@ export default defineConfig({
     baseURL: 'http://localhost:5173',
     channel: 'chrome',
     headless,
-    viewport: { width: 1440, height: 900 },
+    viewport,
     // 慢放只作用于浏览器操作，不改变断言/等待逻辑
-    launchOptions: { slowMo },
+    // `--window-size` 与视口同值：让窗口尺寸 = 视口尺寸，不再被 chrome 自己撑大
+    launchOptions: { slowMo, args: [`--window-size=${viewport.width},${viewport.height}`] },
     // 录屏：先落到 outputDir，场景末尾由 `saveVideo()` 另存到 docs/evidence/demo/
-    video: videoOn ? { mode: 'on', size: { width: 1440, height: 900 } } : 'off',
+    video: videoOn ? { mode: 'on', size: viewport } : 'off',
     trace: 'off',
     screenshot: 'off',
     actionTimeout: 20_000,
