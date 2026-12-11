@@ -122,6 +122,41 @@ export function saveBlob(blob, fileName) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+// ---------- 档案台账（`63`/`64` 后端 / `81` 页面）----------
+
+/** 台账列表：默认只查 archived；`keyword` 同时匹配档案号与题名，分页参数是 `page` / `size` */
+export function getArchiveList(params) {
+  return request.get('/document/archive', { params })
+}
+
+export function getArchiveDetail(id) {
+  return request.get(`/document/archive/${id}`)
+}
+
+/** 统计：total / byCategory / byYear / byTemplate（没有「本月新增」「即将到期」聚合） */
+export function getArchiveStats() {
+  return request.get('/document/archive/stats')
+}
+
+/** 撤销归档（`archived → void`，需 `document:archive:manage`，`remark` 必填） */
+export function voidArchive(id, remark) {
+  return request.put(`/document/archive/${id}/void`, { remark })
+}
+
+/** 到期扫描：给 90 天内到期的档案发提醒（幂等，需 `document:archive:manage`） */
+export function scanArchiveDue(days = 90) {
+  return request.post('/document/archive/scan-due', null, { params: { days } })
+}
+
+/**
+ * 台账下载也要带 token：`<a href>` / `window.open` 是浏览器原生请求，不会带 Authorization，
+ * 直连 `/document/archive/{id}/download` 会 401 —— 与工作台的 `fetchFileBlob` 同一套做法。
+ */
+export async function fetchArchiveBlob(id) {
+  const res = await request.get(`/document/archive/${id}/download`, { responseType: 'blob' })
+  return toBlob(res)
+}
+
 // ---------- 印章与签章 ----------
 
 export function createSeal(file, name, { shape, widthMm, heightMm } = {}) {

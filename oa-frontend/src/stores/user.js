@@ -23,6 +23,10 @@ const componentMap = {
   'notification/NotificationList': () => import('@/views/notification/NotificationList.vue'),
   'attendance/AttendanceRecords': () => import('@/views/attendance/AttendanceRecords.vue'),
   'attendance/AttendanceSettings': () => import('@/views/attendance/AttendanceSettings.vue'),
+  // `80` 把补卡/归档的菜单行补成可点，`81` 补上对应组件（缺映射会静默回退 Dashboard）
+  'attendance/MakeupApply': () => import('@/views/attendance/MakeupApply.vue'),
+  'attendance/MakeupApproval': () => import('@/views/attendance/MakeupApproval.vue'),
+  'document/ArchiveLedger': () => import('@/views/document/ArchiveLedger.vue'),
   'system/RoleList': () => import('@/views/role/RoleList.vue'),
   'dashboard/Dashboard': () => import('@/views/Dashboard.vue'),
   'document/DocumentWorkbench': () => import('@/views/document/DocumentWorkbench.vue'),

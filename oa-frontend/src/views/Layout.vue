@@ -5,7 +5,7 @@ import { ElMessageBox } from 'element-plus'
 import {
   DataBoard, User, OfficeBuilding, Key, Menu, Avatar,
   Clock, Document, Bell, SwitchButton, Fold, Expand,
-  Search, Plus, Edit, Delete,
+  Search, Plus, Edit, Delete, DocumentAdd, Checked, Files,
 } from '@element-plus/icons-vue'
 import { logout } from '@/api/system/auth'
 import { getUnreadCount } from '@/api/business/notification'
@@ -66,6 +66,8 @@ createWatermark()
 const iconMap = {
   DataBoard, User, OfficeBuilding, Key, Menu, Avatar,
   Clock, Document, Bell, Search, Plus, Edit, Delete,
+  // `81`：补卡申请 / 补卡审批 / 档案台账（`80` 写入的 icon 值）
+  DocumentAdd, Checked, Files,
 }
 
 function getIcon(iconName) {
