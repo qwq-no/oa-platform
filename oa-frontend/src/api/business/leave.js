@@ -26,6 +26,16 @@ export function getLeaveDetail(id) {
 }
 
 /**
+ * 年假余额（`84`）。**只传 `year`，不传查不到**。
+ * 实测口径：该年有账 → `data=[{leaveType:'annual', year, totalDays, usedDays, remainingDays}]`；
+ * 未建账 → `data=[]`（细节见 `utils/leaveBalance.js` 的 `formatBalance`）。
+ * 这是年假专项（`leaveType=annual`），别拿它算病假/事假。
+ */
+export function getLeaveBalance(year) {
+  return request({ url: '/leaves/balance', method: 'get', params: { year } })
+}
+
+/**
  * 撤回（pending）/ 撤销（approved，后端回滚年假额度）。
  * 网关没有单独权限条目，靠登录态 + 业务层校验本人，所以不要加 `v-permission`。
  * `data` 形如 `{ reason }`，可省略（`61` 的接口 body 允许缺省）。

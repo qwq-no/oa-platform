@@ -1,7 +1,7 @@
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { cancelLeave, getMyLeaves } from '@/api/business/leave'
+import { cancelLeave, getLeaveBalance, getMyLeaves } from '@/api/business/leave'
 import { createActPlan } from '@/api/business/agent'
 import { useTable } from '@/composables/useTable'
 import ProTable from '@/components/ProTable.vue'
@@ -10,6 +10,7 @@ import ActPlanDrawer from '@/components/ActPlanDrawer.vue'
 import {
   approverText, leaveTypeText, progressText, statusTagType, statusText,
 } from '@/utils/leaveStatus'
+import { balanceYears, formatBalance } from '@/utils/leaveBalance'
 
 const columns = [
   { prop: 'leaveType', label: '类型', width: '80', slot: 'leaveType' },
@@ -123,6 +124,34 @@ function handleStatusChange() {
 onMounted(fetchRecords)
 
 /**
+ * 年假余额卡片（`84`）：额度只认后端 `remainingDays`，前端不自己减。
+ * 该年没建账时 `data=null`，卡片说「该年暂无额度账」，**不显示 0**。
+ */
+const yearOptions = balanceYears()
+const balanceYear = ref(yearOptions[0].value)
+const balanceRaw = ref(null)
+const balanceLoading = ref(true)
+const balanceError = ref(false)
+const balanceInfo = computed(() => formatBalance(balanceRaw.value, balanceYear.value))
+
+async function fetchBalance() {
+  balanceLoading.value = true
+  balanceError.value = false
+  try {
+    const res = await getLeaveBalance(balanceYear.value)
+    balanceRaw.value = res?.data ?? null
+  } catch {
+    // 余额拉失败不阻塞列表：卡片位置给「点击重试」
+    balanceError.value = true
+    balanceRaw.value = null
+  } finally {
+    balanceLoading.value = false
+  }
+}
+
+onMounted(fetchBalance)
+
+/**
  * 入口 B（`73`）：小表单 → 生成 `leave.apply` 方案 → 同一个抽屉里授权/执行/撤回。
  * 这里只生成方案，**不直接建单**：建单必须经过抽屉里的授权 + 执行。
  */
@@ -174,39 +203,70 @@ async function submitAiPlan() {
 </script>
 
 <template>
-  <ProTable
-    title="我的请假"
-    :columns="columns" :data="data" :loading="loading"
-    :pagination="pagination"
-    :show-search="false" :show-add="false"
-    :show-edit="false" :show-delete="false"
-    :actions-width="190"
-    class="my-leaves"
-    @size-change="handleSizeChange"
-    @page-change="handlePageChange"
-    @row-click="openDetail"
-  >
-    <template #card-header-extra>
-      <el-button type="primary" plain @click="openAiForm">让 AI 提交请假</el-button>
-    </template>
-    <template #filter-bar>
-      <el-select v-model="statusFilter" clearable placeholder="全部状态" style="width: 140px" @change="handleStatusChange">
-        <el-option v-for="opt in statusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
-      </el-select>
-    </template>
-    <template #leaveType="{ row }">{{ leaveTypeText(row.leaveType) }}</template>
-    <template #status="{ row }">
-      <el-tag :type="statusTagType(row.status)" size="small">{{ statusText(row.status) }}</el-tag>
-    </template>
-    <template #progress="{ row }">{{ progressText(row) }}</template>
-    <template #approverName="{ row }">{{ approverText(row) }}</template>
-    <template #approveComment="{ row }">{{ row.approveComment || '-' }}</template>
-    <template #actions="{ row }">
-      <el-button type="primary" link @click.stop="openDetail(row)">详情</el-button>
-      <el-button v-if="row.status === 'pending'" type="warning" link @click.stop="handleCancel(row)">撤回</el-button>
-      <el-button v-else-if="row.status === 'approved'" type="danger" link @click.stop="handleCancel(row)">撤销</el-button>
-    </template>
-  </ProTable>
+  <div class="my-leaves">
+    <el-card class="balance-card" shadow="never">
+      <div class="balance-head">
+        <span class="balance-title">年假余额</span>
+        <el-select
+          v-model="balanceYear"
+          class="balance-year"
+          size="small"
+          aria-label="年假余额年份"
+          @change="fetchBalance"
+        >
+          <el-option v-for="opt in yearOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+        </el-select>
+      </div>
+      <div class="balance-body">
+        <span v-if="balanceLoading" class="balance-muted">余额加载中…</span>
+        <el-button v-else-if="balanceError" link type="primary" @click="fetchBalance">
+          余额加载失败，点击重试
+        </el-button>
+        <template v-else-if="balanceInfo.empty">
+          <span class="balance-empty">{{ balanceInfo.text }}</span>
+          <span class="balance-note">入职满一年后自动生成</span>
+        </template>
+        <template v-else>
+          <span class="balance-value">剩余 <span class="balance-num">{{ balanceInfo.remaining }}</span> 天</span>
+          <span class="balance-sub">{{ balanceInfo.text }}</span>
+        </template>
+      </div>
+    </el-card>
+
+    <ProTable
+      title="我的请假"
+      :columns="columns" :data="data" :loading="loading"
+      :pagination="pagination"
+      :show-search="false" :show-add="false"
+      :show-edit="false" :show-delete="false"
+      :actions-width="190"
+      class="my-leaves-table"
+      @size-change="handleSizeChange"
+      @page-change="handlePageChange"
+      @row-click="openDetail"
+    >
+      <template #card-header-extra>
+        <el-button type="primary" plain @click="openAiForm">让 AI 提交请假</el-button>
+      </template>
+      <template #filter-bar>
+        <el-select v-model="statusFilter" clearable placeholder="全部状态" style="width: 140px" @change="handleStatusChange">
+          <el-option v-for="opt in statusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+        </el-select>
+      </template>
+      <template #leaveType="{ row }">{{ leaveTypeText(row.leaveType) }}</template>
+      <template #status="{ row }">
+        <el-tag :type="statusTagType(row.status)" size="small">{{ statusText(row.status) }}</el-tag>
+      </template>
+      <template #progress="{ row }">{{ progressText(row) }}</template>
+      <template #approverName="{ row }">{{ approverText(row) }}</template>
+      <template #approveComment="{ row }">{{ row.approveComment || '-' }}</template>
+      <template #actions="{ row }">
+        <el-button type="primary" link @click.stop="openDetail(row)">详情</el-button>
+        <el-button v-if="row.status === 'pending'" type="warning" link @click.stop="handleCancel(row)">撤回</el-button>
+        <el-button v-else-if="row.status === 'approved'" type="danger" link @click.stop="handleCancel(row)">撤销</el-button>
+      </template>
+    </ProTable>
+  </div>
 
   <LeaveDetailDrawer v-model="drawerVisible" :leave-id="drawerRow?.id || ''" :row="drawerRow" />
 
@@ -239,4 +299,25 @@ async function submitAiPlan() {
 
 <style scoped>
 .ai-tip { margin-bottom: 12px; font-size: 12px; color: #909399; line-height: 1.5; }
+
+/* 年假余额卡片（`84`）：375px 下单列、不溢出 */
+.balance-card { margin-bottom: 16px; }
+.balance-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.balance-title { font-size: 13px; color: #909399; }
+.balance-year { width: 150px; }
+.balance-body {
+  display: flex; align-items: baseline; flex-wrap: wrap;
+  gap: 12px; margin-top: 6px; min-width: 0;
+}
+.balance-value { font-size: 14px; color: #606266; }
+.balance-num { font-size: 30px; font-weight: 600; color: #303133; line-height: 1.2; }
+.balance-sub, .balance-note, .balance-muted { font-size: 12px; color: #909399; }
+.balance-empty { font-size: 15px; color: #606266; }
+
+@media (max-width: 767px) {
+  .balance-head { flex-wrap: wrap; }
+  .balance-year { width: 100%; }
+  .balance-body { gap: 6px; }
+  .balance-num { font-size: 26px; }
+}
 </style>
