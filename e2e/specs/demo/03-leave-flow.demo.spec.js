@@ -16,7 +16,7 @@
 import { test } from '@playwright/test'
 import {
   prepare, step, dwell, finish, holdOnFailure, shot, saveVideo, loginUi, logoutUi, openMenu, demoCfg,
-  assertCaptionInsideViewport, blockOffline, apiToken, apiGet,
+  assertCaptionInsideViewport, blockOffline, apiToken, apiGet, listQuery, waitRowVisible,
 } from '../../utils/demo.js'
 
 const TOTAL = 15
@@ -36,7 +36,7 @@ test('03 请假多级：提交 → 一级批 → 二级批 → 时间轴 → 撤
   // 年假额度按「开始日期所在年」记 5 天，一场批完就用掉了；所以优先挑一个
   // **今年还没演过**的年份，再在那年 8 月之后找一个与现有请假不重叠的周一。
   const token = await apiToken(request, APPLICANT)
-  const mine = await apiGet(request, token, '/leaves/my?current=1&size=200')
+  const mine = await apiGet(request, token, `/leaves/my?${listQuery(200)}`)
   const active = (mine.records || []).filter((l) => l.status !== 'cancelled')
   const yearOf = (s) => String(s || '').slice(0, 4)
   const year = [2027, 2028, 2029].find(
@@ -120,7 +120,7 @@ test('03 请假多级：提交 → 一级批 → 二级批 → 时间轴 → 撤
     await step(page, 5, TOTAL, '「我的请假」：这张单的状态是「待审批」，进度「第 1/2 级 · 部门负责人」')
     await openMenu(page, '请假管理', '我的请假')
     await page.locator('.el-table').first().waitFor()
-    await page.waitForTimeout(900)
+    await waitRowVisible(page, START, '我的请假') // `82`：列表是异步刷新的，等这一行真的出现
     let row = (await rowsText()).find((t) => t.includes(START))
     console.log(`  [观察] 列表行：${row?.slice(0, 120)}`)
     const submitted = !!row && /待审批/.test(row) && /第 1\/2 级/.test(row)
@@ -180,7 +180,7 @@ test('03 请假多级：提交 → 一级批 → 二级批 → 时间轴 → 撤
     })()
     // 待办是按「当前审批人」过滤的：一级批完就从孙丽华的待办里走了，
     // 所以「仍待审批」要用申请人的单子来证（状态 + 当前级），不能看这张表。
-    const after1 = await apiGet(request, token, '/leaves/my?current=1&size=50')
+    const after1 = await apiGet(request, token, `/leaves/my?${listQuery(50)}`)
     const moved = (after1.records || []).find((l) => l.startDate === START) || null
     const stillPending = moved && moved.status === 'pending' && Number(moved.currentLevel) === 2
     const goneFromTodo = (await page.locator('.el-table__row').filter({ hasText: START }).count()) === 0

@@ -519,6 +519,114 @@ export async function apiSend(request, token, method, path, data) {
 }
 
 /**
+ * 列表接口的分页参数是 `pageSize`（`82` 实测）：写成 `size` 不报错，
+ * 但会被后端按默认 10 条静默截断 —— 拉「全部」的演示准备一律用这个拼。
+ */
+export const listQuery = (size = 100) => `current=1&pageSize=${size}`
+
+const pad2 = (n) => String(n).padStart(2, '0')
+const isoOf = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+
+/** 单月补卡上限（后端提示原文：「本月补卡次数已用完（3/3）」） */
+export const MAKEUP_MONTHLY_LIMIT = 3
+
+/**
+ * 演示准备（`82`）：挑一个**后端一定会接受**的补卡日期，让场景可以反复演。
+ *
+ * 为什么不能只挑「空工作日」（`77` 的做法）：补卡有**每月 3 次**的上限，
+ * 当月额度用尽后日期再空也会被拒（`82` 的起因就是 2026-08 被前几轮演满）。
+ * 这里三步都算进去：
+ * 1. 已提过的日期（含已撤回，同一天不能提第二张）——`makeup/my` 全量；
+ * 2. 每月已占用额度 = 该月 `pending`+`approved` 的条数，`>= 3` 的月份直接跳过；
+ * 3. 「没有打卡记录」的判据取月度统计的 `absentDates`（整月全量）；
+ *    不用 `attendance/records` 列表 —— 它同样会被截断到 10 条。
+ *
+ * 从当月往前最多回退 `span`（默认 6）个月；一个月没有可用日期就换上一个月。
+ * @param {import('@playwright/test').APIRequestContext} request
+ * @param {string} token
+ * @returns {Promise<{date: string, month: string, before: object, months: string[], log: string[]}>}
+ */
+export async function pickMakeupDate(request, token, { span = 6 } = {}) {
+  const today = new Date()
+  const months = []
+  for (let i = 0; i < span; i++) months.push(isoOf(new Date(today.getFullYear(), today.getMonth() - i, 1)).slice(0, 7))
+
+  const mine = await apiGet(request, token, `/attendance/makeup/my?${listQuery(200)}`)
+  const used = new Set()
+  const usedPerMonth = new Map()
+  for (const r of mine.records || []) {
+    used.add(r.checkDate)
+    if (r.status === 'cancelled') continue // 撤回的不占额度
+    const m = String(r.checkDate || '').slice(0, 7)
+    usedPerMonth.set(m, (usedPerMonth.get(m) || 0) + 1)
+  }
+
+  const log = []
+  for (const m of months) {
+    const quota = usedPerMonth.get(m) || 0
+    if (quota >= MAKEUP_MONTHLY_LIMIT) {
+      log.push(`${m} 额度已满 ${quota}/${MAKEUP_MONTHLY_LIMIT}`)
+      continue
+    }
+    const st = await apiGet(request, token, `/attendance/monthly?month=${m}`)
+    const todayIso = isoOf(today)
+    const free = (st.absentDates || []).map(String)
+      .filter((d) => d <= todayIso && !used.has(d)) // 补卡只能选「不晚于今天」
+      .sort()
+    if (!free.length) {
+      log.push(`${m} 没有「既没打卡也没提过补卡」的工作日`)
+      continue
+    }
+    // 取该月**最靠近今天**的空白工作日：考勤记录列表按日期倒序、默认 10 条，
+    // 挑月初的日期会翻不到（`82` 实测），挑月末的当页就能看到。
+    const date = free[free.length - 1]
+    log.push(`${m} 额度 ${quota}/${MAKEUP_MONTHLY_LIMIT} → 选 ${date}（该月空白工作日 ${free.length} 个）`)
+    return { date, month: m, before: st, months, log }
+  }
+  throw new Error(
+    `最近 ${span} 个月（${months[months.length - 1]} ~ ${months[0]}）都没有可用补卡日期：` +
+    `每月上限 ${MAKEUP_MONTHLY_LIMIT} 次或没有空白工作日。逐月判据：${log.join('；')}。` +
+    '（数据被演满了，跑一次 reset-demo-data 再演）',
+  )
+}
+
+/** 读当前提示条文案（`ElMessage` 成功/失败都是 `.el-message`）；超时返回 '' */
+export async function elMessageText(page, timeout = 15_000) {
+  try {
+    const el = page.locator('.el-message').first()
+    await el.waitFor({ timeout })
+    return (await el.textContent())?.replace(/\s+/g, ' ').trim() || ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 等列表里出现含 `text` 的行（`82`：提交后不要立刻断言，慢机器会读到旧列表）。
+ * 超时把**后端提示**带进错误，让「停在这里」看得懂原因，而不是干巴巴的 locator timeout。
+ */
+export async function waitRowVisible(page, text, label = '列表', timeout = 8000) {
+  const row = page.locator('.el-table__row').filter({ hasText: text }).first()
+  try {
+    await row.waitFor({ timeout })
+    return row
+  } catch {
+    const msg = await elMessageText(page, 1000)
+    throw new Error(`${label}里没等到含「${text}」的行${msg ? `，后端提示「${msg}」` : '（也没有任何提示条）'}`)
+  }
+}
+
+/** 等某一行从列表里消失（审批完从待办走掉、撤销后从台账走掉） */
+export async function waitRowGone(locator, label = '列表', timeout = 8000) {
+  const t0 = Date.now()
+  while (Date.now() - t0 < timeout) {
+    if ((await locator.count().catch(() => 0)) === 0) return true
+    await new Promise((r) => setTimeout(r, 200))
+  }
+  throw new Error(`${label}里「${(await locator.first().textContent().catch(() => '')).replace(/\s+/g, ' ').trim().slice(0, 60)}」在 ${timeout}ms 内没有消失`)
+}
+
+/**
  * 演示准备：保证审批人的待办里有一张「能批」的单。
  *
  * 为什么需要：演示库里那两张基线单（10 天病假 / 7 天年假）按规则必然判「转人工」，

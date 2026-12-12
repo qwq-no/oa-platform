@@ -9,14 +9,15 @@
  * `POST /attendance/makeup/scan` 目前对管理员返回 **500 服务器内部错误**（`77` 实测，
  * 见报告 §偏差 1），所以这一场从「员工发起」开始演；扫描链路等后端修好再补一镜。
  *
- * 日期怎么选：不写死（`76` 的教训）——先查 `attendance/records` 与 `makeup/my`，
- * 在 2026-08 / 2026-09 里挑一个**没有打卡记录、也没提过补卡**的工作日，
- * 每月额度（默认 3）也不会撞。这样同一场可以重复演。
+ * 日期怎么选：不写死（`76` 的教训），也不只挑「空工作日」（`82` 的教训：每月补卡上限 3 次，
+ * 演满后日期再空也会被拒）。`pickMakeupDate()` 会同时看「该月已占用额度 < 3」与
+ * 「该日既没打卡记录、也没提过补卡」，从当月往前最多回退 6 个月。这样同一场可以反复演。
  */
 import { test } from '@playwright/test'
 import {
   prepare, step, dwell, finish, holdOnFailure, shot, saveVideo, loginUi, logoutUi, openMenu, demoCfg,
   assertCaptionInsideViewport, blockOffline, apiToken, apiGet,
+  pickMakeupDate, elMessageText, waitRowVisible, waitRowGone,
 } from '../../utils/demo.js'
 
 const TOTAL = 12
@@ -30,31 +31,14 @@ test('04 补卡：提交 → 主管批准 → 考勤记录多一条 → 缺勤�
   await prepare(page)
   await blockOffline(page)
 
-  // ---------- 演示准备：挑一个空的过去工作日，并记下月度基线 ----------
+  // ---------- 演示准备：按「每月额度 + 空白工作日」挑日期（`82`）----------
   const token = await apiToken(request, STAFF)
-  const usedDates = new Set()
-  const records = new Set()
-  for (const m of ['2026-08', '2026-09', '2026-10']) {
-    const page1 = await apiGet(request, token, `/attendance/records?yearMonth=${m}&current=1&size=200`)
-    for (const r of page1.records || []) records.add(r.checkInDate)
-  }
-  const mine = await apiGet(request, token, '/attendance/makeup/my?current=1&size=100')
-  for (const r of mine.records || []) usedDates.add(r.checkDate)
-
-  const target = (() => {
-    const d = new Date('2026-08-03T00:00:00')
-    while (d <= new Date('2026-09-30T00:00:00')) {
-      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-      const week = d.getDay()
-      if (week !== 0 && week !== 6 && !records.has(iso) && !usedDates.has(iso)) return iso
-      d.setDate(d.getDate() + 1)
-    }
-    return ''
-  })()
-  if (!target) throw new Error('找不到可用于补卡的空白工作日（08/09 月都被占满了）')
-  const month = target.slice(0, 7)
-  const before = await apiGet(request, token, `/attendance/monthly?month=${month}`)
-  console.log(`  [准备] 补卡日期 ${target}（${month}），基线 checkedDays=${before.checkedDays} absentDays=${before.absentDays} workDays=${before.workDays}`)
+  const pick = await pickMakeupDate(request, token)
+  const target = pick.date
+  const month = pick.month
+  const before = pick.before
+  console.log(`  [准备] 选用日期 ${target}（${month}）：${pick.log.join('；')}`)
+  console.log(`  [准备] 该月基线 checkedDays=${before.checkedDays} absentDays=${before.absentDays} workDays=${before.workDays}`)
 
   const menu = page.locator('.el-menu').first()
   const tableRow = (text) => page.locator('.el-table__row').filter({ hasText: text }).first()
@@ -95,11 +79,14 @@ test('04 补卡：提交 → 主管批准 → 考勤记录多一条 → 缺勤�
 
     await step(page, 5, TOTAL, '提交 —— 列表最上面多一行「待审批」，审批人是直属上级', dialog.getByRole('button', { name: '提交' }))
     await dialog.getByRole('button', { name: '提交' }).click()
-    await page.locator('.el-message').first().waitFor({ timeout: 15_000 })
-    await page.waitForTimeout(1200)
-    const submittedRow = (await tableRow(target).textContent({ timeout: 10_000 }).catch(() => ''))?.replace(/\s+/g, ' ').trim() || ''
+    // 先等提示条，再等列表出现这一行（`82`：慢机器上直接读表格会读到旧列表）
+    const submitMsg = await elMessageText(page)
+    console.log(`  [观察] 提交提示：${submitMsg || '（无）'}`)
+    if (!/已提交/.test(submitMsg)) throw new Error(`提交补卡失败：${submitMsg || '没有任何提示条'}`)
+    const submittedEl = await waitRowVisible(page, target, '我的补卡')
+    const submittedRow = (await submittedEl.textContent())?.replace(/\s+/g, ' ').trim() || ''
     console.log(`  [观察] 新提交行：${submittedRow}`)
-    console.log(`  [断言] 待审批 + 审批人待审批 ${/待审批/.test(submittedRow) ? 'PASS' : 'FAIL'}`)
+    console.log(`  [断言] 新行是「待审批」 ${/待审批/.test(submittedRow) ? 'PASS' : 'FAIL'}`)
     await shot(page, 'B77-makeup-submitted-desktop.png')
 
     // ---------- 主管批准 ----------
@@ -127,10 +114,9 @@ test('04 补卡：提交 → 主管批准 → 考勤记录多一条 → 缺勤�
     console.log(`  [观察] 审批弹窗：${boxTip}`)
     await box.locator('textarea, input').first().fill('同意补卡')
     await box.locator('.el-message-box__btns .el-button--primary').click()
-    await page.locator('.el-message').first().waitFor({ timeout: 15_000 })
-    await page.waitForTimeout(1200)
-    const stillThere = await page.locator('.el-table__row').filter({ hasText: target }).count()
-    console.log(`  [断言] 批完从待办消失 ${stillThere === 0 ? 'PASS' : 'FAIL'}（剩余 ${stillThere} 行）`)
+    await elMessageText(page)
+    await waitRowGone(page.locator('.el-table__row').filter({ hasText: target }), '补卡审批待办')
+    console.log('  [断言] 批完从待办消失 PASS')
     await shot(page, 'B77-makeup-approved-by-manager.png')
 
     // ---------- 员工视角：状态 + 考勤记录 ----------
@@ -141,7 +127,8 @@ test('04 补卡：提交 → 主管批准 → 考勤记录多一条 → 缺勤�
     await openMenu(page, '考勤管理', '补卡申请')
     await page.locator('.el-table').first().waitFor()
     await page.waitForTimeout(900)
-    const approvedRow = (await tableRow(target).textContent({ timeout: 10_000 }).catch(() => ''))?.replace(/\s+/g, ' ').trim() || ''
+    const approvedEl = await waitRowVisible(page, target, '我的补卡')
+    const approvedRow = (await approvedEl.textContent())?.replace(/\s+/g, ' ').trim() || ''
     console.log(`  [观察] 员工侧：${approvedRow}`)
     console.log(`  [断言] 已通过 + 审批人孙丽华 ${/已通过/.test(approvedRow) && /孙丽华/.test(approvedRow) ? 'PASS' : 'FAIL'}`)
 
@@ -154,11 +141,11 @@ test('04 补卡：提交 → 主管批准 → 考勤记录多一条 → 缺勤�
     await page.keyboard.press('Enter')
     await page.waitForTimeout(1500)
 
-    await step(page, 11, TOTAL, `那一天的记录出现了：补卡生效后就是一条正常的签到记录`, page.locator('.el-table').first())
-    const dayRows = await page.locator('.el-table__row').allTextContents()
-    const hit = dayRows.map((t) => t.replace(/\s+/g, ' ').trim()).find((t) => t.includes(target)) || ''
-    console.log(`  [观察] 考勤记录 ${dayRows.length} 行，命中：${hit}`)
-    console.log(`  [断言] 补卡日期已生成记录 ${hit ? 'PASS' : 'FAIL'}`)
+    await step(page, 11, TOTAL, '那一天的记录出现了：补卡生效后就是一条正常的签到记录', page.locator('.el-table').first())
+    const hitEl = await waitRowVisible(page, target, '考勤记录')
+    const hit = (await hitEl.textContent())?.replace(/\s+/g, ' ').trim() || ''
+    console.log(`  [观察] 考勤记录命中：${hit}`)
+    console.log('  [断言] 补卡日期已生成记录 PASS')
     await shot(page, 'B77-makeup-record-appeared.png')
 
     // 月度统计走接口断言（页面上没有「缺勤天数」这一栏，`77` §偏差 2）
