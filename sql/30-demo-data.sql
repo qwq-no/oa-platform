@@ -645,3 +645,7 @@ FROM DUAL
 WHERE NOT EXISTS (SELECT 1 FROM doc_archive WHERE archive_no = 'DJ-2026-900001')
   AND EXISTS (SELECT 1 FROM doc_file WHERE id = 6);
 
+-- 重放时把这条演示档案放回「未提醒」，reset 后「到期扫描」能再演一次（通知表已被 reset 清空）
+UPDATE doc_archive SET notified_at = NULL
+WHERE archive_no = 'DJ-2026-900001' AND generated_by = 'system';
+
