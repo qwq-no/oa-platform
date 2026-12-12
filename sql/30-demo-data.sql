@@ -8,6 +8,7 @@
 --   * 请假 120 条（通过 72 / 待审批 30 / 驳回 18），近 90 天；
 --   * 考勤：每组 3 人 × 近 30 天的 20 个工作日，漏卡约 10%；
 --   * 通知 8 条（近 14 天），其中 3 条未读（制造红点）。
+--   * 档案 1 条 30 天内到期（DJ-2026-900001，仅演示用），让「到期扫描」能真的发提醒（B83）。
 -- 可重放：全部 INSERT ... ON DUPLICATE KEY UPDATE；考勤因唯一键含日期，先按 demo 前缀清一次再插。
 -- 差异：生成器只写 demo-* 行，不删不改任何现有真实账号（EMP0001–EMP0035）与其业务数据。
 
@@ -629,4 +630,18 @@ SELECT CONCAT('demo-nu-', MID(MD5(CONCAT('demo-notice-8', e.id)), 1, 24)),
        'demo-notice-8', e.user_id, 0, NULL
 FROM sys_employee e WHERE e.status = 1
 ON DUPLICATE KEY UPDATE is_read = VALUES(is_read), read_at = VALUES(read_at);
+
+-- ============================================================
+-- ⑦ 演示档案：一条 30 天内到期的档案（B83）
+--    现在归档到期日全在 2036 年，「到期扫描」永远 0 份，看不出自动提醒。
+--    幂等：按 archive_no 判重；file_id=6（weituoshu-1-stamped.pdf）已存在且未被归档，不新建 doc_file。
+-- ============================================================
+INSERT INTO doc_archive (archive_no, file_id, title, category, generated_by,
+                         retention_years, due_date, status, created_at, updated_at)
+SELECT 'DJ-2026-900001', 6, '演示：档案到期提醒（30 天内）', 'DJ', 'system',
+       1, DATE_ADD(CURDATE(), INTERVAL 30 DAY), 'archived',
+       DATE_SUB(NOW(), INTERVAL 11 MONTH), NOW()
+FROM DUAL
+WHERE NOT EXISTS (SELECT 1 FROM doc_archive WHERE archive_no = 'DJ-2026-900001')
+  AND EXISTS (SELECT 1 FROM doc_file WHERE id = 6);
 

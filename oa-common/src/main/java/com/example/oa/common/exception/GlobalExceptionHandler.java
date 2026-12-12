@@ -33,6 +33,26 @@ public class GlobalExceptionHandler {
                 .body(Result.error("接口不存在"));
     }
 
+    @ExceptionHandler(org.springframework.web.HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<Result<Void>> handleUnsupportedMediaType(
+            org.springframework.web.HttpMediaTypeNotSupportedException e,
+            jakarta.servlet.http.HttpServletRequest request) {
+        // B83：@RequestBody(required = false) 只能容忍空 body，容忍不了「Content-Type 不是 JSON」。
+        // 客户端误用表单格式属于请求本身有问题，不该被 Exception 兜底成 500。
+        log.warn("请求格式不支持: {} Content-Type={}", request.getRequestURI(), e.getContentType());
+        return ResponseEntity.status(HttpStatus.OK)
+                .body(Result.error("请求格式不对：该接口需要 Content-Type: application/json"));
+    }
+
+    @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
+    public ResponseEntity<Result<Void>> handleUnreadableBody(
+            org.springframework.http.converter.HttpMessageNotReadableException e,
+            jakarta.servlet.http.HttpServletRequest request) {
+        log.warn("请求体不可读: {} ({})", request.getRequestURI(), e.getMessage());
+        return ResponseEntity.status(HttpStatus.OK)
+                .body(Result.error("请求体不是合法 JSON"));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Result<Void>> handleUnknown(Exception e) {
         log.error("系统异常", e);
