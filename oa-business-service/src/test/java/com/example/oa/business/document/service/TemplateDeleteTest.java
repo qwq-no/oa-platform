@@ -1,8 +1,10 @@
 package com.example.oa.business.document.service;
 
+import com.example.oa.business.document.entity.DocExtractResult;
 import com.example.oa.business.document.entity.DocExtractTask;
 import com.example.oa.business.document.entity.DocLayoutField;
 import com.example.oa.business.document.entity.DocSealScheme;
+import com.example.oa.business.document.entity.DocSealSchemeItem;
 import com.example.oa.business.document.entity.DocTemplate;
 import com.example.oa.business.document.mapper.DocExtractResultMapper;
 import com.example.oa.business.document.mapper.DocExtractTaskMapper;
@@ -42,6 +44,7 @@ class TemplateDeleteTest {
     private DocLayoutFieldMapper layoutFieldMapper;
     private DocExtractTaskMapper taskMapper;
     private DocExtractResultMapper resultMapper;
+    private FileStorageService fileStorageService;
     private TemplateService service;
 
     @BeforeEach
@@ -52,7 +55,8 @@ class TemplateDeleteTest {
         layoutFieldMapper = Mockito.mock(DocLayoutFieldMapper.class);
         taskMapper = Mockito.mock(DocExtractTaskMapper.class);
         resultMapper = Mockito.mock(DocExtractResultMapper.class);
-        service = new TemplateService(templateMapper, Mockito.mock(FileStorageService.class), new ObjectMapper(),
+        fileStorageService = Mockito.mock(FileStorageService.class);
+        service = new TemplateService(templateMapper, fileStorageService, new ObjectMapper(),
                 schemeMapper, schemeItemMapper, layoutFieldMapper, taskMapper, resultMapper);
     }
 
@@ -60,18 +64,39 @@ class TemplateDeleteTest {
     void 删除模板按级联顺序清空方案布局与抽取任务() {
         when(templateMapper.selectById(900L)).thenReturn(template(900L));
         when(schemeMapper.selectList(any())).thenReturn(List.of(scheme(11L, 900L), scheme(12L, 900L)));
+        when(schemeItemMapper.selectList(any())).thenReturn(List.of(item(41L, 11L), item(42L, 12L)));
         when(layoutFieldMapper.selectList(any())).thenReturn(List.of(field(31L, 900L)));
         when(taskMapper.selectList(any())).thenReturn(List.of(task(21L, 900L), task(22L, 900L)));
+        when(resultMapper.selectList(any())).thenReturn(List.of(result(71L, 21L), result(72L, 22L)));
 
         service.delete(900L);
 
         InOrder order = inOrder(schemeItemMapper, schemeMapper, layoutFieldMapper, resultMapper, taskMapper, templateMapper);
-        order.verify(schemeItemMapper).deleteByIds(List.of(11L, 12L));
+        // 方案条目/抽取结果的主键不是 scheme/task 的 id，删的必须是它们自己的 id
+        order.verify(schemeItemMapper).deleteByIds(List.of(41L, 42L));
         order.verify(schemeMapper).deleteByIds(List.of(11L, 12L));
         order.verify(layoutFieldMapper).deleteByIds(List.of(31L));
-        order.verify(resultMapper).deleteByIds(List.of(21L, 22L));
+        order.verify(resultMapper).deleteByIds(List.of(71L, 72L));
         order.verify(taskMapper).deleteByIds(List.of(21L, 22L));
         order.verify(templateMapper).deleteById(900L);
+    }
+
+    @Test
+    void 方案条目与抽取结果按自己的主键删而不是父id() {
+        when(templateMapper.selectById(900L)).thenReturn(template(900L));
+        when(schemeMapper.selectList(any())).thenReturn(List.of(scheme(11L, 900L)));
+        when(schemeItemMapper.selectList(any())).thenReturn(List.of(item(41L, 11L)));
+        when(layoutFieldMapper.selectList(any())).thenReturn(List.of());
+        when(taskMapper.selectList(any())).thenReturn(List.of(task(21L, 900L)));
+        when(resultMapper.selectList(any())).thenReturn(List.of(result(71L, 21L)));
+
+        service.delete(900L);
+
+        verify(schemeItemMapper).deleteByIds(List.of(41L));
+        verify(resultMapper).deleteByIds(List.of(71L));
+        // 曾经的 bug：把 schemeIds / taskIds 直接当子表主键删，等于一条都没删掉
+        verify(schemeItemMapper, never()).deleteByIds(List.of(11L));
+        verify(resultMapper, never()).deleteByIds(List.of(21L));
     }
 
     @Test
@@ -91,15 +116,17 @@ class TemplateDeleteTest {
         when(templateMapper.selectById(900L)).thenReturn(template(900L));
         // 901 的方案/布局/任务属于另一个模板，按 template_id 查询后不会出现在结果里
         when(schemeMapper.selectList(any())).thenReturn(List.of(scheme(11L, 900L)));
+        when(schemeItemMapper.selectList(any())).thenReturn(List.of(item(41L, 11L)));
         when(layoutFieldMapper.selectList(any())).thenReturn(List.of(field(31L, 900L)));
         when(taskMapper.selectList(any())).thenReturn(List.of(task(21L, 900L)));
+        when(resultMapper.selectList(any())).thenReturn(List.of(result(71L, 21L)));
 
         service.delete(900L);
 
-        verify(schemeItemMapper).deleteByIds(List.of(11L));
+        verify(schemeItemMapper).deleteByIds(List.of(41L));
         verify(schemeMapper).deleteByIds(List.of(11L));
         verify(layoutFieldMapper).deleteByIds(List.of(31L));
-        verify(resultMapper).deleteByIds(List.of(21L));
+        verify(resultMapper).deleteByIds(List.of(71L));
         verify(taskMapper).deleteByIds(List.of(21L));
 
         // 另一个模板的 id 一次都不该出现在删除参数里
@@ -125,12 +152,67 @@ class TemplateDeleteTest {
         verify(templateMapper).deleteById(900L);
     }
 
+    @Test
+    void 默认不删底稿文件_现有调用方行为不变() {
+        when(templateMapper.selectById(900L)).thenReturn(template(900L, 151L));
+        when(schemeMapper.selectList(any())).thenReturn(List.of());
+        when(layoutFieldMapper.selectList(any())).thenReturn(List.of());
+        when(taskMapper.selectList(any())).thenReturn(List.of());
+
+        service.delete(900L);
+
+        // 底稿文件是别人的引用对象，默认必须保留
+        verify(fileStorageService, never()).delete(any());
+        verify(templateMapper).deleteById(900L);
+    }
+
+    @Test
+    void withFile为true时删底稿且排在级联之后() {
+        when(templateMapper.selectById(900L)).thenReturn(template(900L, 151L));
+        when(schemeMapper.selectList(any())).thenReturn(List.of(scheme(11L, 900L)));
+        when(schemeItemMapper.selectList(any())).thenReturn(List.of(item(41L, 11L)));
+        when(layoutFieldMapper.selectList(any())).thenReturn(List.of(field(31L, 900L)));
+        when(taskMapper.selectList(any())).thenReturn(List.of(task(21L, 900L)));
+        when(resultMapper.selectList(any())).thenReturn(List.of(result(71L, 21L)));
+
+        service.delete(900L, true);
+
+        // 顺序：子表清理 → 模板行 → 底稿文件；反过来会留下悬空引用
+        InOrder order = inOrder(schemeItemMapper, schemeMapper, layoutFieldMapper, resultMapper, taskMapper,
+                templateMapper, fileStorageService);
+        order.verify(schemeItemMapper).deleteByIds(List.of(41L));
+        order.verify(schemeMapper).deleteByIds(List.of(11L));
+        order.verify(layoutFieldMapper).deleteByIds(List.of(31L));
+        order.verify(resultMapper).deleteByIds(List.of(71L));
+        order.verify(taskMapper).deleteByIds(List.of(21L));
+        order.verify(templateMapper).deleteById(900L);
+        order.verify(fileStorageService).delete(151L);
+    }
+
+    @Test
+    void 模板没有底稿id时withFile为true也不调删除() {
+        when(templateMapper.selectById(900L)).thenReturn(template(900L, null));
+        when(schemeMapper.selectList(any())).thenReturn(List.of());
+        when(layoutFieldMapper.selectList(any())).thenReturn(List.of());
+        when(taskMapper.selectList(any())).thenReturn(List.of());
+
+        service.delete(900L, true);
+
+        verify(fileStorageService, never()).delete(any());
+        verify(templateMapper).deleteById(900L);
+    }
+
     // ---------- 辅助 ----------
 
     private static DocTemplate template(long id) {
+        return template(id, null);
+    }
+
+    private static DocTemplate template(long id, Long docxFileId) {
         DocTemplate template = new DocTemplate();
         template.setId(id);
         template.setName("模板" + id);
+        template.setDocxFileId(docxFileId);
         return template;
     }
 
@@ -139,6 +221,20 @@ class TemplateDeleteTest {
         scheme.setId(id);
         scheme.setTemplateId(templateId);
         return scheme;
+    }
+
+    private static DocSealSchemeItem item(long id, long schemeId) {
+        DocSealSchemeItem item = new DocSealSchemeItem();
+        item.setId(id);
+        item.setSchemeId(schemeId);
+        return item;
+    }
+
+    private static DocExtractResult result(long id, long taskId) {
+        DocExtractResult result = new DocExtractResult();
+        result.setId(id);
+        result.setTaskId(taskId);
+        return result;
     }
 
     private static DocLayoutField field(long id, long templateId) {

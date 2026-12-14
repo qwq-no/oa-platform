@@ -5,6 +5,7 @@ import com.example.oa.business.document.entity.DocFile;
 import com.example.oa.business.document.entity.DocTemplate;
 import com.example.oa.business.document.service.ExtractService;
 import com.example.oa.business.document.service.DocumentAccessGuard;
+import com.example.oa.business.document.service.DocumentFileService;
 import com.example.oa.business.document.service.FileStorageService;
 import com.example.oa.business.document.service.PreviewService;
 import com.example.oa.business.document.service.RenderService;
@@ -48,6 +49,7 @@ import java.util.Map;
 public class DocumentController {
 
     private final FileStorageService fileStorageService;
+    private final DocumentFileService documentFileService;
     private final TemplateService templateService;
     private final ExtractService extractService;
     private final RenderService renderService;
@@ -107,6 +109,19 @@ public class DocumentController {
         }
     }
 
+    /**
+     * 删除文件（B86）：模板底稿 / 抽取任务 / 档案 / 签章记录任一引用就拒绝，见 {@link DocumentFileService}。
+     * <p>
+     * 注意与 {@code DELETE /templates/{id}?withFile=true} 的分工：模板底稿必须走模板接口，
+     * 从这里删会被「该文件是模板底稿」挡住——这不是漏判，是故意让用户先删模板。
+     */
+    @RequirePermission("document:use")
+    @DeleteMapping("/files/{id}")
+    public Result<Void> deleteFile(@PathVariable Long id) {
+        documentFileService.delete(id);
+        return Result.success(null);
+    }
+
     // ---------- 模板 ----------
 
     @PostMapping("/templates")
@@ -130,11 +145,17 @@ public class DocumentController {
         return Result.success(templateService.list(docType));
     }
 
-    /** 物理删除模板并级联清理方案/布局/抽取任务；底稿文件保留（见 TemplateService.delete） */
+    /**
+     * 物理删除模板并级联清理方案/布局/抽取任务。
+     * <p>
+     * {@code withFile} 默认 false（B86）：现有调用方行为不变，底稿文件保留；
+     * 传 true 才连底稿一起删（只删 {@code docx_file_id} 那一份，转换件/盖章件不碰）。
+     */
     @RequirePermission("document:use")
     @DeleteMapping("/templates/{id}")
-    public Result<Void> deleteTemplate(@PathVariable Long id) {
-        templateService.delete(id);
+    public Result<Void> deleteTemplate(@PathVariable Long id,
+                                       @RequestParam(defaultValue = "false") boolean withFile) {
+        templateService.delete(id, withFile);
         return Result.success(null);
     }
 

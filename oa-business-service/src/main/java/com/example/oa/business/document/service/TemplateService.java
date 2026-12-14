@@ -1,9 +1,11 @@
 package com.example.oa.business.document.service;
 
+import com.example.oa.business.document.entity.DocExtractResult;
 import com.example.oa.business.document.entity.DocExtractTask;
 import com.example.oa.business.document.entity.DocFile;
 import com.example.oa.business.document.entity.DocLayoutField;
 import com.example.oa.business.document.entity.DocSealScheme;
+import com.example.oa.business.document.entity.DocSealSchemeItem;
 import com.example.oa.business.document.entity.DocTemplate;
 import com.example.oa.business.document.extract.PlaceholderParser;
 import com.example.oa.business.document.mapper.DocExtractResultMapper;
@@ -138,11 +140,27 @@ public class TemplateService {
      * 子表先按 {@code template_id} 查出自己的 id，再按 id 批量删：比按 {@code template_id}
      * 直接删多一次查询，但删的是「刚才确实读到的那些行」，不会因为 id 类型/条件写错误伤别的模板。
      * <p>
-     * <b>底稿文件不删</b>：{@code doc_file} 可能被别处引用，删文件是另一批的事；
+     * <b>底稿文件默认不删</b>：{@code doc_file} 可能被别处引用，删文件是另一批的事
+     * （B86 之后由调用方显式传 {@code withFile=true} 才删）；
      * 废弃表 {@code doc_seal_pos} 也不动（老端点已经没人用）。
      */
     @Transactional
     public void delete(Long id) {
+        delete(id, false);
+    }
+
+    /**
+     * 删模板，可选择连底稿文件一起删（B86）。
+     * <p>
+     * 顺序很重要：先把方案/布局/抽取任务这些<b>引用底稿文件</b>的行清掉，最后才删文件，
+     * 否则要么删不掉（被自己的子表挡住），要么留下悬空引用。这里直接调
+     * {@link FileStorageService#delete(Long)} 而不是 {@code DocumentFileService}——
+     * 守卫是给「单独删文件」用的，模板级联删除时那些引用刚被本方法清干净，再过守卫只会误伤。
+     * <p>
+     * {@code withFile=true} 只删底稿（{@code docx_file_id}），转换件/盖章件/签章件一概不碰。
+     */
+    @Transactional
+    public void delete(Long id, boolean withFile) {
         DocTemplate template = docTemplateMapper.selectById(id);
         if (template == null) {
             throw new com.example.oa.common.exception.BusinessException("模板不存在: " + id);
@@ -153,7 +171,18 @@ public class TemplateService {
                         .eq(DocSealScheme::getTemplateId, id));
         List<Long> schemeIds = idsOfSchemes(schemes);
         if (!schemeIds.isEmpty()) {
-            schemeItemMapper.deleteByIds(schemeIds);
+            // 方案条目挂在 scheme_id 上，主键是 item.id：必须按 scheme_id 先查自己的 id 再按 id 删，
+            // 直接把 schemeIds 传给 deleteByIds 会在删 item.id IN schemeIds（B86 修的真 bug，之前一直漏删）
+            List<DocSealSchemeItem> items = schemeItemMapper.selectList(
+                    new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<DocSealSchemeItem>()
+                            .in(DocSealSchemeItem::getSchemeId, schemeIds));
+            List<Long> itemIds = new ArrayList<>();
+            for (DocSealSchemeItem item : items) {
+                itemIds.add(item.getId());
+            }
+            if (!itemIds.isEmpty()) {
+                schemeItemMapper.deleteByIds(itemIds);
+            }
             schemeMapper.deleteByIds(schemeIds);
         }
 
@@ -176,13 +205,30 @@ public class TemplateService {
             taskIds.add(task.getId());
         }
         if (!taskIds.isEmpty()) {
-            resultMapper.deleteByIds(taskIds);
+            // 同上：结果是 task_id 上的子行，按 task_id 查出自己的 id 再删（原来错用 taskIds 当结果主键）
+            List<DocExtractResult> results = resultMapper.selectList(
+                    new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<DocExtractResult>()
+                            .in(DocExtractResult::getTaskId, taskIds));
+            List<Long> resultIds = new ArrayList<>();
+            for (DocExtractResult result : results) {
+                resultIds.add(result.getId());
+            }
+            if (!resultIds.isEmpty()) {
+                resultMapper.deleteByIds(resultIds);
+            }
             taskMapper.deleteByIds(taskIds);
         }
 
         docTemplateMapper.deleteById(id);
-        log.info("删除模板 {}（{}）：方案 {} 个，布局字段 {} 个，抽取任务 {} 个", id, template.getName(),
-                schemeIds.size(), fieldIds.size(), taskIds.size());
+
+        Long docxFileId = template.getDocxFileId();
+        boolean fileDeleted = false;
+        if (withFile && docxFileId != null) {
+            fileStorageService.delete(docxFileId);
+            fileDeleted = true;
+        }
+        log.info("删除模板 {}（{}）：方案 {} 个，布局字段 {} 个，抽取任务 {} 个，底稿文件 {} {}", id, template.getName(),
+                schemeIds.size(), fieldIds.size(), taskIds.size(), docxFileId, fileDeleted ? "已删除" : "保留");
     }
 
     private List<Long> idsOfSchemes(List<DocSealScheme> schemes) {
