@@ -2,11 +2,9 @@
 import { ref, computed, provide, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
-import {
-  DataBoard, User, OfficeBuilding, Key, Menu, Avatar,
-  Clock, Document, Bell, SwitchButton, Fold, Expand,
-  Search, Plus, Edit, Delete, DocumentAdd, Checked, Files, Collection,
-} from '@element-plus/icons-vue'
+import { Menu, Bell, Avatar, SwitchButton, Fold, Expand } from '@element-plus/icons-vue'
+// `93`：菜单图标映射（含 `el-icon-*` 老值容错）抽到 utils，Layout 只管渲染
+import { getIcon } from '@/utils/menuIcon'
 import { logout } from '@/api/system/auth'
 import { getUnreadCount } from '@/api/business/notification'
 import { useUserStore } from '@/stores/user'
@@ -61,19 +59,6 @@ provide('updateUnreadBadge', updateUnreadBadge)
 const watermarkText = `${userStore.username || ''}  ${userStore.realName || userStore.username || ''}`
 const { create: createWatermark } = useWatermark(watermarkText)
 createWatermark()
-
-// 图标字符串 → 组件映射
-const iconMap = {
-  DataBoard, User, OfficeBuilding, Key, Menu, Avatar,
-  Clock, Document, Bell, Search, Plus, Edit, Delete,
-  // `81`：补卡申请 / 补卡审批 / 档案台账（`80` 写入的 icon 值）
-  // `88`：知识库管理（Collection）
-  DocumentAdd, Checked, Files, Collection,
-}
-
-function getIcon(iconName) {
-  return iconMap[iconName] || Menu
-}
 
 // 从 store 取菜单树，过滤 button + invisible，扁平化单子目录
 const menuTree = computed(() => {
