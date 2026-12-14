@@ -14,6 +14,14 @@ export function getRecords(params) {
 
 // ---------- 补卡（`62` 后端 / `81` 页面）----------
 
+/**
+ * 可补卡清单（`90`）：`days` 默认 30，后端夹在 1~90。
+ * 返回 `{ monthUsed, monthlyLimit, days, items[] }`，`items` 已按日期倒序。
+ */
+export function getMakeupCandidates(params = {}) {
+  return request({ url: '/attendance/makeup/candidates', method: 'get', params: { days: 30, ...params } })
+}
+
 /** 我的补卡：`status` 可空；分页参数是 `page` / `pageSize` */
 export function getMyMakeup(params) {
   return request({ url: '/attendance/makeup/my', method: 'get', params })

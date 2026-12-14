@@ -590,6 +590,48 @@ export async function pickMakeupDate(request, token, { span = 6 } = {}) {
   )
 }
 
+/**
+ * 演示准备（`91`）：从**可补卡清单接口**里挑一条，而不是自己推日期。
+ *
+ * 为什么要换：`91` 之后补卡弹窗的主体是「可补卡清单」，手选日历默认收起、
+ * 且只放开清单里出现过的日期 —— 自己推出来的日期点不到。
+ * 判据仍是「该月 `pending`+`approved` 未满 3 次」（额度按 `checkDate` 的年月算），
+ * 清单本身由后端 `GET /attendance/makeup/candidates` 给出（近 `days` 天，后端夹在 1~90）。
+ *
+ * @returns {Promise<{date: string, checkType: string, label: string, month: string, before: object, log: string[]}>}
+ */
+export async function pickCandidateDate(request, token, { days = 90 } = {}) {
+  const cand = await apiGet(request, token, `/attendance/makeup/candidates?days=${days}`)
+  const items = cand.items || []
+  if (!items.length) throw new Error(`可补卡清单为空（近 ${days} 天没有缺卡），这一幕没法演`)
+
+  const mine = await apiGet(request, token, `/attendance/makeup/my?${listQuery(200)}`)
+  const usedPerMonth = new Map()
+  for (const r of mine.records || []) {
+    if (r.status === 'cancelled') continue
+    const m = String(r.checkDate || '').slice(0, 7)
+    usedPerMonth.set(m, (usedPerMonth.get(m) || 0) + 1)
+  }
+
+  const log = []
+  const skipped = new Set()
+  for (const item of items) {
+    const month = String(item.checkDate).slice(0, 7)
+    const quota = usedPerMonth.get(month) || 0
+    if (quota >= MAKEUP_MONTHLY_LIMIT) {
+      if (!skipped.has(month)) { log.push(`${month} 额度已满 ${quota}/${MAKEUP_MONTHLY_LIMIT}`); skipped.add(month) }
+      continue
+    }
+    const before = await apiGet(request, token, `/attendance/monthly?month=${month}`)
+    log.push(`选 ${item.checkDate} ${item.label}（${month} 额度 ${quota}/${MAKEUP_MONTHLY_LIMIT}）`)
+    return { date: item.checkDate, checkType: item.checkType, label: item.label, month, before, log }
+  }
+  throw new Error(
+    `可补卡清单里没有还能补的月份（每月上限 ${MAKEUP_MONTHLY_LIMIT} 次）：${log.join('；')}。` +
+    '（数据被演满了，跑一次 reset-demo-data 再演）',
+  )
+}
+
 /** 读当前提示条文案（`ElMessage` 成功/失败都是 `.el-message`）；超时返回 '' */
 export async function elMessageText(page, timeout = 15_000) {
   try {

@@ -1,7 +1,7 @@
 /**
  * 演示场景 04（`77`）：补卡闭环（员工发起 → 主管批准 → 考勤记录多一条 → 缺勤 -1）。
  *
- * 演什么：员工在「我的补卡」提交一张过去的上班卡 → 主管在「补卡审批」同意 →
+ * 演什么：员工在「我的补卡」提交一张缺卡（上班卡或下班卡）→ 主管在「补卡审批」同意 →
  * 员工侧状态变「已通过」，「考勤记录」里那一天出现一条签到记录；
  * 同时用接口打印月度统计（`checkedDays +1 / absentDays -1`）。
  *
@@ -9,15 +9,15 @@
  * `POST /attendance/makeup/scan` 目前对管理员返回 **500 服务器内部错误**（`77` 实测，
  * 见报告 §偏差 1），所以这一场从「员工发起」开始演；扫描链路等后端修好再补一镜。
  *
- * 日期怎么选：不写死（`76` 的教训），也不只挑「空工作日」（`82` 的教训：每月补卡上限 3 次，
- * 演满后日期再空也会被拒）。`pickMakeupDate()` 会同时看「该月已占用额度 < 3」与
- * 「该日既没打卡记录、也没提过补卡」，从当月往前最多回退 6 个月。这样同一场可以反复演。
+ * 日期怎么选：`91` 起弹窗主体是「可补卡清单」，手选日历默认收起且只放开清单里的日期，
+ * 所以日期改由 `pickCandidateDate()` 从 `GET /attendance/makeup/candidates` 里挑
+ * （仍按「该月已占用额度 < 3」筛，`82` 的教训：补满 3 次后日期再空也会被拒）。
  */
 import { test } from '@playwright/test'
 import {
   prepare, step, dwell, finish, holdOnFailure, shot, saveVideo, loginUi, logoutUi, openMenu, demoCfg,
   assertCaptionInsideViewport, blockOffline, apiToken, apiGet,
-  pickMakeupDate, elMessageText, waitRowVisible, waitRowGone,
+  pickCandidateDate, elMessageText, waitRowVisible, waitRowGone,
 } from '../../utils/demo.js'
 
 const TOTAL = 12
@@ -31,22 +31,17 @@ test('04 补卡：提交 → 主管批准 → 考勤记录多一条 → 缺勤�
   await prepare(page)
   await blockOffline(page)
 
-  // ---------- 演示准备：按「每月额度 + 空白工作日」挑日期（`82`）----------
+  // ---------- 演示准备：从可补卡清单里挑一条（`91`）----------
   const token = await apiToken(request, STAFF)
-  const pick = await pickMakeupDate(request, token)
+  const pick = await pickCandidateDate(request, token)
   const target = pick.date
   const month = pick.month
   const before = pick.before
-  console.log(`  [准备] 选用日期 ${target}（${month}）：${pick.log.join('；')}`)
+  console.log(`  [准备] 选用 ${target} ${pick.label}（${month}）：${pick.log.join('；')}`)
   console.log(`  [准备] 该月基线 checkedDays=${before.checkedDays} absentDays=${before.absentDays} workDays=${before.workDays}`)
 
   const menu = page.locator('.el-menu').first()
   const tableRow = (text) => page.locator('.el-table__row').filter({ hasText: text }).first()
-  const pickDate = async (root, label, value) => {
-    const input = root.locator('.el-form-item').filter({ hasText: label }).locator('input').first()
-    await input.fill(value)
-    await page.keyboard.press('Enter')
-  }
 
   try {
     // ---------- 员工发起 ----------
@@ -69,11 +64,16 @@ test('04 补卡：提交 → 主管批准 → 考勤记录多一条 → 缺勤�
     await dialog.waitFor()
     await page.waitForTimeout(400)
 
-    await step(page, 4, TOTAL, `填 ${target} 的上班卡：日期只能选过去，原因必填`, dialog)
-    await pickDate(dialog, '补卡日期', target)
-    await dialog.getByRole('radio', { name: '上班卡' }).click().catch(async () => {
-      await dialog.locator('.el-radio').filter({ hasText: '上班卡' }).first().click()
-    })
+    await step(page, 4, TOTAL, `在清单里点 ${target} ${pick.label}：缺哪天已经列好了，点一条就定下日期 + 卡类型`, dialog)
+    const candRow = dialog.locator('.cand-row')
+      .filter({ hasText: target.slice(5) })
+      .filter({ hasText: pick.label })
+      .first()
+    await candRow.waitFor()
+    await candRow.click()
+    const rowCls = (await candRow.getAttribute('class')) || ''
+    console.log(`  [断言] 选中行高亮 ${/is-active/.test(rowCls) ? 'PASS' : 'FAIL'}`)
+    if (!/is-active/.test(rowCls)) throw new Error('点了一条缺卡但没高亮，选不中就没法提交')
     await dialog.locator('textarea').first().fill('演示：早上忘打卡，当天在工位')
     await dwell(page)
 
