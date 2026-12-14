@@ -15,6 +15,7 @@
 #   pwsh e2e/demo.ps1 -Scenario archive        只演归档闭环
 #   pwsh e2e/demo.ps1 -Headless                无头（开发自测，不弹窗）
 #   pwsh e2e/demo.ps1 -Video                   顺带录 webm 到 docs/evidence/demo/
+#   pwsh e2e/demo.ps1 -NoLoginUi               录屏时跳过登录页/退出登录（接口注入会话；默认仍走真实登录）
 #
 # 顺序：文件编号 = 场景编号（01/02 登录、03 请假、04 补卡、05 归档、06 问答、07 Agent），
 #       但**演示顺序**按下面的 `$Order` 走（登录 → 请假 → Agent → 问答 → 补卡 → 归档），
@@ -55,6 +56,8 @@ param(
     [string]$CaptionPos = 'auto',
     [double]$CaptionScale = 1,
     [switch]$Video,
+    # 计划 `99`：跳过登录页/退出登录（接口取 token 写 localStorage，再直接进系统）；现场演示不传
+    [switch]$NoLoginUi,
     [switch]$Shot,
     [switch]$ExecuteApproval,
     [switch]$Offline,
@@ -151,6 +154,7 @@ $env:DEMO_FAIL_HOLD       = "$FailHold"
 $env:DEMO_CAPTION_POS     = $CaptionPos
 $env:DEMO_CAPTION_SCALE   = "$CaptionScale"
 $env:DEMO_VIDEO           = if ($Video) { '1' } else { '0' }
+$env:DEMO_SKIP_LOGIN      = if ($NoLoginUi) { '1' } else { '0' }
 $env:DEMO_SHOT            = if ($Shot) { '1' } else { '0' }
 $env:DEMO_STEP_FAIL       = "$SelfTestFail"
 $env:DEMO_EXEC_APPROVAL   = if ($ExecuteApproval) { '1' } else { '0' }
@@ -223,6 +227,7 @@ Write-Host ("  浏览器   {0}，slowMo {1}ms，字幕停留 {2}ms" -f $(if ($He
 Write-Host ("  节奏     -Pace {0} {1}" -f $Pace, $PaceNote)
 Write-Host ("  字幕     {0}，位置 {1}，字号 ×{2}" -f $(if ($NoCaption) { '关' } else { '开' }), $CaptionPos, $CaptionScale)
 Write-Host ("  描边     {0}，失败保持 {1}ms，录屏 {2}，关键帧 {3}" -f $(if ($NoHighlight) { '关' } else { '开' }), $FailHold, $(if ($Video) { '开' } else { '关' }), $(if ($Shot) { "开 → $ShotDir" } else { '关（加 -Shot 才拍，截图很贵）' }))
+Write-Host ("  登录页   {0}" -f $(if ($NoLoginUi) { '跳过（接口注入会话，不出现登录页/退出登录）' } else { '保留（走真实登录页）' }))
 if ($Offline) { Write-Host '  离线     外网请求会被拦掉（验证字体等不到也不卡演示）' -ForegroundColor Yellow }
 if ($SlowFont -gt 0) { Write-Host ("  慢网     外网请求拖 {0}ms 再断（模拟外链字体卡住首屏）" -f $SlowFont) -ForegroundColor Yellow }
 Write-Host ("  字体     最多等 {0}ms{1}" -f $FontWait, $(if ($FontWait -le 0) { '（0 = 无限等，旧行为）' } else { '' }))

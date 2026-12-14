@@ -115,8 +115,8 @@ test('06 知识库问答：问制度、看证据链、追问审批人、无依�
     await page.locator('.el-drawer__close-btn').first().click()
     await page.waitForTimeout(600)
 
-    await step(page, 8, TOTAL, '追问「住宿费报销要经过谁审批」：带上上一轮上下文，答出金额分档规则', page.locator('.composer .box-input'))
-    await ask('住宿费报销要经过谁审批')
+    await step(page, 8, TOTAL, '追问「费用报销要经过谁审批」：带上上一轮上下文，答出金额分档规则', page.locator('.composer .box-input'))
+    await ask('费用报销要经过谁审批')
     await page.locator('.turn').nth(1).waitFor()
     await waitAnswer('第 2 问')
     const t2 = (await lastTurn().locator('.answer').textContent())?.replace(/\s+/g, ' ').trim() || ''

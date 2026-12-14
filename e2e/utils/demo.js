@@ -60,12 +60,15 @@ export const demoCfg = {
   slowFontMs: int(process.env.DEMO_SLOW_FONT, 0),
   /** 等字体的上限（`0` = 无限等，用来复现 `79` 之前的旧行为做对比） */
   fontWaitMs: int(process.env.DEMO_FONT_WAIT, 800),
+  /** 计划 `99`：录屏时跳过登录页/退出登录（接口注入会话，现场演示默认仍走真实登录） */
+  skipLogin: flag(process.env.DEMO_SKIP_LOGIN, false),
 }
 
 export const paramLine = () =>
   `headless=${demoCfg.headless} pace=${demoCfg.pace}(slowMo=${demoCfg.slowMo} dwell=${demoCfg.dwellMs})` +
   ` caption=${demoCfg.captionOn}(${demoCfg.pos} x${demoCfg.scale}) highlight=${demoCfg.highlightOn}` +
-  ` failHold=${demoCfg.failHoldMs} video=${demoCfg.videoOn} shot=${demoCfg.shotOn} execApproval=${demoCfg.execApproval}`
+  ` failHold=${demoCfg.failHoldMs} video=${demoCfg.videoOn} shot=${demoCfg.shotOn} execApproval=${demoCfg.execApproval}` +
+  ` skipLogin=${demoCfg.skipLogin}`
 
 /**
  * 在每个导航前注入字幕层。用 `addInitScript` 而不是一次性注入，
@@ -440,6 +443,17 @@ export async function holdOnFailure(page, err) {
 
 /** 走真实登录页登录（不用注入 token，演示要看到登录这一屏）；每段都计时，别把慢接口算成「页面卡」 */
 export async function loginUi(page, username = 'EMP0001', password = '123456') {
+  // 计划 `99`：`-NoLoginUi` 时不在画面上出现登录页，接口拿 token 后直接打开系统首页
+  if (demoCfg.skipLogin) {
+    console.log(`  [免登录页] ${username}：接口取 token → 写 localStorage → 直接打开 /`)
+    await timed(`免登录页注入 ${username}`, async () => {
+      await injectSession(page, username, password)
+      await page.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 30_000 })
+      await page.locator('.el-menu').first().waitFor()
+      await fontsReady(page)
+    })
+    return
+  }
   await timed('打开 /login（含首帧）', async () => {
     await page.goto('/login')
     await page.locator('.card').waitFor()
@@ -465,6 +479,24 @@ export async function loginUi(page, username = 'EMP0001', password = '123456') {
 export const API_BASE = 'http://localhost:8080/api'
 
 /**
+ * 计划 `99`：免登录页注入会话。先清掉旧 token/user 再写新的（换人时不让旧 token 残留），
+ * 然后直接 `page.goto('/')`（前端路由会重定向到默认页，菜单随之加载）。
+ */
+async function injectSession(page, username, password, target = '/') {
+  const r = await page.request.post(`${API_BASE}/auth/login`, { data: { username, password } })
+  const b = await r.json().catch(() => null)
+  if (!b?.data?.accessToken) throw new Error(`${username} 登录失败：${b?.msg || r.status()}`)
+  const { accessToken, user } = b.data
+  await page.addInitScript(({ token, user }) => {
+    localStorage.removeItem('accessToken')
+    localStorage.removeItem('user')
+    localStorage.setItem('accessToken', token)
+    localStorage.setItem('user', JSON.stringify(user || {}))
+  }, { token: accessToken, user })
+  await page.goto(target)
+}
+
+/**
  * 侧栏导航（`77` 加，`07-agent` 里的 openMenu 提升为公共函数）：
  * 子菜单已经展开就直接点，没展开就先点一级菜单。桌面/手机都适用
  * （手机上 `.el-menu` 在抽屉里，这里只负责点，开抽屉由场景自己调 `openDrawer`）。
@@ -481,6 +513,11 @@ export async function openMenu(page, parent, item) {
 
 /** 走界面退出登录（换角色演示用）：点右上角头像 → 退出登录 → 确认 → 回登录页 */
 export async function logoutUi(page) {
+  if (demoCfg.skipLogin) {
+    console.log('  [免登录页] 跳过退出登录（下一次 loginUi 直接注入新会话）')
+    await page.waitForTimeout(200)
+    return
+  }
   await page.locator('.header-user').first().click()
   await page.getByText('退出登录', { exact: true }).first().click()
   const box = page.locator('.el-message-box')
