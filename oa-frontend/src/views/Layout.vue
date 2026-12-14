@@ -164,7 +164,7 @@ onUnmounted(() => {
         :collapse-transition="false"
         background-color="#304156"
         text-color="#bfcbd9"
-        active-text-color="#409eff"
+        active-text-color="#ffffff"
         @select="handleMenuClick"
       >
         <!-- 递归渲染菜单树 -->
@@ -173,6 +173,7 @@ onUnmounted(() => {
           <el-sub-menu
             v-if="item.children && item.children.length > 0"
             :index="item.path || String(item.id)"
+            popper-class="aside-menu-popup"
           >
             <template #title>
               <el-icon><component :is="getIcon(item.icon)" /></el-icon>
@@ -182,6 +183,7 @@ onUnmounted(() => {
               <el-sub-menu
                 v-if="child.children && child.children.length > 0"
                 :index="child.path || String(child.id)"
+                popper-class="aside-menu-popup"
               >
                 <template #title>
                   <el-icon><component :is="getIcon(child.icon)" /></el-icon>
@@ -345,6 +347,41 @@ onUnmounted(() => {
   min-height: 0;
 }
 
+/* ---- `97` 侧栏选中态：白字 + 深一档底色 + 左侧 3px 蓝条 ---- */
+/* 原 `active-text-color="#409eff"` 蓝字配 #304156 深底 ≈2:1，几乎读不出来 */
+
+.layout-aside :deep(.el-menu-item),
+.layout-aside :deep(.el-sub-menu__title) {
+  position: relative;
+}
+
+.layout-aside :deep(.el-menu-item.is-active) {
+  background-color: #263445;
+  color: #fff;
+  font-weight: 600;
+}
+
+.layout-aside :deep(.el-menu-item.is-active::before) {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background-color: #409eff;
+}
+
+.layout-aside :deep(.el-menu-item:not(.is-active):hover),
+.layout-aside :deep(.el-sub-menu__title:hover) {
+  background-color: #2b3a4d;
+  color: #fff;
+}
+
+/* 子项选中时一级分组标题也转白：折叠成 64px 只剩图标时能判断当前在哪个分组 */
+.layout-aside :deep(.el-sub-menu.is-active > .el-sub-menu__title) {
+  color: #fff;
+}
+
 /* 手机档：侧栏改成抽屉，桌面（≥768）行为不变 */
 @media (max-width: 767px) {
   .layout-container {
@@ -389,5 +426,42 @@ onUnmounted(() => {
     height: 44px;
     line-height: 44px;
   }
+}
+</style>
+
+<!--
+  `97`：折叠态的下级菜单是 teleport 到 body 的弹出层，scoped 样式够不到，
+  所以用 `popper-class="aside-menu-popup"` 收口，颜色与侧栏内保持一致。
+-->
+<style>
+.aside-menu-popup .el-menu--popup {
+  background-color: #304156;
+}
+
+.aside-menu-popup .el-menu-item {
+  position: relative;
+  color: #bfcbd9;
+  background-color: #304156;
+}
+
+.aside-menu-popup .el-menu-item:not(.is-active):hover {
+  background-color: #2b3a4d;
+  color: #fff;
+}
+
+.aside-menu-popup .el-menu-item.is-active {
+  background-color: #263445;
+  color: #fff;
+  font-weight: 600;
+}
+
+.aside-menu-popup .el-menu-item.is-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background-color: #409eff;
 }
 </style>

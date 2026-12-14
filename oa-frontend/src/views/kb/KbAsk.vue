@@ -5,32 +5,15 @@
       <h1 class="empty-title">知识库问答</h1>
       <p class="empty-sub">问制度、问系统用法，都能查</p>
 
-      <div class="empty-box">
-        <textarea
-          ref="emptyInput"
-          v-model="draft"
-          class="box-input"
-          rows="2"
-          placeholder="问点什么…（Enter 发送，Shift+Enter 换行）"
-          @keydown="onKeydown"
-        />
-        <div class="box-bar">
-          <div class="think">
-            <el-switch v-model="deepThink" size="small" class="think-switch" />
-            <span class="think-label">深度思考</span>
-            <span class="think-hint">约多花 1.8× token</span>
-          </div>
-          <el-button
-            v-permission="'kb:ask'"
-            type="primary"
-            class="send"
-            :disabled="!draft.trim()"
-            @click="send()"
-          >
-            发送
-          </el-button>
-        </div>
-      </div>
+      <AskComposer
+        ref="emptyInput"
+        v-model="draft"
+        v-model:deepThink="deepThink"
+        variant="empty"
+        placeholder="问点什么…"
+        @send="send()"
+        @stop="stop()"
+      />
 
       <div class="chips">
         <span class="chips-label">试试这些：</span>
@@ -153,36 +136,17 @@
         </div>
       </div>
 
-      <!-- 输入框贴底（sticky），对话区自己滚 -->
-      <footer class="composer">
-        <div class="composer-box">
-          <textarea
-            v-model="draft"
-            class="box-input"
-            rows="1"
-            placeholder="继续问…（Enter 发送，Shift+Enter 换行）"
-            @keydown="onKeydown"
-            @input="grow($event)"
-          />
-        </div>
-        <div class="composer-bar">
-          <div class="think">
-            <el-switch v-model="deepThink" size="small" class="think-switch" />
-            <span class="think-label">深度思考</span>
-            <span class="think-hint">约多花 1.8× token</span>
-          </div>
-          <el-button
-            v-if="!streaming"
-            v-permission="'kb:ask'"
-            type="primary"
-            class="send"
-            :disabled="!draft.trim()"
-            @click="send()"
-          >
-            发送
-          </el-button>
-          <el-button v-else class="stop" @click="stop()">停止</el-button>
-        </div>
+      <!-- 输入框贴底（sticky），对话区自己滚；与空态共用 AskComposer -->
+      <footer class="composer-host">
+        <AskComposer
+          v-model="draft"
+          v-model:deepThink="deepThink"
+          variant="chat"
+          :streaming="streaming"
+          placeholder="继续问…"
+          @send="send()"
+          @stop="stop()"
+        />
       </footer>
     </section>
 
@@ -201,6 +165,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { askKbStream, fetchKbChunk } from '@/api/kb'
+import AskComposer from '@/components/AskComposer.vue'
 
 /**
  * B53：问答页改成聊天式。
@@ -565,21 +530,6 @@ function maybeScroll() {
   if (s.scrollHeight - s.scrollTop - s.clientHeight < 120) s.scrollTop = s.scrollHeight
 }
 
-function grow(e) {
-  const el = e.target
-  el.style.height = 'auto'
-  el.style.height = `${Math.min(el.scrollHeight, 140)}px`
-}
-
-function onKeydown(e) {
-  if (e.key !== 'Enter') return
-  if (e.isComposing || e.keyCode === 229) return // 中文输入法选词中
-  if (e.shiftKey) return
-  e.preventDefault()
-  if (streaming.value) return // 发送中 Enter 不重复提交
-  send()
-}
-
 function syncDrawerSize() {
   drawerSize.value = narrowMq?.matches ? '92%' : '640px'
 }
@@ -634,60 +584,8 @@ onBeforeUnmount(() => {
   color: var(--el-text-color-secondary, #909399);
 }
 
-.empty-box {
-  width: min(720px, 92%);
-  border: 1px solid var(--el-border-color, #dcdfe6);
-  border-radius: 14px;
-  background: var(--el-bg-color, #fff);
-  box-shadow: 0 2px 14px rgba(0, 0, 0, 0.05);
-  padding: 12px 14px 10px;
-  box-sizing: border-box;
-}
-
-.box-input {
-  width: 100%;
-  border: 0;
-  outline: none;
-  resize: none;
-  font: inherit;
-  font-size: 15px;
-  line-height: 1.6;
-  color: var(--el-text-color-primary, #303133);
-  background: transparent;
-  max-height: 140px;
-  box-sizing: border-box;
-}
-
-.box-input::placeholder {
-  color: var(--el-text-color-placeholder, #a8abb2);
-}
-
-.box-bar,
-.composer-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-top: 8px;
-}
-
-.think {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.think-label {
-  font-size: 13px;
-  color: var(--el-text-color-regular, #606266);
-}
-
-.think-hint {
-  font-size: 12px;
-  color: var(--el-text-color-placeholder, #a8abb2);
-  white-space: nowrap;
-}
+/* 输入区（`.empty-box` / `.box-input` / 工具条）已抽到 `components/AskComposer.vue`，
+   空态与对话态同一份模板；这里只保留空态外壳与示例 chip 的样式。 */
 
 .chips {
   display: flex;
@@ -748,7 +646,7 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px 2px 8px;
+  padding: 18px 2px 14px;
   scroll-behavior: smooth;
 }
 
@@ -1010,25 +908,10 @@ onBeforeUnmount(() => {
 
 /* ------------------------------- 贴底输入框 ------------------------------- */
 
-.composer {
-  position: sticky;
-  bottom: 0;
-  z-index: 5;
-  margin: 0 -2px;
-  padding: 10px 2px calc(6px + env(safe-area-inset-bottom, 0px));
-  background: linear-gradient(to top, var(--el-bg-color, #fff) 78%, rgba(255, 255, 255, 0));
-}
-
-.composer-box {
-  border: 1px solid var(--el-border-color, #dcdfe6);
-  border-radius: 12px;
-  background: var(--el-bg-color, #fff);
-  padding: 10px 12px 4px;
-  transition: border-color 0.15s;
-}
-
-.composer-box:focus-within {
-  border-color: var(--el-color-primary, #409eff);
+/* 输入区本体在 `AskComposer`（`variant="chat"` 自带 sticky + 上缘渐隐）；
+   这里只保证消息区滚到底时最后一条不被卡片压住。 */
+.composer-host {
+  flex: 0 0 auto;
 }
 
 /* ------------------------------- 抽屉 ------------------------------- */
@@ -1076,25 +959,8 @@ onBeforeUnmount(() => {
     font-size: 13px;
   }
 
-  .empty-box,
   .chips {
     width: 92%;
-  }
-
-  .box-input {
-    font-size: 16px; /* 防 iOS 聚焦放大 */
-  }
-
-  .box-bar,
-  .composer-bar {
-    flex-wrap: wrap;
-    row-gap: 8px;
-  }
-
-  .send,
-  .stop {
-    min-height: 40px;
-    flex: 1 1 auto;
   }
 
   .bubble-q {
