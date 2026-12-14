@@ -234,6 +234,15 @@ async function handleSubmit() {
   }
 }
 
+// ---- 演示账号（98）：只回填，不自动提交，避免误登录 ----
+const DEMO_ACCOUNT = { username: 'EMP0005', password: '123456' }
+function fillDemo() {
+  if (loading.value || dark.value) return
+  form.username = DEMO_ACCOUNT.username
+  form.password = DEMO_ACCOUNT.password
+  errMsg.value = ''
+}
+
 // 黑暗中的手电筒
 function setTorch(e) {
   const wrap = document.querySelector('.card-wrap')
@@ -389,6 +398,20 @@ watch(lampOn, updateDark)
             <template v-else-if="loading">正在点亮…</template>
             <template v-else>登 录</template>
           </button>
+
+          <!-- 演示账号（98）：给外部体验者一键填入，只回填不提交 -->
+          <div class="demo-hint" :class="{ disabled: loading || dark }">
+            <div class="demo-line">
+              <span class="demo-label">演示账号</span>
+              <code>EMP0005</code>
+              <span class="demo-sep">/</span>
+              <code>123456</code>
+              <span class="demo-role">人事组长 · 可批请假/补卡</span>
+            </div>
+            <button type="button" class="demo-fill" :disabled="loading || dark" @click="fillDemo">
+              一键填入
+            </button>
+          </div>
         </form>
 
         <!-- 关灯后的手电筒微光 -->
@@ -853,6 +876,64 @@ html[data-burnout] .stars {
 .btn:active:not(:disabled) { transform: translateY(1px); }
 .btn:disabled { cursor: default; filter: saturate(0.85); }
 
+/* 演示账号（98）：比登录按钮弱一档，不抢视觉重心 */
+.demo-hint {
+  margin-top: 10px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
+  border: 1px dashed #2a3342;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.015);
+  font-size: 12px;
+  line-height: 1.5;
+  transition: opacity 0.25s;
+}
+.demo-hint.disabled { opacity: 0.35; }
+.demo-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 0;
+}
+.demo-label { color: var(--ink-dim); }
+.demo-line code {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #0e1420;
+  border: 1px solid #232b38;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.3px;
+}
+.demo-sep { color: #4a5364; }
+.demo-role { color: var(--ink-dim); font-size: 11.5px; }
+.demo-fill {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 4px 10px;
+  border: 1px solid color-mix(in oklab, var(--accent) 45%, #33405a);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s;
+}
+.demo-fill:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--accent) 12%, transparent);
+}
+.demo-fill:active:not(:disabled) { transform: translateY(1px); }
+.demo-fill:disabled { cursor: default; }
+
 /* 平板 / 窄屏：灯在上、卡片在下，避免横向挤压 */
 @media (max-width: 900px) {
   .wrap { padding: 24px 20px calc(28px + env(safe-area-inset-bottom)); }
@@ -875,9 +956,29 @@ html[data-burnout] .stars {
   .field { margin-bottom: 12px; }
   .field input { font-size: 16px; padding: 10px 12px; }
   .btn { padding: 11px 14px; }
+  .demo-hint { margin-top: 8px; padding: 7px 9px; gap: 6px; }
+  .demo-role { font-size: 11px; }
+  .demo-fill { padding: 4px 9px; }
   .toast {
     top: calc(16px + env(safe-area-inset-top));
     max-width: calc(100vw - 32px);
   }
+}
+
+/* 矮屏（375×667 / 320×568）：压缩纵向留白，保证整张卡片仍能放进首屏
+   —— `98` 在按钮下新增了演示账号块，不压间距会把卡片顶出 667 高（既有 login-lamp 的 12 断言要求卡片完整可见） */
+@media (max-width: 640px) and (max-height: 700px) {
+  .wrap { padding-top: 4px; }
+  .stage { gap: 8px; }
+  .card { padding: 12px 14px 10px; }
+  .eyebrow { margin-bottom: 4px; }
+  .card h1 { margin-bottom: 2px; }
+  .card .sub { margin-bottom: 6px; }
+  .field { margin-bottom: 8px; }
+  .field label { margin-bottom: 4px; }
+  .field input { padding: 8px 10px; }
+  .error { min-height: 12px; margin-bottom: 0; }
+  .btn { padding: 10px 14px; }
+  .demo-hint { margin-top: 8px; }
 }
 </style>
