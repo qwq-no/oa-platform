@@ -90,7 +90,8 @@ test('AI 建议键：红色小标 / 手改即取消 / 保存后消失（3 断言
     await authState(page, auth)
     await page.goto('/document/settings')
     await page.locator('.tpl-item').first().waitFor()
-    await page.locator('.tpl-item').filter({ hasText: chosen.name }).first().click()
+    // 精确匹配卡片名：`hasText: 'E2E 模板'` 会先命中「骑缝 E2E 模板」（夹具模板，可能没有布局字段）
+    await page.locator('.tpl-item').filter({ has: page.getByText(chosen.name, { exact: true }) }).first().click()
     await page.waitForTimeout(1200)
 
     const pane = page.locator('.el-tab-pane:visible')

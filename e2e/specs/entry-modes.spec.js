@@ -103,7 +103,14 @@ test('三模式录入：模式切换 / 手工填表 / 粘贴识别 / 按值生�
 
   const pickTemplate = async () => {
     await page.locator('.el-select').first().click()
-    await page.locator('.el-select-dropdown:visible .el-select-dropdown__item').first().click()
+    const drop = page.locator('.el-select-dropdown:visible .el-select-dropdown__item')
+    // 按名字选：夹具模板（TPL-E2E / TPL-RIDGE-E2E）会重建且 id 可能更大，列表第一项未必是 chosen
+    // 用 code 精确区分：「E2E 模板」与「骑缝 E2E 模板」是子串关系，按 name 会命中错的那张
+    // 另外必须等模板列表拉回来（页面加载完会用 templates[0] 兜底，抢在它前面点会被覆盖）
+    const opt = drop.filter({ hasText: chosen.code })
+    await opt.first().waitFor({ timeout: 10_000 }).catch(() => {})
+    if (await opt.count()) await opt.first().click()
+    else await drop.first().click()
     await page.waitForTimeout(700)
   }
 
@@ -187,3 +194,4 @@ test('三模式录入：模式切换 / 手工填表 / 粘贴识别 / 按值生�
   const failed = results.filter((r) => !r.ok)
   if (failed.length) throw new Error(`${failed.length} 条断言失败: ${failed.map((f) => f.name).join(' / ')}`)
 })
+

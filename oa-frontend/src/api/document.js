@@ -25,6 +25,14 @@ export function listTemplates(docType) {
   return request.get('/document/templates', { params: { docType } })
 }
 
+/**
+ * 删模板：方案/布局字段/抽取任务级联删；`withFile=true` 才连底稿文件一起物理删。
+ * 默认 false —— 底稿可能被别处引用，后端会拒绝并给中文原因。
+ */
+export function deleteTemplate(id, withFile = false) {
+  return request.delete(`/document/templates/${id}`, { params: { withFile } })
+}
+
 // ---------- 模板字段绑定（定位框） ----------
 
 /** 底稿所有单元格的 t/r/c 与文本，供"字段标注"点选 */

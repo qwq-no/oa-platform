@@ -28,6 +28,16 @@
               :class="{ active: current && current.id === t.id }"
               @click="selectTemplate(t)"
             >
+              <el-button
+                class="tpl-del"
+                size="small"
+                text
+                type="danger"
+                :icon="Close"
+                title="删除模板"
+                aria-label="删除模板"
+                @click.stop="removeTemplate(t)"
+              />
               <div class="name">{{ t.name }}</div>
               <div class="sub">{{ t.code }} · {{ t.docType }}</div>
             </div>
@@ -428,9 +438,10 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineComponent, h, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import PagePreview from '@/components/PagePreview.vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElCheckbox, ElMessage, ElMessageBox } from 'element-plus'
+import { Close } from '@element-plus/icons-vue'
 import { PAGE_H_MM, PAGE_W_MM, dyOf as dyOfItem, findOverlaps, ridgeSideOf } from '@/utils/sealGeometry'
 import {
   createTemplate,
@@ -446,6 +457,7 @@ import {
   saveFieldDict,
   copyTemplateDict,
   deleteFieldDict,
+  deleteTemplate,
   listSealSchemes,
   saveSealScheme,
   deleteSealScheme,
@@ -744,12 +756,52 @@ onUnmounted(() => {
   narrowMq.removeEventListener('change', onNarrowChange)
 })
 
-async function loadTemplates() {
+async function loadTemplates({ autoSelect = true } = {}) {
   const res = await listTemplates()
   templates.value = res.data || []
-  if (templates.value.length && !current.value) {
+  if (autoSelect && templates.value.length && !current.value) {
     await selectTemplate(templates.value[0])
   }
+}
+
+// —— 删模板：确认框里带「同时删除底稿文件」复选（默认不勾）——
+const delWithFile = ref(false)
+
+// 单独包成组件，勾选态才会跟着 delWithFile 重渲染（直接 h(ElCheckbox) 是一次性 VNode，勾了不变样）
+const WithFileCheckbox = defineComponent({
+  setup() {
+    return () => h(ElCheckbox, {
+      modelValue: delWithFile.value,
+      'onUpdate:modelValue': (v) => { delWithFile.value = v },
+    }, () => '同时删除底稿文件（彻底不可下载）')
+  },
+})
+
+async function removeTemplate(t) {
+  delWithFile.value = false
+  try {
+    await ElMessageBox.confirm(
+      h('div', {}, [
+        h('p', { style: 'margin: 0 0 12px; line-height: 1.6' }, `删除模板「${t.name}」？它的用印方案、布局字段、抽取任务会一起删除，不可恢复。`),
+        h(WithFileCheckbox),
+      ]),
+      '删除模板',
+      {
+        type: 'warning',
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger',
+      },
+    )
+  } catch { return }                                     // 取消 / 关闭：不发请求
+  try {
+    await deleteTemplate(t.id, delWithFile.value)
+    ElMessage.success('模板已删除')
+    // 删的正好是当前模板 → 右栏回空态，不自动跳到别的模板
+    const wasCurrent = current.value?.id === t.id
+    if (wasCurrent) current.value = null
+    await loadTemplates({ autoSelect: !wasCurrent })
+  } catch { /* 拦截器已把后端 msg 原样 toast（如「底稿被其他文件引用」），这里不重复弹 */ }
 }
 
 async function loadSeals() {
@@ -1795,7 +1847,8 @@ async function saveSeal() {
   overflow: auto;
 }
 .tpl-item {
-  padding: 8px 10px;
+  position: relative;
+  padding: 8px 30px 8px 10px;                 /* 右侧留位给 ✕，模板名不被压住 */
   border-radius: 4px;
   cursor: pointer;
   border: 1px solid transparent;
@@ -1806,6 +1859,17 @@ async function saveSeal() {
 .tpl-item.active {
   background: #ecf5ff;
   border-color: #a0cfff;
+}
+.tpl-del {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  padding: 2px 4px;
+  height: auto;
+  color: #c0c4cc;
+}
+.tpl-del:hover {
+  color: #f56c6c;
 }
 .tpl-item .name {
   font-size: 14px;

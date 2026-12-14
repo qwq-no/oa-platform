@@ -34,6 +34,17 @@ test('工作台瘦身：删干净 / 方案默认选中并盖章 / 无方案禁�
   const templates = (await (await request.fetch(`${API}/document/templates`, { headers: authHeader })).json()).data || []
   if (!templates.length) throw new Error('没有模板，无法测工作台')
 
+  // 夹具模板（TPL-E2E / TPL-RIDGE-E2E）会在门禁里按 code 重建，id 可能比演示模板大、且未必有布局字段，
+  // 不能默认「列表第一张」就是有字段的那张（B87 事故后加固）。显式挑一张有绑定字段的。
+  let chosen = templates[0]
+  for (const t of templates) {
+    const r = await request.fetch(`${API}/document/templates/${t.id}/layout-fields`, { headers: authHeader })
+    if (!r.ok()) continue
+    const d = (await r.json())?.data || []
+    if (d.length) { chosen = t; break }
+  }
+  console.log(`工作台模板: ${chosen.id} ${chosen.name}`)
+
   const results = []
   const check = async (name, fn) => {
     await test.step(name, async () => {
@@ -102,7 +113,12 @@ test('工作台瘦身：删干净 / 方案默认选中并盖章 / 无方案禁�
 
   const pickTemplate = async () => {
     await page.locator('.el-select').first().click()
-    await page.locator('.el-select-dropdown:visible .el-select-dropdown__item').first().click()
+    const drop = page.locator('.el-select-dropdown:visible .el-select-dropdown__item')
+    // 用 code 精确区分：「E2E 模板」与「骑缝 E2E 模板」是子串关系，按 name 会命中错的那张
+    const opt = drop.filter({ hasText: chosen.code })
+    await opt.first().waitFor({ timeout: 10_000 }).catch(() => {})
+    if (await opt.count()) await opt.first().click()
+    else await drop.first().click()
     await page.waitForTimeout(600)
   }
 
@@ -194,3 +210,4 @@ test('工作台瘦身：删干净 / 方案默认选中并盖章 / 无方案禁�
   const failed = results.filter((r) => !r.ok)
   if (failed.length) throw new Error(`${failed.length} 条断言失败: ${failed.map((f) => f.name).join(' / ')}`)
 })
+
