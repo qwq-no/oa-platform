@@ -1,5 +1,6 @@
 package com.example.oa.business.document.detect;
 
+import com.example.oa.business.document.support.GotenbergProbe;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -36,6 +37,7 @@ class CellOverlayTest {
     @Test
     void 画出单元格便于核对() throws Exception {
         assumeTrue(Files.exists(TEMPLATE), "模板不存在，跳过");
+        GotenbergProbe.assumeAvailable();
         byte[] pdf = convert(Files.readAllBytes(TEMPLATE), TEMPLATE.getFileName().toString());
 
         try (PDDocument doc = Loader.loadPDF(pdf)) {
@@ -78,7 +80,11 @@ class CellOverlayTest {
         body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
 
         HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-        HttpRequest req = HttpRequest.newBuilder(URI.create("http://localhost:3000/forms/libreoffice/convert"))
+        String base = GotenbergProbe.url();
+        if (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        HttpRequest req = HttpRequest.newBuilder(URI.create(base + "/forms/libreoffice/convert"))
                 .timeout(Duration.ofSeconds(120))
                 .header("Content-Type", "multipart/form-data; boundary=" + boundary)
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()))

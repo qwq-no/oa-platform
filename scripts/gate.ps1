@@ -98,6 +98,15 @@ if ($SkipBuild) {
 }
 
 # ---- 轴 2：后端全量 -------------------------------------------------------
+# Gotenberg 是可选的本机依赖（B85）：没起时 CellOverlayTest / TemplateDetectGeoTest 会 skip，
+# 提前说一句，免得看到 skipped 以为是漏测或环境坏了。
+try {
+    $probe = [System.Net.Sockets.TcpClient]::new()
+    $probe.Connect('127.0.0.1', 3000)
+    $probe.Close()
+} catch {
+    Write-Host '· Gotenberg(:3000) 未运行：两条用例将 skip（不计失败），起容器后即真实执行' -ForegroundColor DarkYellow
+}
 $backendStart = (Get-Date).AddSeconds(-3)
 $r = RunTo 'backend' { mvn -B test }
 $reportDir = @(Get-ChildItem $Root -Directory -Filter 'oa-*' | ForEach-Object { Join-Path $_.FullName 'target\surefire-reports' } | Where-Object { Test-Path $_ })

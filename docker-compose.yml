@@ -5,6 +5,9 @@ services:
     container_name: oa-mysql
     environment:
       MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-change-me}
+      # 与部署包 infra/docker-compose.yml 对齐：initdb 的每个 *.sql 各自是一个 mysql 会话，
+      # 只有 01/02/23/26 写了 USE oa_platform，其余（03 起）靠这个默认库。（B85 实测：缺它 03 就 1046）
+      MYSQL_DATABASE: oa_platform
       TZ: Asia/Shanghai
     ports:
       - "3306:3306"

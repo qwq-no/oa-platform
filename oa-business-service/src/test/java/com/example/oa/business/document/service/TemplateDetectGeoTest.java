@@ -7,6 +7,7 @@ import com.example.oa.business.document.entity.DocLayoutField;
 import com.example.oa.business.document.entity.DocTemplate;
 import com.example.oa.business.document.extract.DocGridParser;
 import com.example.oa.business.document.mapper.DocFieldDictMapper;
+import com.example.oa.business.document.support.GotenbergProbe;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
@@ -35,6 +36,7 @@ class TemplateDetectGeoTest {
     @Test
     void 识别结果带上纸面矩形() throws Exception {
         assumeTrue(Files.exists(TEMPLATE), "模板文件不存在，跳过");
+        GotenbergProbe.assumeAvailable();
         Path temp = Files.createTempFile("tpl-", ".docx");
         Files.write(temp, Files.readAllBytes(TEMPLATE));
 
@@ -61,7 +63,7 @@ class TemplateDetectGeoTest {
             when(suggester.suggest(any(), any())).thenReturn(java.util.Map.of());
 
             PdfConvertService convert = new PdfConvertService();
-            setField(convert, "gotenbergUrl", "http://localhost:3000");
+            setField(convert, "gotenbergUrl", GotenbergProbe.url());
             setField(convert, "timeoutSeconds", 60);
 
             TemplateDetectService service = new TemplateDetectService(
