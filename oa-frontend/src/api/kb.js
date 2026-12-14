@@ -1,4 +1,5 @@
 import { readSSE } from '@/api/sse'
+import request from '@/api/request'
 
 /**
  * 知识库问答接口（B50）。
@@ -56,4 +57,39 @@ export async function fetchKbChunk(chunkId) {
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
   const json = await response.json()
   return json?.data ?? json
+}
+
+// ---------------------------------------------------------------------------
+// 知识库管理（B88）：列表 / 上传 / 删除 / 重建索引
+//
+// 这四个走 axios 而不是上面的 fetch：都是普通 JSON 请求/响应，没有流，
+// 交给 `@/api/request` 才能共用 token、401 刷新和统一错误提示。
+// ---------------------------------------------------------------------------
+
+/** 分页列表：`data` = `{ records, total, current, size }`。 */
+export function listKbDocs(params) {
+  return request({ url: '/kb/docs', method: 'get', params })
+}
+
+/**
+ * 上传一篇 Markdown 并同步导入（含向量化）。
+ *
+ * 由调用方拼好 `FormData`（`file` + 可选 `docKey`）：**不要手动设 Content-Type**，
+ * 交给浏览器自己带 boundary，手写 `multipart/form-data` 会缺 boundary 导致后端解析失败。
+ *
+ * `timeout` 必须放大：同步导入要切块 + 逐块补向量，长文档 10s 起步，
+ * 而 axios 实例默认 15s——用默认值会「其实后端成功了，前端报超时」。
+ */
+export function uploadKbDoc(formData) {
+  return request.post('/kb/docs', formData, { timeout: 120000 })
+}
+
+/** 删除一篇：软删库行 + 删磁盘 .md + 重建索引。 */
+export function deleteKbDoc(id) {
+  return request({ url: `/kb/docs/${id}`, method: 'delete', timeout: 120000 })
+}
+
+/** 手动重建索引：`data` = `{ indexedChunks, vectorCount }`。 */
+export function rebuildKbIndex() {
+  return request({ url: '/kb/index/rebuild', method: 'post', timeout: 120000 })
 }

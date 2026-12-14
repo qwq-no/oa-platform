@@ -32,6 +32,8 @@ const componentMap = {
   'document/DocumentWorkbench': () => import('@/views/document/DocumentWorkbench.vue'),
   'document/DocumentSettings': () => import('@/views/document/DocumentSettings.vue'),
   'kb/KbAsk': () => import('@/views/kb/KbAsk.vue'),
+  // `88`：知识库管理（菜单行走 sql/38，缺这个映射会静默回退 Dashboard）
+  'kb/KbManage': () => import('@/views/kb/KbManage.vue'),
 }
 
 /**
