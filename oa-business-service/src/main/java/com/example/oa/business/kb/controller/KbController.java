@@ -1,14 +1,19 @@
 package com.example.oa.business.kb.controller;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.example.oa.business.kb.dto.KbAskRequest;
 import com.example.oa.business.kb.dto.KbSearchRequest;
 import com.example.oa.business.kb.service.KbAskService;
 import com.example.oa.business.kb.service.KbImportService;
 import com.example.oa.business.kb.service.KbIndexService;
+import com.example.oa.business.kb.service.KbManageService;
 import com.example.oa.business.kb.support.RetrievalMode;
 import com.example.oa.business.kb.vo.KbChunkDetailVO;
+import com.example.oa.business.kb.vo.KbDocVO;
 import com.example.oa.business.kb.vo.KbImportResultVO;
+import com.example.oa.business.kb.vo.KbRebuildVO;
 import com.example.oa.business.kb.vo.KbSearchResultVO;
+import com.example.oa.business.kb.vo.KbUploadResultVO;
 import com.example.oa.common.annotation.OperationLog;
 import com.example.oa.common.annotation.RequirePermission;
 import com.example.oa.common.result.Result;
@@ -16,12 +21,15 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 /**
  * 知识库：检索、语料导入、问答、单块原文（HTTP 层只管入参与 Result 包装）。
@@ -30,7 +38,8 @@ import org.springframework.web.bind.annotation.RestController;
  * <ul>
  *   <li>{@code /search}、{@code /ask}、{@code /chunk/{id}}：{@code kb:ask}（全员）——
  *       问答与看原文都不写业务数据，属于只读能力；</li>
- *   <li>{@code /import}：{@code kb:manage}（仅管理员）——语料导入是运维动作。</li>
+ *   <li>{@code /import}、{@code /docs}（增删查）、{@code /index/rebuild}：{@code kb:manage}（仅管理员）
+ *       ——语料导入与知识库管理都是运维动作（B88 的列表/上传/删除/重建同此口径）。</li>
  * </ul>
  * {@code /ask} 的两种返回形态（JSON / SSE）由入参 {@code stream} 决定，
  * 所以返回类型是 {@code Object}：SSE 不能包在 {@code Result} 里。
@@ -42,6 +51,7 @@ public class KbController {
 
     private final KbIndexService indexService;
     private final KbImportService importService;
+    private final KbManageService manageService;
     private final KbAskService askService;
 
     /** 默认检索模式（hybrid / bm25 / vector），消融时由入参覆盖。 */
@@ -67,6 +77,52 @@ public class KbController {
     @RequirePermission("kb:manage")
     public Result<KbImportResultVO> importAll() {
         return Result.success(importService.importAll());
+    }
+
+    // ------------------------------------------------------------------ B88 知识库管理
+
+    /**
+     * 语料列表（管理页）：只列未删的，关键字匹配标题或 doc_key，可按分类筛。
+     * 返回 {@code IPage}（`records[] + total + current + size`），与其它列表接口口径一致。
+     */
+    @GetMapping("/docs")
+    @RequirePermission("kb:manage")
+    public Result<IPage<KbDocVO>> listDocs(@RequestParam(required = false) String keyword,
+                                           @RequestParam(required = false) String category,
+                                           @RequestParam(required = false) Integer page,
+                                           @RequestParam(required = false) Integer pageSize) {
+        return Result.success(manageService.list(keyword, category, page, pageSize));
+    }
+
+    /**
+     * 上传一篇 Markdown 并立即导入（同步，含向量化）：只收 .md、≤ 5 MB。
+     * 落盘 → 解析 → 落库 → 重建索引，「问答能不能命中」由后面的 rebuild 保证。
+     */
+    @PostMapping("/docs")
+    @RequirePermission("kb:manage")
+    @OperationLog(module = "kb", action = "upload", detail = "知识库上传语料")
+    public Result<KbUploadResultVO> uploadDoc(@RequestParam("file") MultipartFile file,
+                                              @RequestParam(required = false) String docKey) {
+        return Result.success(manageService.upload(file, docKey));
+    }
+
+    /**
+     * 删除一篇：软删文档与全部块 + 删磁盘 .md + 重建索引。
+     * 已删过的再删幂等成功；id 不存在报「文档不存在」。
+     */
+    @DeleteMapping("/docs/{id}")
+    @RequirePermission("kb:manage")
+    @OperationLog(module = "kb", action = "delete", detail = "知识库删除语料")
+    public Result<Void> deleteDoc(@PathVariable("id") Long id) {
+        manageService.delete(id);
+        return Result.success();
+    }
+
+    /** 手动重建索引：整库还原 / SQL 直灌后索引不刷新的运维后门。 */
+    @PostMapping("/index/rebuild")
+    @RequirePermission("kb:manage")
+    public Result<KbRebuildVO> rebuildIndex() {
+        return Result.success(manageService.rebuild());
     }
 
     /**
