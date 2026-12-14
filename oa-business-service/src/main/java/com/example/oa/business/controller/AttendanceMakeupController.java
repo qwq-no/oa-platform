@@ -7,6 +7,7 @@ import com.example.oa.business.pojo.dto.AttendanceMakeupScanDTO;
 import com.example.oa.business.service.AttendanceMakeupService;
 import com.example.oa.common.annotation.OperationLog;
 import com.example.oa.common.annotation.RequirePermission;
+import com.example.oa.common.exception.BusinessException;
 import com.example.oa.common.result.Result;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.*;
@@ -85,6 +86,27 @@ public class AttendanceMakeupController {
         String reason = body == null ? null : body.get("reason");
         makeupService.cancel(id, getEmployeeId(request), getRoles(request), reason);
         return Result.success();
+    }
+
+    /** 可补卡清单（B90）：近 days 天缺哪种卡，给申请弹窗选日期用；只读。 */
+    @GetMapping("/candidates")
+    @RequirePermission("attendance:makeup")
+    public Result<Map<String, Object>> candidates(
+            HttpServletRequest request,
+            @RequestParam(required = false) String days) {
+        return Result.success(makeupService.candidates(getEmployeeId(request), parseDays(days)));
+    }
+
+    /** days 手写解析：参数写错时给一句人话，而不是 500。 */
+    private static Integer parseDays(String days) {
+        if (days == null || days.isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(days.trim());
+        } catch (NumberFormatException e) {
+            throw new BusinessException("days 必须是 1-90 的整数");
+        }
     }
 
     private String getEmployeeId(HttpServletRequest request) {

@@ -24,6 +24,7 @@ import com.example.oa.business.semantic.service.PeopleDirectory;
 import com.example.oa.business.service.AttendanceMakeupLifecycleService;
 import com.example.oa.business.service.AttendanceMakeupService;
 import com.example.oa.business.service.NotificationService;
+import com.example.oa.business.support.AttendanceMakeupCandidates;
 import com.example.oa.business.support.AttendanceMakeupStateMachine;
 import com.example.oa.business.support.AttendanceWorkday;
 import com.example.oa.business.support.LeaveStateMachine;
@@ -45,6 +46,7 @@ import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -284,6 +286,99 @@ public class AttendanceMakeupServiceImpl implements AttendanceMakeupService {
                 month, gaps.size(), dates);
     }
 
+    // ------------------------------------------------------------------ 可补卡清单
+
+    @Override
+    public Map<String, Object> candidates(String employeeId, Integer days) {
+        int window = AttendanceMakeupCandidates.normalizeDays(days);
+        LocalDate today = LocalDate.now();
+        LocalDate from = AttendanceMakeupCandidates.windowStart(today, window);
+
+        Map<String, AttendanceMakeupCandidates.Card> cardByType = resolveActiveCards();
+
+        // 已有打卡：按 time_config_id 区分是上班卡还是下班卡
+        Set<String> recorded = new HashSet<>();
+        List<AttendanceRecord> records = attendanceRecordMapper.selectList(
+                new QueryWrapper<AttendanceRecord>()
+                        .eq("employee_id", employeeId)
+                        .between("check_in_date", from.toString(), today.toString()));
+        for (AttendanceRecord rec : records) {
+            recorded.add(AttendanceMakeupCandidates.recordKey(
+                    parseRecordDate(rec.getCheckInDate()), rec.getTimeConfigId()));
+        }
+
+        // 已申请过补卡：任何状态都算（apply() 对已申请过的日期/类型一律拒绝，列出来也点不动）
+        Set<String> applied = new HashSet<>();
+        List<AttendanceMakeup> makes = makeupMapper.selectList(new QueryWrapper<AttendanceMakeup>()
+                .eq("employee_id", employeeId)
+                .between("check_date", from.toString(), today.toString()));
+        for (AttendanceMakeup makeup : makes) {
+            applied.add(AttendanceMakeupCandidates.applyKey(
+                    LocalDate.parse(makeup.getCheckDate()), makeup.getCheckType()));
+        }
+
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (AttendanceMakeupCandidates.Slot slot
+                : AttendanceMakeupCandidates.build(today, window, cardByType,
+                recorded, leaveCoveredDates(employeeId, from, today), applied)) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("checkDate", slot.checkDate().toString());
+            item.put("weekday", AttendanceMakeupCandidates.weekdayLabel(slot.checkDate()));
+            item.put("checkType", slot.checkType());
+            item.put("label", slot.label());
+            item.put("timeConfigLabel", slot.timeConfigLabel());
+            items.add(item);
+        }
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("monthUsed", monthUsed(employeeId, YearMonth.now()));
+        result.put("monthlyLimit", monthlyLimit);
+        result.put("days", window);
+        result.put("items", items);
+        return result;
+    }
+
+    /** 每个卡类型取一条生效配置（sort_order 最小），与 {@link #resolveTimeConfig} 同一口径。 */
+    private Map<String, AttendanceMakeupCandidates.Card> resolveActiveCards() {
+        List<AttendanceTimeConfig> configs = timeConfigMapper.selectList(
+                new QueryWrapper<AttendanceTimeConfig>()
+                        .in("type", List.of(CHECK_IN, CHECK_OUT))
+                        .eq("status", 1)
+                        .orderByAsc("sort_order"));
+        Map<String, AttendanceMakeupCandidates.Card> cards = new LinkedHashMap<>();
+        for (AttendanceTimeConfig config : configs) {
+            cards.putIfAbsent(config.getType(), new AttendanceMakeupCandidates.Card(
+                    config.getId(), config.getLabel(), config.getStartTime(), config.getEndTime()));
+        }
+        return cards;
+    }
+
+    /** 区间内被生效请假整天覆盖的日期（口径同 {@code gapDates} 的请假段）。 */
+    private Set<LocalDate> leaveCoveredDates(String employeeId, LocalDate from, LocalDate to) {
+        Set<LocalDate> dates = new HashSet<>();
+        List<LeaveRequest> leaves = leaveRequestMapper.selectList(
+                new QueryWrapper<LeaveRequest>()
+                        .eq("employee_id", employeeId)
+                        .in("status", LEAVE_EFFECTIVE)
+                        .le("start_date", to.toString())
+                        .ge("end_date", from.toString()));
+        for (LeaveRequest leave : leaves) {
+            LocalDate start = LocalDate.parse(leave.getStartDate());
+            LocalDate end = LocalDate.parse(leave.getEndDate());
+            if (start.isBefore(from)) start = from;
+            if (end.isAfter(to)) end = to;
+            for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) {
+                dates.add(d);
+            }
+        }
+        return dates;
+    }
+
+    /** 当月已用次数（pending + approved）——申请超限判断与候选展示共用这一个口径。 */
+    private int monthUsed(String employeeId, YearMonth month) {
+        return makeupMapper.countOpenInMonth(employeeId, month.toString());
+    }
+
     // ------------------------------------------------------------------ 员工发起
 
     @Override
@@ -317,10 +412,13 @@ public class AttendanceMakeupServiceImpl implements AttendanceMakeupService {
             throw new BusinessException("补卡原因不能超过 200 字");
         }
 
-        // ② 当天无打卡记录
+        // ② 该卡类型当天还没有记录：补卡是按卡补的，另一张卡已打不影响本卡
+        //    （B90 前这里不带 time_config_id，导致"早上打了卡就补不了下班卡"）
+        AttendanceTimeConfig cardConfig = resolveTimeConfig(checkType);
         if (attendanceRecordMapper.selectCount(new QueryWrapper<AttendanceRecord>()
                 .eq("employee_id", employeeId)
-                .eq("check_in_date", checkDate.toString())) > 0) {
+                .eq("check_in_date", checkDate.toString())
+                .eq("time_config_id", cardConfig.getId())) > 0) {
             throw new BusinessException("该日已有打卡记录");
         }
 
@@ -343,9 +441,8 @@ public class AttendanceMakeupServiceImpl implements AttendanceMakeupService {
                     + statusLabel(existing.getStatus()) + "），如需重新申请请联系人事");
         }
 
-        // ⑤ 月度上限（pending + approved 合计）
-        String month = YearMonth.from(checkDate).toString();
-        int used = makeupMapper.countOpenInMonth(employeeId, month);
+        // ⑤ 月度上限（pending + approved 合计；与候选接口的 monthUsed 同一个方法）
+        int used = monthUsed(employeeId, YearMonth.from(checkDate));
         if (used >= monthlyLimit) {
             throw new BusinessException(String.format("本月补卡次数已用完（%d/%d）", used, monthlyLimit));
         }

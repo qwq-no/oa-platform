@@ -21,6 +21,7 @@ import com.example.oa.business.pojo.entity.AttendanceTimeConfig;
 import com.example.oa.business.semantic.service.PeopleDirectory;
 import com.example.oa.business.service.AttendanceMakeupLifecycleService;
 import com.example.oa.business.service.NotificationService;
+import com.example.oa.business.support.AttendanceMakeupCandidates;
 import com.example.oa.business.support.AttendanceMakeupStateMachine;
 import com.example.oa.business.support.AttendanceWorkday;
 import com.example.oa.common.exception.BusinessException;
@@ -38,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -148,6 +150,8 @@ class AttendanceMakeupServiceImplTest {
         when(leaveRequestMapper.selectCount(any())).thenReturn(0L);
         when(makeupMapper.selectOne(any(QueryWrapper.class))).thenReturn(null);
         when(makeupMapper.countOpenInMonth(anyString(), anyString())).thenReturn(0);
+        // B90：补卡记录校验要按卡类型落到具体时段配置，先给一个 check_in 配置
+        when(timeConfigMapper.selectOne(any(QueryWrapper.class))).thenReturn(checkInConfig());
     }
 
     // ---------- 发起 ----------
@@ -168,14 +172,39 @@ class AttendanceMakeupServiceImplTest {
 
     @Test
     void apply_rejects_when_record_exists() {
+        when(timeConfigMapper.selectOne(any(QueryWrapper.class))).thenReturn(checkInConfig());
         when(attendanceRecordMapper.selectCount(any())).thenReturn(1L);
         BusinessException e = assertThrows(BusinessException.class,
                 () -> service.apply("E1", applyDto(lastMonthWorkday(), "check_in", "忘记打卡")));
         assertEquals("该日已有打卡记录", e.getMsg());
     }
 
+    /** B90：只打了上班卡（tc-in）时，补下班卡要通过校验，且记录校验必须带 time_config_id。 */
+    @Test
+    void apply_allows_makeup_of_other_card_and_scopes_record_check_to_card_type() {
+        when(attendanceRecordMapper.selectCount(any())).thenReturn(0L);
+        when(leaveRequestMapper.selectCount(any())).thenReturn(0L);
+        when(makeupMapper.selectOne(any(QueryWrapper.class))).thenReturn(null);
+        when(makeupMapper.countOpenInMonth(anyString(), anyString())).thenReturn(0);
+        AttendanceTimeConfig outConfig = checkInConfig();
+        outConfig.setId("tc-out");
+        outConfig.setType("check_out");
+        when(timeConfigMapper.selectOne(any(QueryWrapper.class))).thenReturn(outConfig);
+
+        service.apply("E1", applyDto(lastMonthWorkday(), "check_out", "忘记打下班卡"));
+
+        ArgumentCaptor<QueryWrapper<AttendanceRecord>> captor = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(attendanceRecordMapper).selectCount(captor.capture());
+        QueryWrapper<AttendanceRecord> wrapper = captor.getValue();
+        assertTrue(wrapper.getSqlSegment().contains("time_config_id"),
+                () -> "记录校验要按卡类型收敛: " + wrapper.getSqlSegment());
+        assertTrue(wrapper.getParamNameValuePairs().containsValue("tc-out"),
+                "记录校验要落到 check_out 的时段配置");
+    }
+
     @Test
     void apply_rejects_when_covered_by_approved_leave() {
+        when(timeConfigMapper.selectOne(any(QueryWrapper.class))).thenReturn(checkInConfig());
         when(attendanceRecordMapper.selectCount(any())).thenReturn(0L);
         when(leaveRequestMapper.selectCount(any())).thenReturn(1L);
         BusinessException e = assertThrows(BusinessException.class,
@@ -185,6 +214,7 @@ class AttendanceMakeupServiceImplTest {
 
     @Test
     void apply_rejects_duplicate_open_request() {
+        when(timeConfigMapper.selectOne(any(QueryWrapper.class))).thenReturn(checkInConfig());
         when(attendanceRecordMapper.selectCount(any())).thenReturn(0L);
         when(leaveRequestMapper.selectCount(any())).thenReturn(0L);
         when(makeupMapper.selectOne(any(QueryWrapper.class))).thenReturn(existing("pending"));
@@ -195,6 +225,7 @@ class AttendanceMakeupServiceImplTest {
 
     @Test
     void apply_rejects_previously_rejected_request_with_friendly_message() {
+        when(timeConfigMapper.selectOne(any(QueryWrapper.class))).thenReturn(checkInConfig());
         when(attendanceRecordMapper.selectCount(any())).thenReturn(0L);
         when(leaveRequestMapper.selectCount(any())).thenReturn(0L);
         when(makeupMapper.selectOne(any(QueryWrapper.class))).thenReturn(existing("rejected"));
@@ -205,6 +236,7 @@ class AttendanceMakeupServiceImplTest {
 
     @Test
     void apply_rejects_when_monthly_limit_reached() {
+        when(timeConfigMapper.selectOne(any(QueryWrapper.class))).thenReturn(checkInConfig());
         when(attendanceRecordMapper.selectCount(any())).thenReturn(0L);
         when(leaveRequestMapper.selectCount(any())).thenReturn(0L);
         when(makeupMapper.selectOne(any(QueryWrapper.class))).thenReturn(null);
@@ -242,6 +274,72 @@ class AttendanceMakeupServiceImplTest {
         BusinessException reason = assertThrows(BusinessException.class,
                 () -> service.apply("E1", applyDto(lastMonthWorkday(), "check_in", "  ")));
         assertEquals("请填写补卡原因", reason.getMsg());
+    }
+
+    // ---------- 可补卡清单 ----------
+
+    private AttendanceTimeConfig timeConfig(String id, String type, String label, String start, String end) {
+        AttendanceTimeConfig cfg = new AttendanceTimeConfig();
+        cfg.setId(id);
+        cfg.setType(type);
+        cfg.setLabel(label);
+        cfg.setStartTime(start);
+        cfg.setEndTime(end);
+        cfg.setSortOrder(1);
+        cfg.setStatus(1);
+        return cfg;
+    }
+
+    @Test
+    void candidates_lists_items_and_reuses_month_counter() {
+        when(timeConfigMapper.selectList(any())).thenReturn(List.of(
+                timeConfig("tc-in", "check_in", "上午签到", "07:00:00", "09:30:00"),
+                timeConfig("tc-out", "check_out", "下午签退", "17:00:00", "20:00:00")));
+
+        AttendanceRecord todayRecord = new AttendanceRecord();
+        todayRecord.setCheckInDate(LocalDate.now().toString());
+        todayRecord.setTimeConfigId("tc-in");
+        when(attendanceRecordMapper.selectList(any())).thenReturn(List.of(todayRecord));
+
+        AttendanceMakeup yesterdayMakeup = new AttendanceMakeup();
+        yesterdayMakeup.setCheckDate(LocalDate.now().minusDays(1).toString());
+        yesterdayMakeup.setCheckType("check_in");
+        when(makeupMapper.selectList(any())).thenReturn(List.of(yesterdayMakeup));
+        when(leaveRequestMapper.selectList(any())).thenReturn(List.of());
+        when(makeupMapper.countOpenInMonth("E1", YearMonth.now().toString())).thenReturn(2);
+
+        Map<String, Object> result = service.candidates("E1", 7);
+
+        assertEquals(7, result.get("days"));
+        assertEquals(2, result.get("monthUsed"));
+        assertEquals(3, result.get("monthlyLimit"));
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> items = (List<Map<String, Object>>) result.get("items");
+        LocalDate today = LocalDate.now();
+        for (Map<String, Object> item : items) {
+            LocalDate date = LocalDate.parse((String) item.get("checkDate"));
+            assertFalse(date.isAfter(today), "不该有未来日期");
+            assertTrue(AttendanceWorkday.isWorkday(date), "不该有周末: " + date);
+            assertEquals(AttendanceMakeupCandidates.weekdayLabel(date), item.get("weekday"));
+            assertTrue(List.of("上班卡", "下班卡").contains(item.get("label")));
+            assertFalse(((String) item.get("timeConfigLabel")).isBlank());
+        }
+        assertTrue(items.stream().noneMatch(i -> today.toString().equals(i.get("checkDate"))
+                && "check_in".equals(i.get("checkType"))), "当天上班卡已打，不该再出现");
+        assertTrue(items.stream().noneMatch(i -> today.minusDays(1).toString().equals(i.get("checkDate"))
+                && "check_in".equals(i.get("checkType"))), "昨天已申请过上班卡补卡，不该再出现");
+    }
+
+    @Test
+    void candidates_clamps_days_and_tolerates_missing_config() {
+        when(timeConfigMapper.selectList(any())).thenReturn(List.of());
+
+        Map<String, Object> result = service.candidates("E1", 500);
+
+        assertEquals(90, result.get("days"));
+        assertEquals(List.of(), result.get("items"));
+        assertEquals(0, result.get("monthUsed"));
     }
 
     // ---------- 撤销 ----------

@@ -18,6 +18,12 @@ public interface AttendanceMakeupService {
     /** 员工发起补卡，返回新单 id。 */
     String apply(String employeeId, AttendanceMakeupApplyDTO dto);
 
+    /**
+     * 可补卡清单（B90）：近 {@code days} 天里，缺哪种卡的候选。
+     * 只读，不建单；能不能补仍由 {@link #apply} 判定。
+     */
+    Map<String, Object> candidates(String employeeId, Integer days);
+
     /** 本人撤销（仅 pending）。 */
     void cancel(String makeupId, String employeeId, String operatorRole, String reason);
 
