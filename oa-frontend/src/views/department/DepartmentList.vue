@@ -25,7 +25,7 @@ async function fetchTree() {
 const employeeOptions = ref([])
 async function fetchEmployees() {
   try {
-    const res = await getEmployeeList({ page: 1, size: 200 })
+    const res = await getEmployeeList({ page: 1, pageSize: 200 })
     employeeOptions.value = (res.data?.records || []).map((e) => ({
       id: e.id, name: `${e.realName} (${e.employeeNo})`,
     }))

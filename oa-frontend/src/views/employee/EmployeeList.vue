@@ -98,7 +98,7 @@ async function fetchOptions() {
   const [deptRes, roleRes, empRes] = await Promise.all([
     getDepartmentTree().catch(() => ({ data: [] })),
     getRoleList().catch(() => ({ data: [] })),
-    getEmployeeList({ page: 1, size: 999, status: 1 }).catch(() => ({ data: { records: [] } })),
+    getEmployeeList({ page: 1, pageSize: 999, status: 1 }).catch(() => ({ data: { records: [] } })),
   ])
   deptOptions.value = flattenDeptTree(deptRes.data)
   roleOptions.value = (roleRes.data || []).map((r) => ({ id: r.id, name: r.name }))

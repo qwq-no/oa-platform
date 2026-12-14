@@ -75,7 +75,7 @@ function handlePageChange(page) {
 /**
  * 顶部三张卡片：
  * - 档案总数 / 本年度新增 直接取 `/stats`（`total`、`byYear`）；
- * - 近 30 天到期 `/stats` 里没有，用一次 `size=100` 的已归档列表在**纯函数**里数（`dueSoonCount`）。
+ * - 近 30 天到期 `/stats` 里没有，用一次 `pageSize=100` 的已归档列表在**纯函数**里数（`dueSoonCount`）。
  *   规模超过 100 条时会偏少，已在报告「偏差」里写明，没有在前端假装是精确聚合。
  */
 async function loadStats() {
@@ -83,7 +83,7 @@ async function loadStats() {
     const res = await getArchiveStats()
     stats.value = res?.data || { total: 0, byCategory: [], byYear: [], byTemplate: [] }
     yearOptions.value = (stats.value.byYear || []).map((x) => x.label).filter((x) => x !== null && x !== undefined)
-    const list = await getArchiveList({ page: 1, size: 100, status: 'archived' })
+    const list = await getArchiveList({ page: 1, pageSize: 100, status: 'archived' })
     dueSoon.value = dueSoonCount(list?.data?.records || [], 30)
   } catch {
     /* 统计失败不影响列表与检索；错误由拦截器提示 */
