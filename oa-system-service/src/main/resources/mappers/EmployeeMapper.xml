@@ -75,4 +75,27 @@
         WHERE e.id = #{id}
     </select>
 
+    <!-- B94：按角色查关联员工。关联链：sys_user_role.user_id = sys_employee.user_id -->
+    <select id="selectPageByRole" resultType="com.example.oa.system.pojo.vo.EmployeeVO">
+        SELECT e.id,
+               e.user_id,
+               e.department_id,
+               d.name AS department_name,
+               e.employee_no,
+               e.real_name,
+               e.position,
+               e.status
+        FROM sys_user_role ur
+        JOIN sys_employee e ON e.user_id = ur.user_id
+        LEFT JOIN sys_department d ON e.department_id = d.id
+        <where>
+            ur.role_id = #{roleId}
+            <if test="keyword != null and keyword != ''">
+                AND (e.real_name LIKE CONCAT('%', #{keyword}, '%')
+                     OR e.employee_no LIKE CONCAT('%', #{keyword}, '%'))
+            </if>
+        </where>
+        ORDER BY e.status DESC, e.updated_at DESC, e.id DESC
+    </select>
+
 </mapper>

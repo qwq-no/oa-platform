@@ -1,5 +1,6 @@
 package com.example.oa.system.service.impl;
 
+import com.example.oa.system.mapper.EmployeeMapper;
 import com.example.oa.system.mapper.MenuMapper;
 import com.example.oa.system.mapper.RoleMapper;
 import com.example.oa.system.mapper.SysRoleMenuMapper;
@@ -29,7 +30,7 @@ class RoleServiceImplUserIdsTest {
         roleMapper = mock(RoleMapper.class);
         userRoleMapper = mock(SysUserRoleMapper.class);
         service = new RoleServiceImpl(roleMapper, mock(SysRoleMenuMapper.class),
-                userRoleMapper, mock(MenuMapper.class));
+                userRoleMapper, mock(MenuMapper.class), mock(EmployeeMapper.class));
     }
 
     @Test

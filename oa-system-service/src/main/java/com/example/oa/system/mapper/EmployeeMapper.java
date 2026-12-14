@@ -23,4 +23,11 @@ public interface EmployeeMapper extends BaseMapper<SysEmployee> {
      * 按 ID 查询员工，关联部门名称
      */
     EmployeeVO selectByIdWithDept(@Param("id") String id);
+
+    /**
+     * B94：按角色分页查关联员工（`sys_user_role` → `sys_employee.user_id`），关联部门名称
+     */
+    IPage<EmployeeVO> selectPageByRole(Page<?> page,
+                                      @Param("roleId") String roleId,
+                                      @Param("keyword") String keyword);
 }

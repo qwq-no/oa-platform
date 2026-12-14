@@ -1,11 +1,15 @@
 package com.example.oa.system.controller;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.example.oa.common.annotation.OperationLog;
+import com.example.oa.common.annotation.RequirePermission;
 import com.example.oa.common.result.Result;
 import com.example.oa.system.pojo.dto.RoleMenuDTO;
 import com.example.oa.system.pojo.dto.RoleSaveDTO;
 import com.example.oa.system.pojo.dto.RoleUserDTO;
+import com.example.oa.system.pojo.dto.RoleUserPageDTO;
 import com.example.oa.system.pojo.entity.SysRole;
+import com.example.oa.system.pojo.vo.EmployeeVO;
 import com.example.oa.system.service.RoleService;
 import org.springframework.web.bind.annotation.*;
 
@@ -83,5 +87,14 @@ public class RoleController {
     public Result<Void> assignUsers(@PathVariable String id, @RequestBody RoleUserDTO dto) {
         roleService.assignUsers(id, dto.getUserIds());
         return Result.success();
+    }
+
+    /**
+     * B94：角色关联用户明细（只读）。`total` 恒为该角色绑定数，`records` 是 keyword 过滤后的一页。
+     */
+    @GetMapping("/{id}/users")
+    @RequirePermission("role:list")
+    public Result<IPage<EmployeeVO>> pageUsers(@PathVariable String id, RoleUserPageDTO dto) {
+        return Result.success(roleService.pageUsers(id, dto));
     }
 }

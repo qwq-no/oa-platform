@@ -1,17 +1,22 @@
 package com.example.oa.system.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.example.oa.common.exception.BusinessException;
 import com.example.oa.common.utils.TokenUtil;
+import com.example.oa.system.mapper.EmployeeMapper;
 import com.example.oa.system.mapper.MenuMapper;
 import com.example.oa.system.mapper.RoleMapper;
 import com.example.oa.system.mapper.SysRoleMenuMapper;
 import com.example.oa.system.mapper.SysUserRoleMapper;
 import com.example.oa.system.pojo.dto.RoleSaveDTO;
+import com.example.oa.system.pojo.dto.RoleUserPageDTO;
 import com.example.oa.system.pojo.entity.SysMenu;
 import com.example.oa.system.pojo.entity.SysRole;
 import com.example.oa.system.pojo.entity.SysRoleMenu;
 import com.example.oa.system.pojo.entity.SysUserRole;
+import com.example.oa.system.pojo.vo.EmployeeVO;
 import com.example.oa.system.service.RoleService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -27,17 +32,24 @@ public class RoleServiceImpl implements RoleService {
 
     private static final DateTimeFormatter DB_DT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
+    /** B94：角色用户明细的默认/最大页大小（角色页展开要一次看全） */
+    private static final int USER_PAGE_SIZE_DEFAULT = 200;
+    private static final int USER_PAGE_SIZE_MAX = 500;
+
     private final RoleMapper roleMapper;
     private final SysRoleMenuMapper roleMenuMapper;
     private final SysUserRoleMapper userRoleMapper;
     private final MenuMapper menuMapper;
+    private final EmployeeMapper employeeMapper;
 
     public RoleServiceImpl(RoleMapper roleMapper, SysRoleMenuMapper roleMenuMapper,
-                           SysUserRoleMapper userRoleMapper, MenuMapper menuMapper) {
+                           SysUserRoleMapper userRoleMapper, MenuMapper menuMapper,
+                           EmployeeMapper employeeMapper) {
         this.roleMapper = roleMapper;
         this.roleMenuMapper = roleMenuMapper;
         this.userRoleMapper = userRoleMapper;
         this.menuMapper = menuMapper;
+        this.employeeMapper = employeeMapper;
     }
 
     @Override
@@ -302,8 +314,7 @@ public class RoleServiceImpl implements RoleService {
     }
 
     @Override
-    public List<String> getUserIdsByRoleCode(String code) {
-        if (code == null || code.isBlank()) return List.of();
+    public List<String> getUserIdsByRoleCode(String code) {        if (code == null || code.isBlank()) return List.of();
         SysRole role = roleMapper.selectOne(new QueryWrapper<SysRole>()
                 .eq("code", code.trim())
                 .in("status", 0, 1)
@@ -316,5 +327,38 @@ public class RoleServiceImpl implements RoleService {
                 .filter(Objects::nonNull)
                 .distinct()
                 .collect(java.util.stream.Collectors.toList());
+    }
+
+    // ==================== 角色成员明细（B94） ====================
+
+    @Override
+    public IPage<EmployeeVO> pageUsers(String roleId, RoleUserPageDTO dto) {
+        SysRole role = (roleId == null || roleId.isBlank()) ? null : roleMapper.selectById(roleId);
+        if (role == null || role.getDeletedAt() != null
+                || (role.getStatus() != null && role.getStatus() == -1)) {
+            throw new BusinessException("角色不存在");
+        }
+
+        RoleUserPageDTO query = dto != null ? dto : new RoleUserPageDTO();
+        long current = (query.getPage() == null || query.getPage() < 1) ? 1 : query.getPage();
+        long size = clampPageSize(query.getPageSize());
+        String keyword = (query.getKeyword() == null || query.getKeyword().isBlank())
+                ? null : query.getKeyword().trim();
+
+        IPage<EmployeeVO> result = employeeMapper.selectPageByRole(
+                new Page<>(current, size), role.getId(), keyword);
+
+        // total 与角色列表 userCount 同口径（sys_user_role 绑定数），不随 keyword 变
+        long total = userRoleMapper.selectCount(
+                new QueryWrapper<SysUserRole>().eq("role_id", role.getId()));
+        result.setTotal(total);
+        result.setPages((total + size - 1) / size);
+        return result;
+    }
+
+    private long clampPageSize(Integer pageSize) {
+        if (pageSize == null) return USER_PAGE_SIZE_DEFAULT;
+        if (pageSize < 1) return 1;
+        return Math.min(pageSize, USER_PAGE_SIZE_MAX);
     }
 }
