@@ -3,6 +3,7 @@ package com.example.oa.ai.act;
 import com.example.oa.common.dto.AiActParseResponse;
 import com.example.oa.common.dto.AiActPatch;
 import com.example.oa.common.dto.AiActReviseResponse;
+import com.example.oa.common.dto.AiActRouteResponse;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -13,7 +14,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * B72：动作解析 / 修订的 JSON 协议。
+ * B72：动作解析 / 修订的 JSON 协议；B105 增加「问 or 办」路由结果解析。
  * <p>
  * 只做三件事：剥代码围栏、解析 JSON、把结果收敛成**调用方可以直接判空**的结构。
  * 模型输出不可信：动作不在白名单、参数不是对象、patch 步号缺失，一律降级成 clarify / 空 patch，
@@ -78,6 +79,17 @@ public final class AiActProtocol {
             patches.add(patch);
         }
         response.setPatch(patches);
+    }
+
+    /**
+     * B105：解析 `POST /ai/act/route` 的正文——只认 {@code act}，其余（非法值/空内容/不是 JSON）一律当 {@code ask}。
+     * <p>
+     * 降级是安全的：误判成提问只会走知识库检索，不产生任何写操作。
+     */
+    public static void fillRoute(String content, AiActRouteResponse response) {
+        JsonNode node = read(content);
+        String kind = node == null ? null : text(node, "kind");
+        response.setKind("act".equals(kind) ? "act" : "ask");
     }
 
     /** 从模型正文里抽 JSON：容忍 ```json 围栏与前后解释文字。 */

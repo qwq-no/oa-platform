@@ -4,6 +4,8 @@ import com.example.oa.common.dto.AiActParseRequest;
 import com.example.oa.common.dto.AiActParseResponse;
 import com.example.oa.common.dto.AiActReviseRequest;
 import com.example.oa.common.dto.AiActReviseResponse;
+import com.example.oa.common.dto.AiActRouteRequest;
+import com.example.oa.common.dto.AiActRouteResponse;
 import com.example.oa.common.result.Result;
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -22,4 +24,8 @@ public interface AiActClient {
 
     @PostMapping("/revise")
     Result<AiActReviseResponse> revise(@RequestBody AiActReviseRequest request);
+
+    /** B105：判断一句话是提问（ask）还是办事（act）。 */
+    @PostMapping("/route")
+    Result<AiActRouteResponse> route(@RequestBody AiActRouteRequest request);
 }

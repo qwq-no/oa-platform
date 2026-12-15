@@ -2,6 +2,7 @@ package com.example.oa.ai.act;
 
 import com.example.oa.common.dto.AiActParseResponse;
 import com.example.oa.common.dto.AiActReviseResponse;
+import com.example.oa.common.dto.AiActRouteResponse;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -69,5 +70,40 @@ class AiActProtocolTest {
         AiActProtocol.fillRevise("{\"nothing\":1}", response);
         assertNotNull(response.getPatch());
         assertTrue(response.getPatch().isEmpty());
+    }
+
+    @Test
+    void route_act() {
+        AiActRouteResponse response = new AiActRouteResponse();
+        AiActProtocol.fillRoute("{\"kind\":\"act\"}", response);
+        assertEquals("act", response.getKind());
+    }
+
+    @Test
+    void route_ask() {
+        AiActRouteResponse response = new AiActRouteResponse();
+        AiActProtocol.fillRoute("{\"kind\":\"ask\"}", response);
+        assertEquals("ask", response.getKind());
+    }
+
+    @Test
+    void route_invalid_kind_becomes_ask() {
+        AiActRouteResponse response = new AiActRouteResponse();
+        AiActProtocol.fillRoute("{\"kind\":\"execute\"}", response);
+        assertEquals("ask", response.getKind());
+    }
+
+    @Test
+    void route_strips_code_fence() {
+        AiActRouteResponse response = new AiActRouteResponse();
+        AiActProtocol.fillRoute("好的：\n```json\n{\"kind\":\"act\"}\n```", response);
+        assertEquals("act", response.getKind());
+    }
+
+    @Test
+    void route_empty_content_becomes_ask() {
+        AiActRouteResponse response = new AiActRouteResponse();
+        AiActProtocol.fillRoute("", response);
+        assertEquals("ask", response.getKind());
     }
 }
