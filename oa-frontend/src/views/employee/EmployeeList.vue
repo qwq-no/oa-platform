@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import ProTable from '@/components/ProTable.vue'
 import { useTable } from '@/composables/useTable'
@@ -7,8 +7,11 @@ import { useDialog } from '@/composables/useDialog'
 import { getEmployeeList, getEmployeeById, createEmployee, updateEmployee, deleteEmployee } from '@/api/system/employee'
 import { getDepartmentTree } from '@/api/system/department'
 import { getRoleList } from '@/api/system/role'
+import { useUserStore } from '@/stores/user'
 
 // —— 选项数据 ——
+const userStore = useUserStore()
+const canListRoles = computed(() => userStore.hasPermission('role:list'))
 const deptOptions = ref([])
 const roleOptions = ref([])
 const employeeOptions = ref([])
@@ -28,22 +31,25 @@ const { data, loading, pagination, searchForm, fetch, search, reset, handleSizeC
 
 // —— 弹窗 ——
 const formDefaults = {
-  realName: '', departmentId: '', roleIds: [], superiorId: '',
+  realName: '', departmentId: '', roleIds: [], roleNames: [], superiorId: '',
   gender: undefined, phone: '', email: '', position: '',
 }
 const dialog = useDialog(formDefaults)
 
-const formRules = {
+const formRules = computed(() => ({
   realName: [{ required: true, message: '请输入姓名', trigger: 'blur' }],
   departmentId: [{ required: true, message: '请选择部门', trigger: 'change' }],
-  roleIds: [{ required: true, message: '请选择角色', trigger: 'change' }],
+  ...(canListRoles.value
+    ? { roleIds: [{ required: true, message: '请选择角色', trigger: 'change' }] }
+    : {}),
   gender: [{ required: true, message: '请选择性别', trigger: 'change' }],
-}
+}))
 
 // —— 操作 ——
 async function openEdit(row) {
   const res = await getEmployeeById(row.id)
-  dialog.open('edit', { ...res.data, id: row.id })
+  // 详情接口只回 roleIds，不回 roleNames；无角色权限时用列表行里的角色名做只读展示
+  dialog.open('edit', { ...res.data, id: row.id, roleNames: row.roleNames || [] })
 }
 
 async function handleSubmit() {
@@ -52,7 +58,9 @@ async function handleSubmit() {
   try {
     const f = dialog.form
     const payload = {
-      realName: f.realName, departmentId: f.departmentId, roleIds: f.roleIds,
+      realName: f.realName, departmentId: f.departmentId,
+      // 无 role:list 时不传 roleIds：后端 roleIds=[] 会把已有角色清空
+      ...(canListRoles.value ? { roleIds: f.roleIds } : {}),
       superiorId: f.superiorId || undefined,
       gender: f.gender,
       phone: f.phone || undefined, email: f.email || undefined,
@@ -97,7 +105,7 @@ const columns = [
 async function fetchOptions() {
   const [deptRes, roleRes, empRes] = await Promise.all([
     getDepartmentTree().catch(() => ({ data: [] })),
-    getRoleList().catch(() => ({ data: [] })),
+    canListRoles.value ? getRoleList().catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
     getEmployeeList({ page: 1, pageSize: 999, status: 1 }).catch(() => ({ data: { records: [] } })),
   ])
   deptOptions.value = flattenDeptTree(deptRes.data)
@@ -174,10 +182,17 @@ onMounted(fetchOptions)
             <el-option v-for="d in deptOptions" :key="d.id" :label="d.name" :value="d.id" />
           </el-select>
         </el-form-item>
-        <el-form-item label="角色" prop="roleIds">
+        <el-form-item v-if="canListRoles" label="角色" prop="roleIds">
           <el-select v-model="dialog.form.roleIds" multiple style="width: 100%">
             <el-option v-for="r in roleOptions" :key="r.id" :label="r.name" :value="r.id" />
           </el-select>
+        </el-form-item>
+        <el-form-item v-else label="角色">
+          <div style="line-height: 1.6">
+            <div v-if="dialog.form.roleNames?.length">{{ dialog.form.roleNames.join('、') }}</div>
+            <div v-else style="color: #999">-</div>
+            <div style="color: #999; font-size: 12px">无角色查看/分配权限</div>
+          </div>
         </el-form-item>
         <el-form-item label="直属上级">
           <el-select v-model="dialog.form.superiorId" clearable filterable style="width: 100%" placeholder="请选择（可为空）">
