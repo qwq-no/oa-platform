@@ -33,6 +33,24 @@ export function archiveCategoryText(category) {
   return ARCHIVE_CATEGORY_TEXT[category] || category || '-'
 }
 
+/**
+ * 模板 `docType` → 归档类别，与后端 `ArchiveCategory.of` 同口径：
+ * `GW` / `GW_*` / `GONGWEN`（忽略大小写）/ 含「公文」→ 公文，其余（含 null）→ 单证。
+ */
+export function templateCategory(docType) {
+  if (docType === null || docType === undefined) return 'DJ'
+  const raw = String(docType)
+  const upper = raw.toUpperCase()
+  if (upper === 'GW' || upper.startsWith('GW_') || upper === 'GONGWEN' || raw.includes('公文')) {
+    return 'GW'
+  }
+  return 'DJ'
+}
+
+export function templateCategoryText(docType) {
+  return archiveCategoryText(templateCategory(docType))
+}
+
 /** 生成人列：姓名 → 系统 → 原始值 → `-` */
 export function generatorText(row) {
   if (!row) return '-'

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   archiveCategoryText, archiveStatusTag, archiveStatusText, dueDateText,
-  dueSoonCount, formatDateTime, generatorText, retentionText, thisYearCount,
+  dueSoonCount, formatDateTime, generatorText, retentionText, templateCategory,
+  templateCategoryText, thisYearCount,
 } from './archiveStatus'
 
 const now = new Date('2026-12-11T10:00:00')
@@ -86,5 +87,29 @@ describe('台账顶部卡片', () => {
     expect(thisYearCount([{ label: 2026, count: 4 }, { label: 2025, count: 9 }], now)).toBe(4)
     expect(thisYearCount([{ label: 2025, count: 9 }], now)).toBe(0)
     expect(thisYearCount(null, now)).toBe(0)
+  })
+})
+
+describe('模板 docType 类别口径（104，对齐 ArchiveCategory.of）', () => {
+  it('GW / GW_* / GONGWEN / 含公文 → 公文，其余 → 单证', () => {
+    expect(templateCategory('GW')).toBe('GW')
+    expect(templateCategory('GW_通知')).toBe('GW')
+    expect(templateCategory('gw_请示')).toBe('GW')
+    expect(templateCategory('GONGWEN')).toBe('GW')
+    expect(templateCategory('gongwen')).toBe('GW')
+    expect(templateCategory('关于公文')).toBe('GW')
+    expect(templateCategory('CONTRACT')).toBe('DJ')
+    expect(templateCategory('BL')).toBe('DJ')
+    expect(templateCategory('FOO')).toBe('DJ')
+    expect(templateCategory(null)).toBe('DJ')
+    expect(templateCategory(undefined)).toBe('DJ')
+    expect(templateCategory('')).toBe('DJ')
+  })
+
+  it('显示文案为 公文 / 单证', () => {
+    expect(templateCategoryText('GW_通知')).toBe('公文')
+    expect(templateCategoryText('CONTRACT')).toBe('单证')
+    expect(templateCategoryText('BL')).toBe('单证')
+    expect(templateCategoryText(null)).toBe('单证')
   })
 })

@@ -14,7 +14,7 @@
           <template #header>
             <div class="head">
               <span>文档模板</span>
-              <el-upload :auto-upload="false" :show-file-list="false" accept=".docx" :on-change="uploadTemplate">
+              <el-upload :auto-upload="false" :show-file-list="false" accept=".docx" :on-change="onTemplateFileChange">
                 <el-button size="small" type="primary" :loading="uploading">上传</el-button>
               </el-upload>
             </div>
@@ -39,7 +39,7 @@
                 @click.stop="removeTemplate(t)"
               />
               <div class="name">{{ t.name }}</div>
-              <div class="sub">{{ t.code }} · {{ t.docType }}</div>
+              <div class="sub" :title="t.docType || 'CONTRACT'">{{ t.code }} · {{ templateCategoryText(t.docType) }}</div>
             </div>
           </div>
         </el-card>
@@ -434,6 +434,30 @@
         </el-button>
       </template>
     </el-dialog>
+
+    <el-dialog
+      v-model="uploadDialog"
+      title="上传模板"
+      width="min(92vw, 460px)"
+      :close-on-click-modal="false"
+      destroy-on-close
+      @closed="onUploadDialogClosed"
+    >
+      <el-form ref="uploadFormRef" :model="uploadForm" :rules="uploadRules" label-width="96px" @submit.prevent>
+        <el-form-item label="模板名称" prop="name">
+          <el-input v-model="uploadForm.name" maxlength="60" placeholder="请输入模板名称" clearable />
+        </el-form-item>
+        <el-form-item label="类别 / 文种" prop="docType">
+          <el-select v-model="uploadForm.docType" placeholder="请选择类别" style="width: 100%">
+            <el-option v-for="o in TEMPLATE_DOC_TYPES" :key="o.value" :label="o.label" :value="o.value" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button size="small" :disabled="uploading" @click="uploadDialog = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="uploading" @click="confirmUploadTemplate">上传</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -443,6 +467,7 @@ import PagePreview from '@/components/PagePreview.vue'
 import { ElCheckbox, ElMessage, ElMessageBox } from 'element-plus'
 import { Close } from '@element-plus/icons-vue'
 import { PAGE_H_MM, PAGE_W_MM, dyOf as dyOfItem, findOverlaps, ridgeSideOf } from '@/utils/sealGeometry'
+import { templateCategoryText } from '@/utils/archiveStatus'
 import {
   createTemplate,
   detectLayoutFields,
@@ -484,6 +509,21 @@ const loading = ref(false)
 const saving = ref(false)
 const detecting = ref(false)
 const uploading = ref(false)
+const uploadDialog = ref(false)
+const uploadFile = ref(null)
+const uploadFormRef = ref(null)
+const uploadForm = ref({ name: '', docType: 'CONTRACT' })
+const uploadRules = {
+  name: [{ required: true, message: '请输入模板名称', trigger: 'blur' }],
+  docType: [{ required: true, message: '请选择类别', trigger: 'change' }],
+}
+const TEMPLATE_DOC_TYPES = [
+  { label: '单证 · 合同', value: 'CONTRACT' },
+  { label: '单证 · 提单', value: 'BL' },
+  { label: '公文 · 通知', value: 'GW_通知' },
+  { label: '公文 · 请示', value: 'GW_请示' },
+  { label: '公文 · 函', value: 'GW_函' },
+]
 const seals = ref([])
 const sealId = ref(null)
 const savingSeal = ref(false)
@@ -1501,11 +1541,42 @@ async function save() {
   }
 }
 
-async function uploadTemplate(file) {
-  const name = file.name.replace(/\.docx$/i, '')
+/** 选完 docx 先填名称与类别，确认后才真正上传 */
+function onTemplateFileChange(file) {
+  if (!file?.raw) return
+  uploadFile.value = file.raw
+  uploadForm.value = {
+    name: String(file.name || '').replace(/\.docx$/i, ''),
+    docType: 'CONTRACT',
+  }
+  uploadDialog.value = true
+  nextTick(() => uploadFormRef.value?.clearValidate?.())
+}
+
+function onUploadDialogClosed() {
+  uploadFile.value = null
+  uploadForm.value = { name: '', docType: 'CONTRACT' }
+  uploadFormRef.value?.resetFields?.()
+}
+
+async function confirmUploadTemplate() {
+  if (!uploadFile.value) return
+  try {
+    await uploadFormRef.value?.validate()
+  } catch {
+    return
+  }
+  const name = String(uploadForm.value.name || '').trim()
+  if (!name) {
+    ElMessage.warning('请输入模板名称')
+    return
+  }
+  const docType = uploadForm.value.docType || 'CONTRACT'
   uploading.value = true
   try {
-    const res = await createTemplate(file.raw, { code: `TPL-${Date.now()}`, name, docType: 'CONTRACT' })
+    const res = await createTemplate(uploadFile.value, { code: `TPL-${Date.now()}`, name, docType })
+    uploadDialog.value = false
+    uploadFile.value = null
     ElMessage.success('模板已上传')
     current.value = null
     await loadTemplates()

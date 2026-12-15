@@ -43,7 +43,7 @@
           <el-option
             v-for="t in templates"
             :key="t.id"
-            :label="`${t.name}（${t.code} · ${t.docType || 'CONTRACT'}）`"
+            :label="`${t.name}（${t.code} · ${templateCategoryText(t.docType)}）`"
             :value="t.id"
           />
         </el-select>
@@ -307,6 +307,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { templateCategoryText } from '@/utils/archiveStatus'
 import {
   extract,
   fetchFileBlob,
