@@ -8,6 +8,7 @@ import { useUserStore } from '@/stores/user'
 
 const userStore = useUserStore()
 const scope = userStore.scope
+const canListDept = computed(() => userStore.hasPermission('department:list'))
 
 const month = ref('')
 const deptId = ref('')
@@ -73,7 +74,7 @@ async function fetchDeptTree() {
 }
 
 onMounted(() => {
-  if (scope >= 2) fetchDeptTree()
+  if (scope >= 2 && canListDept.value) fetchDeptTree()
   fetchRecords()
 })
 </script>
@@ -95,6 +96,7 @@ onMounted(() => {
       />
       <template v-if="scope >= 2">
         <el-tree-select
+          v-if="canListDept"
           v-model="deptId"
           :data="deptTree"
           :props="{ label: 'name', value: 'id', children: 'children' }"
@@ -102,6 +104,7 @@ onMounted(() => {
           style="width: 200px"
           @change="handleFilterChange"
         />
+        <span v-else style="color: #999; font-size: 12px; line-height: 32px; white-space: nowrap">无部门查看权限</span>
         <el-select
           v-model="checkInType"
           placeholder="考勤类型" clearable style="width: 120px"
