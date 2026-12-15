@@ -10,7 +10,8 @@
         v-model="draft"
         v-model:deepThink="deepThink"
         variant="empty"
-        placeholder="问点什么…"
+        :placeholder="COMPOSER_PLACEHOLDER"
+        :busy="routing"
         @send="send()"
         @stop="stop()"
       />
@@ -37,8 +38,39 @@
 
           <!-- 答：左对齐块 -->
           <div class="a-row">
+            <!-- 信息不全：后端 clarify 的纯文本追问，不调 /kb/ask -->
+            <div v-if="t.kind === 'clarify'" class="clarify-msg">{{ t.answer }}</div>
+
+            <!-- 要办事：方案卡片只展示，执行仍走抽屉里的授权 -->
+            <div v-else-if="t.kind === 'plan'" class="plan-card">
+              <div class="plan-card-head">
+                <span class="plan-card-title">已生成执行方案</span>
+                <el-tag :type="planView(t).statusTag" size="small">{{ planView(t).statusText }}</el-tag>
+              </div>
+              <div class="plan-card-goal">{{ planView(t).goal }}</div>
+              <p class="plan-card-desc">{{ planView(t).description }}</p>
+              <p v-if="planView(t).status === 'proposed'" class="plan-card-hint">
+                未执行，需你授权后才会执行
+              </p>
+              <ul class="plan-card-steps">
+                <li v-for="step in planView(t).steps" :key="step.no">
+                  <span class="plan-step-no">{{ step.no }}.</span>
+                  <span class="plan-step-main">
+                    <span class="plan-step-summary">{{ step.summary }}</span>
+                    <span class="plan-step-meta">
+                      <code class="plan-step-action">{{ step.actionType }}</code>
+                      <el-tag :type="step.statusTag" size="small">{{ step.statusText }}</el-tag>
+                    </span>
+                  </span>
+                </li>
+              </ul>
+              <el-button type="primary" plain size="small" @click="openPlan(t)">
+                查看 / 改判 / 授权执行
+              </el-button>
+            </div>
+
             <!-- 拒答：只说没依据，不摆空答案 -->
-            <div v-if="t.refused" class="refusal">
+            <div v-else-if="t.refused" class="refusal">
               <div class="refusal-title">未找到明确依据</div>
               <div class="refusal-why">{{ refuseText(t) }}</div>
             </div>
@@ -143,7 +175,8 @@
           v-model:deepThink="deepThink"
           variant="chat"
           :streaming="streaming"
-          placeholder="继续问…"
+          :busy="routing"
+          :placeholder="COMPOSER_PLACEHOLDER"
           @send="send()"
           @stop="stop()"
         />
@@ -159,13 +192,23 @@
         <div class="drawer-text" v-html="drawer.html" />
       </template>
     </el-drawer>
+
+    <!-- 放在来源抽屉之后：既有 e2e 用 `querySelector('.el-drawer')` 取当前打开的来源抽屉 -->
+    <ActPlanDrawer
+      v-model="planDrawer.open"
+      :plan-id="planDrawer.planId"
+      @changed="onPlanChanged"
+    />
   </div>
 </template>
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { askKbStream, fetchKbChunk } from '@/api/kb'
+import { getActPlan, routeAssistant } from '@/api/business/agent'
+import ActPlanDrawer from '@/components/ActPlanDrawer.vue'
 import AskComposer from '@/components/AskComposer.vue'
+import { assistantPlanView, assistantReplyKind } from '@/utils/assistantReply'
 
 /**
  * B53：问答页改成聊天式。
@@ -180,6 +223,8 @@ import AskComposer from '@/components/AskComposer.vue'
 
 /** 示例问题**只放两个**（用户 12-08 明确）。点一下 = 填入并直接发送。 */
 const EXAMPLES = ['出差住宿超标能报吗', '忘记打卡怎么补卡']
+/** 空态与对话态统一提示：能问制度，也能办事；不新增会执行动作的示例 chip。 */
+const COMPOSER_PLACEHOLDER = '问制度，或让我办一件事（如：帮我请 3 天年假 2027-08-02 到 2027-08-04）'
 /** 本地只留 6 轮（用户刷新即清空，不做持久化）。 */
 const MAX_TURNS = 6
 /** 估价常量（写死并注明"估算"）：DeepSeek 输入 2 元/M、输出 8 元/M。 */
@@ -201,13 +246,16 @@ const draft = ref('')
 const deepThink = ref(true)
 const summary = ref('')
 const drawerSize = ref('640px')
+const routing = ref(false)
 
 const drawer = reactive({ open: false, loading: false, title: '', heading: '', html: '', error: '' })
+const planDrawer = reactive({ open: false, planId: '', turnId: 0 })
 
 let abortCtl = null
 let seq = 0
 let hlTimer = 0
 let narrowMq = null
+let sessionSeq = 0
 
 const hasTurns = computed(() => turns.value.length > 0)
 const streaming = computed(() => turns.value.some((t) => t.streaming))
@@ -215,7 +263,10 @@ const streaming = computed(() => turns.value.some((t) => t.streaming))
 function createTurn(question) {
   return {
     id: ++seq,
+    kind: 'ask',
     question,
+    planId: '',
+    plan: null,
     answer: '',
     reasoning: '',
     stages: [],
@@ -237,20 +288,55 @@ function createTurn(question) {
 
 /* ------------------------------- 发送 ------------------------------- */
 
-async function send(text) {
-  const q = String(text ?? draft.value).trim()
-  if (!q || streaming.value) return
+/** `history` 只放真正的问答轮；方案/澄清轮不污染多轮上下文。 */
+function historySnapshot() {
+  return turns.value
+    .filter((t) => t.kind === 'ask')
+    .map((t) => ({ q: t.question, a: t.answer }))
+}
 
-  // 历史快照必须在 push 之前取：本轮不把自己算进 history
-  const history = turns.value.map((t) => ({ q: t.question, a: t.answer }))
-  // 旧轮全部折叠：只有最新一轮展开证据链
+/** 旧轮全部折叠：只有最新一轮展开证据链。 */
+function collapseTurns() {
   turns.value.forEach((t) => {
     t.expanded = false
   })
+}
 
-  const t = reactive(createTurn(q))
+function pushTurn(t) {
   turns.value.push(t)
   while (turns.value.length > MAX_TURNS) turns.value.shift()
+}
+
+function planView(t) {
+  return assistantPlanView(t.plan, t.question)
+}
+
+function openPlan(t) {
+  if (!t?.planId) return
+  planDrawer.planId = t.planId
+  planDrawer.turnId = t.id
+  planDrawer.open = true
+}
+
+/** 抽屉里改判/授权/执行/撤回后，重新取一次方案来刷新卡片。 */
+async function onPlanChanged() {
+  const t = turns.value.find((x) => x.id === planDrawer.turnId && x.kind === 'plan')
+  if (!t || !planDrawer.planId) return
+  try {
+    const res = await getActPlan(planDrawer.planId)
+    if (res?.data) t.plan = res.data
+  } catch {
+    /* 拦截器已提示 */
+  }
+}
+
+async function sendAsk(q) {
+  // 历史快照必须在 push 之前取：本轮不把自己算进 history
+  const history = historySnapshot()
+  collapseTurns()
+
+  const t = reactive(createTurn(q))
+  pushTurn(t)
   draft.value = ''
 
   await nextTick()
@@ -258,6 +344,58 @@ async function send(text) {
   scrollToEnd()
 
   await run(t, history)
+}
+
+async function send(text) {
+  const q = String(text ?? draft.value).trim()
+  if (!q || streaming.value || routing.value) return
+
+  const epoch = sessionSeq
+  routing.value = true
+  let routed = null
+  try {
+    routed = await routeAssistant({ text: q })
+  } catch (err) {
+    // 路由不可用不能让问答跟着不可用：回退原有 ask 流程
+    console.warn('[kb-ask] 路由失败，回退问答', err)
+  } finally {
+    // 新会话会重置 routing 并递增 sessionSeq；旧路由回来时不要误清新会话的请求状态
+    if (epoch === sessionSeq) routing.value = false
+  }
+  if (epoch !== sessionSeq) return
+
+  const kind = assistantReplyKind(routed?.data)
+  if (kind === 'ask') {
+    await sendAsk(q)
+    return
+  }
+
+  const data = routed?.data || {}
+  collapseTurns()
+  const t = reactive(createTurn(q))
+  t.streaming = false
+
+  if (kind === 'plan') {
+    t.kind = 'plan'
+    t.planId = data.planId
+    t.plan = data.plan
+    pushTurn(t)
+    draft.value = ''
+    await nextTick()
+    fitHeight()
+    scrollToEnd()
+    openPlan(t)
+    return
+  }
+
+  // clarify：只追加纯文本助手消息，不调 /kb/ask
+  t.kind = 'clarify'
+  t.answer = String(data.text || '')
+  pushTurn(t)
+  draft.value = ''
+  await nextTick()
+  fitHeight()
+  scrollToEnd()
 }
 
 async function run(t, history) {
@@ -294,11 +432,16 @@ function stop() {
 }
 
 function newSession() {
+  sessionSeq += 1
+  routing.value = false
   abortCtl?.abort()
   turns.value = []
   summary.value = ''
   draft.value = ''
   drawer.open = false
+  planDrawer.open = false
+  planDrawer.planId = ''
+  planDrawer.turnId = 0
   nextTick(() => {
     fitHeight()
     emptyInput.value?.focus()
@@ -801,6 +944,109 @@ onBeforeUnmount(() => {
   color: var(--el-color-danger, #f56c6c);
 }
 
+.clarify-msg {
+  font-size: 15px;
+  line-height: 1.85;
+  color: var(--el-text-color-primary, #303133);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.plan-card {
+  box-sizing: border-box;
+  max-width: 100%;
+  border: 1px solid var(--el-border-color-lighter, #ebeef5);
+  background: var(--el-fill-color-lighter, #fafafa);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+.plan-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.plan-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--el-text-color-primary, #303133);
+}
+
+.plan-card-goal {
+  margin-top: 8px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--el-text-color-primary, #303133);
+  word-break: break-word;
+}
+
+.plan-card-desc {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--el-text-color-secondary, #909399);
+}
+
+.plan-card-hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--el-color-warning, #e6a23c);
+}
+
+.plan-card-steps {
+  list-style: none;
+  margin: 10px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plan-card-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.plan-step-no {
+  flex: 0 0 auto;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary, #909399);
+}
+
+.plan-step-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.plan-step-summary {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--el-text-color-primary, #303133);
+  word-break: break-word;
+}
+
+.plan-step-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plan-step-action {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--el-fill-color, #f0f2f5);
+  font-size: 11px;
+  color: var(--el-text-color-secondary, #909399);
+  word-break: break-all;
+}
+
 .refusal {
   border-left: 3px solid var(--el-color-warning, #e6a23c);
   background: var(--el-color-warning-light-9, #fdf6ec);
@@ -967,8 +1213,13 @@ onBeforeUnmount(() => {
     max-width: 86%;
   }
 
-  .answer {
+  .answer,
+  .clarify-msg {
     font-size: 16px;
+  }
+
+  .plan-card {
+    padding: 10px 12px;
   }
 
   .chips {

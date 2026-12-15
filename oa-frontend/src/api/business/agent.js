@@ -5,6 +5,11 @@ import request from '@/api/request'
  * 全部不缓存、不做乐观更新：每次动作后由调用方重新 `GET /plan/{id}`。
  */
 
+/** 一句话入口：`ask` 走问答、`plan` 生成方案、`clarify` 仅追问；短超时，失败由调用方回退问答。 */
+export function routeAssistant({ text }) {
+  return request({ url: '/ai/act/assistant/route', method: 'post', data: { text }, timeout: 15000 })
+}
+
 /** 生成方案，**不执行**；`data` = `{ goal }` 或 `{ actionType, params }`。审批类 0 次模型调用。 */
 export function createActPlan(data) {
   return request({ url: '/ai/act/plan', method: 'post', data })

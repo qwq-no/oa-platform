@@ -28,7 +28,8 @@
           v-permission="'kb:ask'"
           type="primary"
           class="send"
-          :disabled="!text.trim()"
+          :loading="busy"
+          :disabled="!text.trim() || busy"
           @click="emit('send')"
         >
           发送
@@ -48,6 +49,8 @@ const props = defineProps({
   placeholder: { type: String, default: '' },
   /** 流式中：按钮变「停止」，但输入框保持可写 */
   streaming: { type: Boolean, default: false },
+  /** 问/办路由请求中：发送按钮禁用，避免重复提交（`106`） */
+  busy: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['send', 'stop'])
@@ -87,7 +90,7 @@ function onKeydown(e) {
   if (e.isComposing || e.keyCode === 229) return // 中文输入法选词中
   if (e.shiftKey) return // Shift+Enter 换行
   e.preventDefault()
-  if (props.streaming) return // 流式中 Enter 不重复提交
+  if (props.streaming || props.busy) return // 流式/路由中 Enter 不重复提交
   emit('send')
 }
 

@@ -91,6 +91,12 @@ test('问答页聊天式：空态 / 两轮 history / 改写灰字 / 新会话 / 
   // 下一次请求要回放的 SSE 帧；每个用例发送前改这一个变量
   let reply = []
   const stub = { reqs: [] }
+  // B106：问答发送前先过问/办路由；本 spec 只测问答，用桩固定返回 ask，不调真模型。
+  await page.route('**/api/ai/act/assistant/route', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ code: 1, msg: '', data: { kind: 'ask' } }),
+  }))
   await page.route('**/api/kb/ask', async (route) => {
     stub.reqs.push(route.request().postDataJSON())
     await route.fulfill({
