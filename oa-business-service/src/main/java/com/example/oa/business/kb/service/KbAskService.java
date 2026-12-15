@@ -706,8 +706,9 @@ public class KbAskService {
     }
 
     /**
-     * 意图降级/无权限 + 恰好"没检索到材料"时，把提示说出来而不是只回一个空白拒答：
-     * 用户问的是"谁批"，回答"你没有权限查人员数据"比"没找到材料"有用得多（B59）。
+     * 意图判定降级 + 恰好"没检索到材料"时，把提示说出来而不是只回一个空白拒答：
+     * 用户问的是"谁批"，说明"意图判定降级了"比只回"没找到材料"有用得多（B59）。
+     * B103 起不再有"无权限查询人员数据"这类 note，这里只处理模型降级提示。
      */
     private RefusalReason explainRefusalWithNote(AskContext ctx, RefusalReason reason) {
         String note = ctx.decision == null ? null : ctx.decision.note();
@@ -724,7 +725,7 @@ public class KbAskService {
         return null;
     }
 
-    /** 意图判定降级 / 无权限时的用户可见提示（同步返回体）。 */
+    /** 意图判定降级时的用户可见提示（同步返回体）。 */
     private void appendIntentNote(AskContext ctx) {
         String note = ctx.decision == null ? null : ctx.decision.note();
         if (note == null || ctx.vo.isRefused() || ctx.noteOnlyAnswer) {

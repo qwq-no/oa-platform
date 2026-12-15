@@ -38,11 +38,13 @@ class AttendanceServiceImplTest {
     void setUp() {
         attendanceRecordMapper = mock(AttendanceRecordMapper.class);
         leaveRequestMapper = mock(LeaveRequestMapper.class);
+        EmployeeFeignClient employeeFeignClient = mock(EmployeeFeignClient.class);
         service = new AttendanceServiceImpl(attendanceRecordMapper,
                 mock(AttendanceTimeConfigMapper.class),
-                mock(EmployeeFeignClient.class),
-                mock(DepartmentFeignClient.class),
-                leaveRequestMapper);
+                employeeFeignClient,
+                leaveRequestMapper,
+                new com.example.oa.business.support.DataScopeService(employeeFeignClient,
+                        mock(DepartmentFeignClient.class)));
     }
 
     /** 指定月份里 ≤ today 的周一至周五（与实现口径一致：当月只算到今天）。 */

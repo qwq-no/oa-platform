@@ -60,7 +60,8 @@ class LeaveServiceImplTest {
         lifecycleService = mock(LeaveLifecycleService.class);
         approvalService = mock(LeaveApprovalService.class);
         service = new LeaveServiceImpl(mapper, employeeFeignClient, departmentFeignClient,
-                balanceService, lifecycleService, approvalService);
+                balanceService, lifecycleService, approvalService,
+                new com.example.oa.business.support.DataScopeService(employeeFeignClient, departmentFeignClient));
 
         EmployeeInternalDTO self = new EmployeeInternalDTO();
         self.setId("E1");

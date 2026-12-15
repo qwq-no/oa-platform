@@ -3,7 +3,6 @@ package com.example.oa.business.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.example.oa.business.feign.DepartmentFeignClient;
 import com.example.oa.business.feign.EmployeeFeignClient;
 import com.example.oa.business.mapper.AttendanceRecordMapper;
 import com.example.oa.business.mapper.AttendanceTimeConfigMapper;
@@ -14,6 +13,7 @@ import com.example.oa.business.pojo.entity.AttendanceTimeConfig;
 import com.example.oa.business.pojo.entity.LeaveRequest;
 import com.example.oa.business.service.AttendanceService;
 import com.example.oa.business.support.AttendanceWorkday;
+import com.example.oa.business.support.DataScopeService;
 import com.example.oa.business.support.LeaveStateMachine;
 import com.example.oa.common.exception.BusinessException;
 import com.example.oa.common.exception.PermissionDeniedException;
@@ -42,19 +42,19 @@ public class AttendanceServiceImpl implements AttendanceService {
     private final AttendanceRecordMapper attendanceRecordMapper;
     private final AttendanceTimeConfigMapper timeConfigMapper;
     private final EmployeeFeignClient employeeFeignClient;
-    private final DepartmentFeignClient departmentFeignClient;
     private final LeaveRequestMapper leaveRequestMapper;
+    private final DataScopeService dataScopeService;
 
     public AttendanceServiceImpl(AttendanceRecordMapper attendanceRecordMapper,
                                   AttendanceTimeConfigMapper timeConfigMapper,
                                   EmployeeFeignClient employeeFeignClient,
-                                  DepartmentFeignClient departmentFeignClient,
-                                  LeaveRequestMapper leaveRequestMapper) {
+                                  LeaveRequestMapper leaveRequestMapper,
+                                  DataScopeService dataScopeService) {
         this.attendanceRecordMapper = attendanceRecordMapper;
         this.timeConfigMapper = timeConfigMapper;
         this.employeeFeignClient = employeeFeignClient;
-        this.departmentFeignClient = departmentFeignClient;
         this.leaveRequestMapper = leaveRequestMapper;
+        this.dataScopeService = dataScopeService;
     }
 
     @Override
@@ -223,8 +223,10 @@ public class AttendanceServiceImpl implements AttendanceService {
         QueryWrapper<AttendanceRecord> qw = new QueryWrapper<>();
         qw.likeRight("check_in_date", yearMonth);
 
-        // scope 控制数据范围
-        Set<String> allowedEmployeeIds = resolveEmployeeIdsByScope(scope, employeeId, deptId);
+        // scope 控制数据范围；scope=3 且指定 deptId 时只查该部门及子部门（原实现口径）
+        Set<String> allowedEmployeeIds = (scope == 3 && deptId != null && !deptId.isBlank())
+                ? dataScopeService.deptEmployeeIds(deptId)
+                : dataScopeService.visibleEmployeeIds(employeeId, scope);
         if (allowedEmployeeIds != null) {
             if (allowedEmployeeIds.isEmpty()) {
                 return new Page<>(page, pageSize, 0);
@@ -357,65 +359,6 @@ public class AttendanceServiceImpl implements AttendanceService {
         result.put("absentDays", absentDates.size());
         result.put("absentDates", absentDates.stream().map(LocalDate::toString).collect(Collectors.toList()));
         return result;
-    }
-
-    /**
-     * 根据 scope 确定可见的员工 ID 集合。
-     * scope=1 → 仅自身
-     * scope=2 → 当前员工所在部门及子部门的所有员工
-     * scope=3 → 全公司（返回 null 表示不加限制）；若指定 deptId 则只查该部门及子部门
-     */
-    private Set<String> resolveEmployeeIdsByScope(int scope, String employeeId, String deptId) {
-        try {
-            if (scope == 1) {
-                return Set.of(employeeId);
-            }
-
-            if (scope == 2) {
-                // 查当前员工所在部门
-                Result<EmployeeInternalDTO> empR = employeeFeignClient.getById(employeeId);
-                if (empR == null || empR.getData() == null || empR.getData().getDepartmentId() == null) {
-                    log.warn("查员工部门失败或无部门: employeeId={}", employeeId);
-                    return Set.of(employeeId); // 兜底：只看自己
-                }
-                String myDeptId = empR.getData().getDepartmentId();
-                return resolveDeptEmployeeIds(myDeptId);
-            }
-
-            if (scope == 3) {
-                if (deptId != null && !deptId.isBlank()) {
-                    return resolveDeptEmployeeIds(deptId);
-                }
-                return null; // 全公司，不加限制
-            }
-
-            return Set.of(employeeId); // 未知 scope，兜底
-        } catch (Exception e) {
-            log.warn("解析员工范围失败, fallback 到仅个人: {}", e.getMessage());
-            return Set.of(employeeId);
-        }
-    }
-
-    /**
-     * 获取指定部门及所有子部门的员工 ID 集合。
-     */
-    private Set<String> resolveDeptEmployeeIds(String deptId) {
-        try {
-            Result<List<String>> subDeptR = departmentFeignClient.getSubDeptIds(deptId);
-            List<String> deptIds = new ArrayList<>();
-            deptIds.add(deptId); // 含自身
-            if (subDeptR != null && subDeptR.getData() != null) {
-                deptIds.addAll(subDeptR.getData());
-            }
-
-            Result<List<String>> empR = employeeFeignClient.getEmployeeIdsByDepts(deptIds);
-            if (empR != null && empR.getData() != null) {
-                return new LinkedHashSet<>(empR.getData());
-            }
-        } catch (Exception e) {
-            log.warn("查部门员工失败: deptId={}, msg={}", deptId, e.getMessage());
-        }
-        return Collections.emptySet();
     }
 
     /**

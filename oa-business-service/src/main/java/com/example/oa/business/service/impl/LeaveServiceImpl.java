@@ -17,6 +17,7 @@ import com.example.oa.business.service.LeaveApprovalService;
 import com.example.oa.business.service.LeaveBalanceService;
 import com.example.oa.business.service.LeaveLifecycleService;
 import com.example.oa.business.service.LeaveService;
+import com.example.oa.business.support.DataScopeService;
 import com.example.oa.business.support.LeaveStateMachine;
 import com.example.oa.common.exception.BusinessException;
 import com.example.oa.common.exception.PermissionDeniedException;
@@ -51,19 +52,22 @@ public class LeaveServiceImpl implements LeaveService {
     private final LeaveBalanceService leaveBalanceService;
     private final LeaveLifecycleService leaveLifecycleService;
     private final LeaveApprovalService leaveApprovalService;
+    private final DataScopeService dataScopeService;
 
     public LeaveServiceImpl(LeaveRequestMapper leaveRequestMapper,
                             EmployeeFeignClient employeeFeignClient,
                             DepartmentFeignClient departmentFeignClient,
                             LeaveBalanceService leaveBalanceService,
                             LeaveLifecycleService leaveLifecycleService,
-                            LeaveApprovalService leaveApprovalService) {
+                            LeaveApprovalService leaveApprovalService,
+                            DataScopeService dataScopeService) {
         this.leaveRequestMapper = leaveRequestMapper;
         this.employeeFeignClient = employeeFeignClient;
         this.departmentFeignClient = departmentFeignClient;
         this.leaveBalanceService = leaveBalanceService;
         this.leaveLifecycleService = leaveLifecycleService;
         this.leaveApprovalService = leaveApprovalService;
+        this.dataScopeService = dataScopeService;
     }
 
     @Override
@@ -403,7 +407,7 @@ public class LeaveServiceImpl implements LeaveService {
         }
 
         // scope 控制数据范围
-        Set<String> allowedEmployeeIds = resolveEmployeeIdsByScope(scope, employeeId);
+        Set<String> allowedEmployeeIds = dataScopeService.visibleEmployeeIds(employeeId, scope);
         if (allowedEmployeeIds != null) {
             if (allowedEmployeeIds.isEmpty()) {
                 return new Page<>(page, pageSize, 0);
@@ -499,58 +503,6 @@ public class LeaveServiceImpl implements LeaveService {
     private static String plain(BigDecimal value) {
         BigDecimal v = (value == null ? BigDecimal.ZERO : value).stripTrailingZeros();
         return v.scale() <= 0 ? v.toBigInteger().toString() : v.toPlainString();
-    }
-
-    /**
-     * 根据 scope 确定可见的员工 ID 集合。
-     * scope=1 → 仅自身
-     * scope=2 → 当前员工所在部门及子部门的所有员工
-     * scope=3 → 全公司（返回 null）
-     */
-    private Set<String> resolveEmployeeIdsByScope(int scope, String employeeId) {
-        try {
-            if (scope == 1) {
-                return Set.of(employeeId);
-            }
-
-            if (scope == 2) {
-                Result<EmployeeInternalDTO> empR = employeeFeignClient.getById(employeeId);
-                if (empR == null || empR.getData() == null || empR.getData().getDepartmentId() == null) {
-                    log.warn("查员工部门失败或无部门: employeeId={}", employeeId);
-                    return Set.of(employeeId);
-                }
-                String myDeptId = empR.getData().getDepartmentId();
-                return resolveDeptEmployeeIds(myDeptId);
-            }
-
-            if (scope == 3) {
-                return null; // 全公司
-            }
-
-            return Set.of(employeeId);
-        } catch (Exception e) {
-            log.warn("解析员工范围失败, fallback 到仅个人: {}", e.getMessage());
-            return Set.of(employeeId);
-        }
-    }
-
-    private Set<String> resolveDeptEmployeeIds(String deptId) {
-        try {
-            Result<List<String>> subDeptR = departmentFeignClient.getSubDeptIds(deptId);
-            List<String> deptIds = new ArrayList<>();
-            deptIds.add(deptId);
-            if (subDeptR != null && subDeptR.getData() != null) {
-                deptIds.addAll(subDeptR.getData());
-            }
-
-            Result<List<String>> empR = employeeFeignClient.getEmployeeIdsByDepts(deptIds);
-            if (empR != null && empR.getData() != null) {
-                return new LinkedHashSet<>(empR.getData());
-            }
-        } catch (Exception e) {
-            log.warn("查部门员工失败: deptId={}, msg={}", deptId, e.getMessage());
-        }
-        return Collections.emptySet();
     }
 
     private Map<String, String> batchFetchEmployeeNames(Set<String> empIds) {

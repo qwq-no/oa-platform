@@ -5,6 +5,7 @@ import com.example.oa.business.semantic.dto.ApprovalChainRequest;
 import com.example.oa.business.semantic.service.ApprovalChainService;
 import com.example.oa.business.semantic.service.PeopleDirectory;
 import com.example.oa.business.semantic.vo.ApprovalChainVO;
+import com.example.oa.business.support.DataScopeService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -19,6 +20,11 @@ import java.util.List;
  * <p>
  * 申请人的定位顺序：问题里给的工号 → 问题里点名的部门（取该部门一位在职员工为代表）→
  * 当前登录人。天数没给时按 1 天算，并在答案里写明这个假设。
+ * <p>
+ * 权限（B103）：能不能看某个员工的数据由当前用户的<b>数据范围</b>（scope）决定，
+ * 与 {@code semantic:read} 无关。超出范围时<b>不调</b> {@link ApprovalChainService}，
+ * 只回一句无权说明（不给审批链、不给 dataPath、不出现他人姓名/工号）。
+ * 本人永远可看；mixed 场景只影响实例那半段，制度那半段照常答。
  */
 @Slf4j
 @Service
@@ -30,6 +36,7 @@ public class InstanceAnswerService {
 
     private final ApprovalChainService chainService;
     private final PeopleDirectory directory;
+    private final DataScopeService dataScopeService;
 
     public record Instance(String answer, String explain, String dataPath, ApprovalChainVO chain) {
     }
@@ -38,6 +45,14 @@ public class InstanceAnswerService {
         PeopleDirectory.Employee applicant = applicant(decision);
         if (applicant == null) {
             return new Instance("没有找到问题里指向的员工，暂时无法给出审批链。", null, null, null);
+        }
+        // B103：定位到员工后先按当前用户的数据范围校验；超范围直接回无权说明，不碰审批链
+        String viewerEmployeeId = UserContext.getEmployeeId();
+        int scope = UserContext.getScope();
+        if (!dataScopeService.canView(viewerEmployeeId, scope, applicant.id())) {
+            log.info("实例答案被数据范围拦截: viewer={}, scope={}, target={}", viewerEmployeeId, scope,
+                    applicant.employeeNo());
+            return new Instance(noPermissionMessage(scope), null, null, null);
         }
         int days = decision.days() == null ? DEFAULT_DAYS : decision.days();
         boolean assumedDays = decision.days() == null;
@@ -100,6 +115,16 @@ public class InstanceAnswerService {
     }
 
     // ---------------------------------------------------------------- 文案
+
+    /** 无权说明：只说可查看范围，不出现目标员工的姓名/工号（部门代表也不泄露）。 */
+    private static String noPermissionMessage(int scope) {
+        String label = switch (scope) {
+            case 2 -> "本部门";
+            case 3 -> "全公司";
+            default -> "自己";
+        };
+        return "无权查看该员工的数据（你只能查看" + label + "）。";
+    }
 
     private String paragraph(PeopleDirectory.Employee applicant, int days, boolean assumedDays,
                              ApprovalChainVO chain) {

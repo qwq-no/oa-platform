@@ -12,7 +12,6 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -73,13 +72,47 @@ class KbIntentServiceTest {
     }
 
     @Test
-    @DisplayName("没有 semantic:read：直接 policy + 提示，一次模型都不调")
-    void noPermission_degradesWithoutCallingModel() {
-        KbIntentService.Decision decision = service.decide("人事组的员工请 5 天假谁批", PLAIN);
+    @DisplayName("没有 semantic:read 也照常判意图：policy 时 note 为空，且真的调了模型")
+    void noSemanticRead_stillDecidesPolicy() {
+        KbIntentResponse response = new KbIntentResponse();
+        response.setIntent("policy");
+        when(modelClient.intent(any())).thenReturn(response);
+
+        KbIntentService.Decision decision = service.decide("出差住宿超标能报吗", PLAIN);
 
         assertThat(decision.intent()).isEqualTo("policy");
-        assertThat(decision.note()).contains("无权查询人员数据");
-        verify(modelClient, never()).intent(any());
+        assertThat(decision.note()).isNull();
+        verify(modelClient).intent(any());
+    }
+
+    @Test
+    @DisplayName("没有 semantic:read + 模型判 instance：intent=instance、note 为空（不再被权限早退）")
+    void noSemanticRead_stillDecidesInstance() {
+        KbIntentResponse response = new KbIntentResponse();
+        response.setIntent("instance");
+        response.setEmployeeNo("EMP9001");
+        when(modelClient.intent(any())).thenReturn(response);
+
+        KbIntentService.Decision decision = service.decide("EMP9001 请假谁批", PLAIN);
+
+        assertThat(decision.intent()).isEqualTo("instance");
+        assertThat(decision.instanceOnly()).isTrue();
+        assertThat(decision.note()).isNull();
+        assertThat(decision.employeeNo()).isEqualTo("EMP9001");
+        verify(modelClient).intent(any());
+    }
+
+    @Test
+    @DisplayName("没有 semantic:read + 模型降级：降级提示仍然保留")
+    void noSemanticRead_degradedNoteStillPresent() {
+        when(modelClient.intent(any())).thenThrow(new KbModelException(
+                KbModelException.Kind.UPSTREAM_5XX, "模型调用失败（HTTP 500）"));
+
+        KbIntentService.Decision decision = service.decide("请假要提前几天", PLAIN);
+
+        assertThat(decision.intent()).isEqualTo("policy");
+        assertThat(decision.degraded()).isTrue();
+        assertThat(decision.note()).contains("意图判定降级");
     }
 
     @Test

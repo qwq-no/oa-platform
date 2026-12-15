@@ -11,15 +11,21 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * 意图判定与降级（B59）。
+ * 意图判定与降级（B59，B103 调整权限分工）。
  * <p>
  * 三态：{@code policy}（问规定，走原来的检索链路）、{@code instance}（问这一单该谁批）、
  * {@code mixed}（先规定后实例）。以下情况一律降级成 {@code policy}，<b>绝不因为判定本身把问答打断</b>：
  * <ul>
- *   <li>没有 {@code semantic:read} 权限：实例答案要读人员数据，没权限就不能给，只提示一句；</li>
  *   <li>模型超时 / 调用失败 / 输出不是合法 JSON（ai-service 已把这类收成 degraded）；</li>
  *   <li>判出的 intent 不在三值之内。</li>
  * </ul>
+ * <p>
+ * 权限分工（B103）：{@code semantic:read} 只保护语义查询管理面（{@link
+ * com.example.oa.business.semantic.controller.SemanticController}）；问答的实例通道
+ * <b>不再看它</b>，所有登录用户都照常判意图，能不能看某个员工的数据由数据范围（scope）决定，
+ * 校验放在 {@link InstanceAnswerService} 里。不要再在这里加权限早退——那样制度题也会被挂上
+ * 一句「无权查询人员数据」。
+ * <p>
  * 日志统一带 {@code intent=policy(degraded)}，与 12-08 {@code 48} 的排障口径一致。
  */
 @Slf4j
@@ -27,7 +33,7 @@ import java.util.Locale;
 @RequiredArgsConstructor
 public class KbIntentService {
 
-    /** 语义层的只读权限；实例答案里的每个人名都要能追溯到 resolver 的候选池 */
+    /** 语义层管理面的只读权限（只保护 SemanticController，不控制问答实例通道） */
     static final String SEMANTIC_READ = "semantic:read";
 
     private final KbModelClient modelClient;
@@ -49,11 +55,11 @@ public class KbIntentService {
         }
     }
 
+    /**
+     * @param permissions 当前用户权限码；{@code semantic:read} 不参与意图判定（B103 起），
+     *                    保留参数是为了签名兼容与排查日志
+     */
     public Decision decide(String question, List<String> permissions) {
-        if (permissions == null || !permissions.contains(SEMANTIC_READ)) {
-            log.info("意图判定: intent=policy(degraded)，原因=无 {} 权限，问题「{}」", SEMANTIC_READ, question);
-            return new Decision("policy", null, null, null, null, null, false, "无权查询人员数据，已按制度检索回答");
-        }
         if (question == null || question.isBlank()) {
             return new Decision("policy", null, null, null, null, null, false, null);
         }
