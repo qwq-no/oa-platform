@@ -130,22 +130,16 @@ public class TemplateDetectService {
         }
 
         // 统一成坐标锚点（红线）：位置由预览里的百分比决定，生成时按坐标绘制。
-        // 但"有坐标"是 BOX 的前提：反查不到纸面位置的锚点如果还标 BOX，
-        // 前端会画出一个 (null,null) 的框。拿不到坐标时按结构退回 TEXT/CELL。
+        // B108：识别结果只保留有纸面坐标的字段。拿不到四坐标的锚点不是"定位框"，
+        // 不再降级成 CELL/TEXT 混在结果里（那只会让界面出现「未定位」），直接丢弃；
+        // 过滤必须在 applyAiSuggestions 之前，免得无坐标标签也去调模型起键。
+        List<DocLayoutField> boxed = new ArrayList<>();
         for (DocLayoutField f : result) {
-            f.setLabel(cleanDetectedLabel(f.getLabel()));
-            boolean hasBox = f.getPosX() != null && f.getPosY() != null
-                    && f.getPosW() != null && f.getPosH() != null;
-            if (hasBox) {
-                f.setBindType(DocLayoutField.BIND_BOX);
-            } else {
-                // 拿不到纸面位置：退回结构绑定，不参与画布渲染。
-                // 本来这里应该是 TEXT（字符区间写回），但库里的
-                // ck_doc_layout_field_bind 只允许 CELL/BOX（sql/10-layout-field.sql），
-                // 本批要求零迁移，所以退到 CELL；这类锚点仍带 charStart/charLen，
-                // 等允许 TEXT 的迁移落地后再切回去。
-                f.setBindType(DocLayoutField.BIND_CELL);
+            if (!hasBox(f)) {
+                continue;
             }
+            f.setLabel(cleanDetectedLabel(f.getLabel()));
+            f.setBindType(DocLayoutField.BIND_BOX);
             if (f.getLineRows() == null || f.getLineRows() < 1) {
                 f.setLineRows(1);
             }
@@ -155,7 +149,12 @@ public class TemplateDetectService {
             // 命中字典才有键；未命中时键为空、标签原样带出（英文键由后续模型生成）
             f.setDictMatched(f.getFieldKey() != null && !f.getFieldKey().isBlank());
             f.setAiSuggested(Boolean.FALSE);
+            boxed.add(f);
         }
+        if (boxed.size() < result.size()) {
+            log.info("模板 {} 丢弃 {} 个无纸面坐标的锚点", templateId, result.size() - boxed.size());
+        }
+        result = boxed;
 
         // 字典没命中的标签批量问一次模型拿英文键；模型不可用时静默跳过（B23）
         applyAiSuggestions(templateId, result);
@@ -168,6 +167,16 @@ public class TemplateDetectService {
                 .thenComparingDouble(f -> f.getPosX() == null ? 0d : f.getPosX().doubleValue()));
         log.info("模板 {} 自动识别出 {} 个锚点", templateId, result.size());
         return result;
+    }
+
+    /** 四个纸面坐标都齐全且为正数，才有资格作为一个可画的定位框（B108）。 */
+    private static boolean hasBox(DocLayoutField f) {
+        return positive(f.getPosX()) && positive(f.getPosY())
+                && positive(f.getPosW()) && positive(f.getPosH());
+    }
+
+    private static boolean positive(BigDecimal v) {
+        return v != null && v.signum() > 0;
     }
 
     /**

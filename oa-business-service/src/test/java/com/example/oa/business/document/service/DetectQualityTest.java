@@ -11,12 +11,13 @@ import com.example.oa.business.document.mapper.DocFieldDictMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -24,6 +25,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -31,7 +33,7 @@ import static org.mockito.Mockito.when;
  * <p>
  * 治的是三个实测问题：没有纸面坐标却标成 {@code BOX}、同一单元格文字拼三遍当标签、
  * 字典按 docType 过滤导致全盘不命中。坐标那一步用 mock 顶替 Gotenberg，
- * 只喂部分字段坐标，剩下的正好用来验"没有坐标就不许是 BOX"。
+ * B108 起只喂部分字段坐标，没坐标的字段必须被过滤掉（连 AI 起键都不进）。
  */
 class DetectQualityTest {
 
@@ -39,6 +41,7 @@ class DetectQualityTest {
             Paths.get("..", "test", "fixtures", "detect", "kaiti-desensitized.docx");
 
     private static List<DocLayoutField> fields;
+    private static AiKeySuggester suggester;
 
     @BeforeAll
     static void detectOnce() throws Exception {
@@ -63,12 +66,13 @@ class DetectQualityTest {
                 dict("BL", "船名", "vessel", "[\"Ocean Vessel\",\"Vessel\"]")));
 
         AnchorGeoLocator geo = mock(AnchorGeoLocator.class);
-        // 只给"学生姓名/学号"两类发坐标；其余字段保持无坐标，交给识别层降级
+        // B108：只给断言用到的标签发坐标；学生姓名/学号 保持无坐标，用来验证会被过滤
+        Set<String> locatedLabels = Set.of("班级", "合同编号", "Ocean Vessel", "开题综述");
         when(geo.locate(any(), anyList(), anyString())).thenAnswer(invocation -> {
-            List<DocLayoutField> list = new ArrayList<>(invocation.getArgument(1));
+            List<DocLayoutField> list = invocation.getArgument(1);
             int located = 0;
             for (DocLayoutField f : list) {
-                if ("学生姓名".equals(f.getLabel()) || "学号".equals(f.getLabel())) {
+                if (locatedLabels.contains(f.getLabel())) {
                     f.setPosX(BigDecimal.valueOf(20));
                     f.setPosY(BigDecimal.valueOf(10));
                     f.setPosW(BigDecimal.valueOf(15));
@@ -81,7 +85,7 @@ class DetectQualityTest {
         when(geo.detectCellAnchors(any(), anyString())).thenReturn(List.of());
 
         // B23：模型建议不参与本测试（离线），返回空建议，键保持为空
-        AiKeySuggester suggester = mock(AiKeySuggester.class);
+        suggester = mock(AiKeySuggester.class);
         when(suggester.suggest(any(), anyList())).thenReturn(java.util.Map.of());
 
         TemplateDetectService service = new TemplateDetectService(
@@ -111,18 +115,29 @@ class DetectQualityTest {
     }
 
     @Test
-    void 无坐标的锚点退回结构绑定() {
-        List<DocLayoutField> demoted = fields.stream()
-                .filter(f -> DocLayoutField.BIND_CELL.equals(f.getBindType()))
-                .filter(f -> f.getCharStart() != null && f.getCharLen() != null)
-                .toList();
-        assertThat(demoted).isNotEmpty();
-        assertThat(demoted).allSatisfy(f -> {
-            assertThat(f.getPosX()).isNull();
-            assertThat(f.getBindType()).isNotEqualTo(DocLayoutField.BIND_BOX);
+    void 识别结果中不存在无坐标字段() {
+        assertThat(fields).isNotEmpty();
+        assertThat(fields).allSatisfy(f -> {
+            assertThat(f.getBindType()).isEqualTo(DocLayoutField.BIND_BOX);
+            assertThat(f.getPosX()).isNotNull().isPositive();
+            assertThat(f.getPosY()).isNotNull().isPositive();
+            assertThat(f.getPosW()).isNotNull().isPositive();
+            assertThat(f.getPosH()).isNotNull().isPositive();
         });
-        // 真实样本里"开题综述"单元格那批锚点就是被这条规则兜住的
-        assertThat(demoted).anySatisfy(f -> assertThat(f.getLabel()).isEqualTo("开题综述"));
+        // 不再有 CELL/TEXT 降级字段；没拿到坐标的标签直接消失
+        assertThat(fields.stream().filter(f -> DocLayoutField.BIND_CELL.equals(f.getBindType())
+                || DocLayoutField.BIND_TEXT.equals(f.getBindType()))).isEmpty();
+        assertThat(fields).noneSatisfy(f -> assertThat(f.getLabel()).isEqualTo("学生姓名"));
+        assertThat(fields).noneSatisfy(f -> assertThat(f.getLabel()).isEqualTo("学号"));
+    }
+
+    @Test
+    void 无坐标标签不进入AI起键() {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> captor = ArgumentCaptor.forClass(List.class);
+        verify(suggester).suggest(any(), captor.capture());
+        assertThat(captor.getValue()).doesNotContain("学生姓名", "学号");
+        assertThat(captor.getValue()).contains("班级");
     }
 
     @Test

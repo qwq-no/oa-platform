@@ -14,6 +14,7 @@ import org.apache.poi.xwpf.usermodel.XWPFTable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -64,7 +65,17 @@ class CrossTemplateDictTest {
         when(dictMapper.selectOutsideTemplate(any())).thenReturn(outside);
 
         AnchorGeoLocator geo = mock(AnchorGeoLocator.class);
-        when(geo.locate(any(), anyList(), anyString())).thenReturn(0);
+        // B108：识别结果只保留有坐标的字段，这里给样本锚点补上纸面坐标
+        when(geo.locate(any(), anyList(), anyString())).thenAnswer(invocation -> {
+            List<DocLayoutField> list = invocation.getArgument(1);
+            for (DocLayoutField f : list) {
+                f.setPosX(BigDecimal.valueOf(20));
+                f.setPosY(BigDecimal.valueOf(10));
+                f.setPosW(BigDecimal.valueOf(15));
+                f.setPosH(BigDecimal.valueOf(4));
+            }
+            return list.size();
+        });
         when(geo.detectCellAnchors(any(), anyString())).thenReturn(List.of());
 
         return new TemplateDetectService(new DocGridParser(), new BlankAnchorScanner(), geo,
