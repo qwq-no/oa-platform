@@ -411,6 +411,8 @@ watch(lampOn, updateDark)
             <button type="button" class="demo-fill" :disabled="loading || dark" @click="fillDemo">
               一键填入
             </button>
+            <a class="demo-showcase" href="/showcase/" target="_blank" rel="noopener noreferrer"
+               aria-label="在演示页观看系统操作视频（新窗口打开）">观看演示视频 →</a>
           </div>
         </form>
 
@@ -933,6 +935,23 @@ html[data-burnout] .stars {
 }
 .demo-fill:active:not(:disabled) { transform: translateY(1px); }
 .demo-fill:disabled { cursor: default; }
+.demo-showcase {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 2px 0;
+  border-bottom: 1px dashed color-mix(in oklab, var(--accent) 45%, #33405a);
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 1.3;
+  text-decoration: none;
+  transition: color 0.2s, border-color 0.2s;
+}
+.demo-showcase:hover {
+  color: color-mix(in oklab, var(--accent) 80%, #fff);
+  border-bottom-color: currentColor;
+}
+/* 关灯时卡片整体不可点，但演示入口仍可直接点开（plan 107） */
+.card-wrap.off .demo-showcase { pointer-events: auto; }
 
 /* 平板 / 窄屏：灯在上、卡片在下，避免横向挤压 */
 @media (max-width: 900px) {
@@ -970,15 +989,15 @@ html[data-burnout] .stars {
 @media (max-width: 640px) and (max-height: 700px) {
   .wrap { padding-top: 4px; }
   .stage { gap: 8px; }
-  .card { padding: 12px 14px 10px; }
-  .eyebrow { margin-bottom: 4px; }
+  .card { padding: 10px 14px 8px; }
+  .eyebrow { margin-bottom: 2px; }
   .card h1 { margin-bottom: 2px; }
-  .card .sub { margin-bottom: 6px; }
-  .field { margin-bottom: 8px; }
+  .card .sub { margin-bottom: 4px; }
+  .field { margin-bottom: 7px; }
   .field label { margin-bottom: 4px; }
   .field input { padding: 8px 10px; }
   .error { min-height: 12px; margin-bottom: 0; }
   .btn { padding: 10px 14px; }
-  .demo-hint { margin-top: 8px; }
+  .demo-hint { margin-top: 2px; padding: 3px 8px; gap: 4px; }
 }
 </style>
