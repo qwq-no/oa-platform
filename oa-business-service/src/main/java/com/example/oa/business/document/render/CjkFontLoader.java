@@ -18,21 +18,25 @@ import java.io.File;
  * 中文字体加载。
  * <p>
  * PDF 里画中文必须嵌入字体，不能像 ASCII 那样用内置 Helvetica。
- * 优先用系统字体（Windows 的微软雅黑/宋体），找不到时返回 null，由调用方报错。
+ * 默认优先宋/仿宋类字体，让定位框里的全角标点与模板底稿正文一样靠底；
+ * 找不到时返回 null，由调用方报错。
  */
 @Slf4j
 @Component
 public class CjkFontLoader {
 
     private static final String[] FALLBACKS = {
-            "C:/Windows/Fonts/msyh.ttc",
+            "C:/Windows/Fonts/simfang.ttf",
             "C:/Windows/Fonts/simsun.ttc",
+            "C:/Windows/Fonts/msyh.ttc",
             "C:/Windows/Fonts/simhei.ttf",
+            "/usr/share/fonts/truetype/arphic/uming.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
             "/usr/share/fonts/truetype/opentype/noto/NotoSansCJK-Regular.ttc"
     };
 
-    @Value("${document.render.font-path:C:/Windows/Fonts/msyh.ttc}")
+    @Value("${document.render.font-path:C:/Windows/Fonts/simfang.ttf}")
     private String preferredPath;
 
     /** 在给定文档里加载一个可用的中文字体；失败返回 null */

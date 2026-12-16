@@ -30,6 +30,11 @@ public class PdfLayoutRenderer {
 
     private static final float MIN_FONT_SIZE = 6f;
 
+    /** 行首禁则：收尾/点号/后引号不能出现在一行开头 */
+    private static final String NO_LINE_START = "，。、；：！？）》】」』”’…·%";
+    /** 行尾禁则：开头符不能留在一行末尾 */
+    private static final String NO_LINE_END = "（《【「『“‘";
+
     private final CjkFontLoader fontLoader;
 
     /** 一个待绘制的框 */
@@ -140,37 +145,63 @@ public class PdfLayoutRenderer {
         }
     }
 
-    /** 按宽度贪心折行：中文按字断，西文尽量在空格处断 */
-    private List<String> wrap(PDFont font, String text, float size, float maxWidth, int limit) {
+    /**
+     * 按宽度贪心折行：中文按字断，西文尽量在空格处断；
+     * 同时应用标点禁则——收尾标点不落行首（必要时允许轻微超宽带回上一行），
+     * 开头符不落行尾（挪到下一行）。
+     */
+    List<String> wrap(PDFont font, String text, float size, float maxWidth, int limit) {
         List<String> lines = new ArrayList<>();
         for (String paragraph : text.split("\n", -1)) {
-            StringBuilder current = new StringBuilder();
-            for (int i = 0; i < paragraph.length(); i++) {
-                char c = paragraph.charAt(i);
-                current.append(c);
-                if (widthOf(font, current.toString(), size) > maxWidth && current.length() > 1) {
-                    // 回退一个字符，把断点让给下一行
-                    int cut = current.length() - 1;
-                    if (isLatin(c) && cut > 0) {
-                        int space = current.lastIndexOf(" ", cut);
-                        if (space > 0) {
-                            cut = space + 1;
-                        }
-                    }
-                    lines.add(current.substring(0, cut).stripTrailing());
-                    String rest = current.substring(cut);
-                    current = new StringBuilder(rest);
+            String remaining = paragraph;
+            while (true) {
+                int fit = fitLength(font, remaining, size, maxWidth);
+                if (fit >= remaining.length()) {
+                    lines.add(remaining);
                     if (lines.size() > limit) {
                         return lines;
                     }
+                    break;
                 }
-            }
-            lines.add(current.toString());
-            if (lines.size() > limit) {
-                return lines;
+                int cut = fit;
+                // 西文：尽量在空格后断，把整词挪到下一行
+                if (isLatin(remaining.charAt(cut))) {
+                    int space = remaining.substring(0, cut + 1).lastIndexOf(' ');
+                    if (space > 0) {
+                        cut = space + 1;
+                    }
+                }
+                // 行尾禁则：开头符不留在行尾
+                while (cut > 1 && NO_LINE_END.indexOf(remaining.charAt(cut - 1)) >= 0) {
+                    cut--;
+                }
+                // 行首禁则：收尾标点跟着上一行走（允许轻微超宽），不甩到下一行开头
+                while (cut < remaining.length() && NO_LINE_START.indexOf(remaining.charAt(cut)) >= 0) {
+                    cut++;
+                }
+                lines.add(remaining.substring(0, cut).stripTrailing());
+                if (lines.size() > limit) {
+                    return lines;
+                }
+                if (cut >= remaining.length()) {
+                    // 收尾标点被带回后正好吃完整段，不能再多补一个空行
+                    break;
+                }
+                remaining = remaining.substring(cut);
             }
         }
         return lines;
+    }
+
+    /** 返回不超过 maxWidth 的最长前缀长度（至少 1，避免空行）；全部放得下返回文本长度 */
+    private int fitLength(PDFont font, String text, float size, float maxWidth) {
+        int length = text.length();
+        for (int i = 1; i < length; i++) {
+            if (widthOf(font, text.substring(0, i + 1), size) > maxWidth) {
+                return i;
+            }
+        }
+        return length;
     }
 
     /** 超出上限：保留能放下的前 N 行，最后一行末尾加省略号 */
