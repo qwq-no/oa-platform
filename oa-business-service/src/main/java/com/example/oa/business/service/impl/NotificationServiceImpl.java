@@ -13,6 +13,7 @@ import com.example.oa.business.pojo.dto.NotificationPublishDTO;
 import com.example.oa.business.pojo.entity.Notification;
 import com.example.oa.business.pojo.entity.NotificationUser;
 import com.example.oa.business.service.NotificationService;
+import com.example.oa.common.exception.BusinessException;
 import com.example.oa.common.result.Result;
 import com.example.oa.common.utils.TokenUtil;
 import lombok.extern.slf4j.Slf4j;
@@ -115,16 +116,23 @@ public class NotificationServiceImpl implements NotificationService {
     }
 
     @Override
-    public IPage<Notification> list(String userId, int page, int pageSize) {
+    public IPage<Notification> list(String userId, String type, int page, int pageSize) {
         // 全量公告(target_type='all') 或 定向通知且有 notification_user 记录
+        String filter = normalizeType(type);
         Page<Notification> p = new Page<>(page, pageSize);
-        IPage<Notification> result = notificationMapper.selectPage(p,
-                new QueryWrapper<Notification>()
-                        .eq("status", 1)
-                        .and(w -> w.eq("target_type", "all")
-                                .or(sub -> sub.eq("target_type", "specific")
-                                        .exists("SELECT 1 FROM notification_user nu WHERE nu.notification_id = notification.id AND nu.user_id = '" + userId + "'")))
-                        .orderByDesc("publish_time"));
+        QueryWrapper<Notification> qw = new QueryWrapper<Notification>()
+                .eq("status", 1)
+                .and(w -> w.eq("target_type", "all")
+                        .or(sub -> sub.eq("target_type", "specific")
+                                .exists("SELECT 1 FROM notification_user nu WHERE nu.notification_id = notification.id AND nu.user_id = '" + userId + "'")));
+        if ("reminder".equals(filter)) {
+            qw.notIn("type", "notice", "announcement");
+        } else if (filter != null) {
+            qw.eq("type", filter);
+        }
+        // 公告置顶，其余按发布时间倒序（type 是列名，表达式写死，不接受外部输入）
+        qw.orderByDesc("type = 'announcement'").orderByDesc("publish_time");
+        IPage<Notification> result = notificationMapper.selectPage(p, qw);
 
         List<Notification> records = result.getRecords();
         if (records.isEmpty()) return result;
@@ -271,6 +279,21 @@ public class NotificationServiceImpl implements NotificationService {
 
     private static String blankToNull(String value) {
         return (value == null || value.isBlank()) ? null : value;
+    }
+
+    /** 分类归一化：null/空白/all→不筛；notice/announcement/reminder 原样；其它抛业务异常。 */
+    private static String normalizeType(String type) {
+        if (type == null || type.isBlank()) {
+            return null;
+        }
+        String normalized = type.trim().toLowerCase(Locale.ROOT);
+        if ("all".equals(normalized)) {
+            return null;
+        }
+        if ("notice".equals(normalized) || "announcement".equals(normalized) || "reminder".equals(normalized)) {
+            return normalized;
+        }
+        throw new BusinessException("不支持的通知分类");
     }
 
     @Override

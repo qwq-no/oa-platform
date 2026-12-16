@@ -37,9 +37,10 @@ public class NotificationController {
     public Result<IPage<Notification>> list(
             HttpServletRequest request,
             @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "10") int pageSize) {
+            @RequestParam(defaultValue = "10") int pageSize,
+            @RequestParam(required = false) String type) {
         String userId = getUserId(request);
-        return Result.success(notificationService.list(userId, page, pageSize));
+        return Result.success(notificationService.list(userId, type, page, pageSize));
     }
 
     @GetMapping("/unread-count")

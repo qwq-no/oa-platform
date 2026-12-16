@@ -9,6 +9,7 @@ import com.example.oa.business.mapper.NotificationUserMapper;
 import com.example.oa.business.pojo.dto.NotificationPublishDTO;
 import com.example.oa.business.pojo.entity.Notification;
 import com.example.oa.business.pojo.entity.NotificationUser;
+import com.example.oa.common.exception.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -18,11 +19,13 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -107,6 +110,72 @@ class NotificationServiceImplTest {
         assertEquals(0, service.markReadByBiz(" ", "L1"));
         assertEquals(0, service.markReadByBiz("leave_approval", null));
         verify(notificationUserMapper, never()).update(any(), any());
+    }
+
+    @Test
+    void list_notice_filters_type_keeps_visibility_and_pins_announcements() {
+        when(notificationMapper.selectPage(any(), any())).thenAnswer(inv -> inv.getArgument(0));
+
+        service.list("u5", "notice", 1, 10);
+
+        ArgumentCaptor<QueryWrapper<Notification>> captor = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(notificationMapper).selectPage(any(), captor.capture());
+        QueryWrapper<Notification> qw = captor.getValue();
+        String sql = qw.getSqlSegment();
+        assertTrue(sql.contains("status ="), sql);
+        assertTrue(sql.contains("target_type ="), "可见性条件不能丢: " + sql);
+        assertTrue(sql.contains("EXISTS (SELECT 1 FROM notification_user"), "可见性子查询不能丢: " + sql);
+        assertTrue(sql.contains("type = #{"), "类型筛选必须走参数绑定: " + sql);
+        assertTrue(qw.getParamNameValuePairs().containsValue("notice"), "筛选值应进入参数表");
+        assertTrue(sql.contains("ORDER BY"), sql);
+        assertTrue(sql.contains("type = 'announcement' DESC"), "公告必须置顶: " + sql);
+        assertTrue(sql.contains("publish_time DESC"), "其余按发布时间倒序: " + sql);
+    }
+
+    @Test
+    void list_reminder_is_case_insensitive_and_excludes_notice_announcement() {
+        when(notificationMapper.selectPage(any(), any())).thenAnswer(inv -> inv.getArgument(0));
+
+        service.list("u5", "  Reminder ", 1, 10);
+
+        ArgumentCaptor<QueryWrapper<Notification>> captor = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(notificationMapper).selectPage(any(), captor.capture());
+        QueryWrapper<Notification> qw = captor.getValue();
+        String sql = qw.getSqlSegment();
+        assertTrue(sql.contains("type NOT IN"), "reminder 必须排除 notice/announcement: " + sql);
+        assertTrue(qw.getParamNameValuePairs().containsValue("notice"));
+        assertTrue(qw.getParamNameValuePairs().containsValue("announcement"));
+        assertTrue(sql.contains("type = 'announcement' DESC"), sql);
+        assertTrue(sql.contains("publish_time DESC"), sql);
+    }
+
+    @Test
+    void list_all_blank_or_null_does_not_filter_by_type() {
+        when(notificationMapper.selectPage(any(), any())).thenAnswer(inv -> inv.getArgument(0));
+
+        service.list("u5", "all", 1, 10);
+        service.list("u5", "   ", 1, 10);
+        service.list("u5", null, 1, 10);
+
+        ArgumentCaptor<QueryWrapper<Notification>> captor = ArgumentCaptor.forClass(QueryWrapper.class);
+        verify(notificationMapper, times(3)).selectPage(any(), captor.capture());
+        for (QueryWrapper<Notification> qw : captor.getAllValues()) {
+            String sql = qw.getSqlSegment();
+            assertFalse(sql.contains("type NOT IN"), "all/空白不应加排除条件: " + sql);
+            assertFalse(qw.getParamNameValuePairs().containsValue("notice"), "全部时不应有 notice 筛选参数");
+            assertFalse(qw.getParamNameValuePairs().containsValue("announcement"), "全部时不应有 announcement 筛选参数");
+            assertFalse(qw.getParamNameValuePairs().containsValue("reminder"), "全部时不应有 reminder 筛选参数");
+            assertTrue(sql.contains("type = 'announcement' DESC"), "全部时公告仍置顶: " + sql);
+        }
+    }
+
+    @Test
+    void list_unsupported_type_throws_business_exception_without_query() {
+        BusinessException e = assertThrows(BusinessException.class,
+                () -> service.list("u5", "foo", 1, 10));
+
+        assertEquals("不支持的通知分类", e.getMsg());
+        verify(notificationMapper, never()).selectPage(any(), any());
     }
 
     @Test
