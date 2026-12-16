@@ -8,6 +8,7 @@ import { useTable } from '@/composables/useTable'
 import { useUserStore } from '@/stores/user'
 import ProTable from '@/components/ProTable.vue'
 import { notificationBiz } from '@/utils/notificationBiz'
+import { notificationTypeMeta } from '@/utils/notificationType'
 import { approvalHint, leaveTypeText, statusText, statusTagType } from '@/utils/leaveStatus'
 
 const router = useRouter()
@@ -24,8 +25,12 @@ const columns = [
   { prop: 'publishTime', label: '发布时间', width: '170' },
 ]
 
-const { data, loading, pagination, fetch, handleSizeChange, handlePageChange } =
-  useTable(getNotificationList)
+const { data, loading, pagination, searchForm, search, fetch, handleSizeChange, handlePageChange } =
+  useTable(getNotificationList, { defaultSearch: { type: 'all' } })
+
+function handleTypeChange() {
+  search()
+}
 
 async function refreshUnreadBadge() {
   try {
@@ -72,6 +77,7 @@ const detailBiz = computed(() => notificationBiz(detailItem.value, {
   canApprove: canApproveLeave.value,
   leave: leaveInfo.value,
 }))
+const detailTypeMeta = computed(() => notificationTypeMeta(detailItem.value?.type))
 
 function clearLeaveState() {
   leaveToken += 1
@@ -177,6 +183,16 @@ function goMyLeaves() {
       <template #card-header-extra>
         <el-button type="warning" size="small" plain @click="handleMarkAllRead">一键已读</el-button>
       </template>
+      <template #table-header>
+        <div class="type-tabs">
+          <el-radio-group v-model="searchForm.type" aria-label="通知分类" @change="handleTypeChange">
+            <el-radio-button value="all">全部</el-radio-button>
+            <el-radio-button value="announcement">公告</el-radio-button>
+            <el-radio-button value="notice">通知</el-radio-button>
+            <el-radio-button value="reminder">提醒</el-radio-button>
+          </el-radio-group>
+        </div>
+      </template>
       <template #isRead="{ row }">
         <el-tag :type="row.isRead ? 'info' : 'danger'" size="small">
           {{ row.isRead ? '已读' : '未读' }}
@@ -186,8 +202,13 @@ function goMyLeaves() {
         <span :style="{ fontWeight: row.isRead ? 'normal' : 'bold' }">{{ row.title }}</span>
       </template>
       <template #type="{ row }">
-        <el-tag :type="row.type === 'announcement' ? 'warning' : ''" size="small">
-          {{ row.type === 'notice' ? '通知' : row.type === 'announcement' ? '公告' : row.type }}
+        <el-tag
+          :type="notificationTypeMeta(row.type).tagType"
+          :effect="notificationTypeMeta(row.type).effect"
+          :title="notificationTypeMeta(row.type).rawType"
+          size="small"
+        >
+          {{ notificationTypeMeta(row.type).label }}
         </el-tag>
       </template>
       <template #targetInfo="{ row }">
@@ -206,8 +227,13 @@ function goMyLeaves() {
     <el-dialog v-model="detailVisible" title="通知详情" width="600px" top="8vh" @closed="handleDetailClosed">
       <template v-if="detailItem">
         <div style="margin-bottom: 12px">
-          <el-tag :type="detailItem.type === 'announcement' ? 'warning' : ''" size="small">
-            {{ detailItem.type === 'notice' ? '通知' : '公告' }}
+          <el-tag
+            :type="detailTypeMeta.tagType"
+            :effect="detailTypeMeta.effect"
+            :title="detailTypeMeta.rawType"
+            size="small"
+          >
+            {{ detailTypeMeta.label }}
           </el-tag>
           <span style="margin-left: 8px; color: #909399; font-size: 13px">
             {{ detailItem.publisherName }} · {{ detailItem.publishTime }}
@@ -288,6 +314,23 @@ function goMyLeaves() {
 </template>
 
 <style scoped>
+.type-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.type-tabs :deep(.el-radio-group) {
+  display: flex;
+  flex-wrap: wrap;
+}
+@media (max-width: 767px) {
+  .type-tabs :deep(.el-radio-button__inner) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 40px;
+  }
+}
 .biz-panel {
   margin-top: 14px;
   padding: 12px;
