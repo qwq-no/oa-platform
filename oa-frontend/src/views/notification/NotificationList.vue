@@ -1,11 +1,19 @@
 <script setup>
-import { ref, inject } from 'vue'
+import { ref, computed, inject } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getNotificationList, markRead, markAllRead } from '@/api/business/notification'
+import { getNotificationList, getUnreadCount, markRead, markAllRead } from '@/api/business/notification'
+import { approveLeave, getLeaveDetail } from '@/api/business/leave'
 import { useTable } from '@/composables/useTable'
+import { useUserStore } from '@/stores/user'
 import ProTable from '@/components/ProTable.vue'
+import { notificationBiz } from '@/utils/notificationBiz'
+import { approvalHint, leaveTypeText, statusText, statusTagType } from '@/utils/leaveStatus'
 
+const router = useRouter()
+const userStore = useUserStore()
 const updateUnreadBadge = inject('updateUnreadBadge', () => {})
+const canApproveLeave = computed(() => userStore.hasPermission('leave:approve'))
 
 const columns = [
   { prop: 'isRead', label: '状态', width: '70', slot: 'isRead' },
@@ -19,11 +27,20 @@ const columns = [
 const { data, loading, pagination, fetch, handleSizeChange, handlePageChange } =
   useTable(getNotificationList)
 
+async function refreshUnreadBadge() {
+  try {
+    const res = await getUnreadCount()
+    const d = res.data ?? {}
+    updateUnreadBadge(d.total ?? 0, d.notice ?? 0, d.announcement ?? 0)
+  } catch { /* 拦截器已提示；红点由下一次轮询兜底 */ }
+}
+
 async function handleMarkRead(id) {
   try {
     await markRead(id)
     const item = data.value.find((n) => n.id === id)
     if (item) item.isRead = true
+    await refreshUnreadBadge()
   } catch { /* handled */ }
 }
 
@@ -45,9 +62,103 @@ function onRowClick(row) {
 // —— 详情弹窗 ——
 const detailVisible = ref(false)
 const detailItem = ref(null)
+const leaveInfo = ref(null)
+const leaveLoading = ref(false)
+const leaveError = ref(false)
+const approving = ref(false)
+let leaveToken = 0
+
+const detailBiz = computed(() => notificationBiz(detailItem.value, {
+  canApprove: canApproveLeave.value,
+  leave: leaveInfo.value,
+}))
+
+function clearLeaveState() {
+  leaveToken += 1
+  leaveInfo.value = null
+  leaveLoading.value = false
+  leaveError.value = false
+}
+
 function showDetail(row) {
   detailItem.value = row
   detailVisible.value = true
+  loadLeaveInfo()
+}
+
+async function loadLeaveInfo() {
+  clearLeaveState()
+  const biz = detailBiz.value
+  if (biz.kind !== 'leave_approval') return
+  const token = leaveToken
+  const stillSame = () => token === leaveToken
+    && detailItem.value?.bizType === 'leave_approval'
+    && String(detailItem.value?.bizId) === String(biz.bizId)
+  leaveLoading.value = true
+  try {
+    const res = await getLeaveDetail(biz.bizId)
+    if (!stillSame()) return
+    if (!res?.data) {
+      leaveError.value = true
+      return
+    }
+    leaveInfo.value = res.data
+  } catch {
+    if (!stillSame()) return
+    leaveError.value = true
+  } finally {
+    if (stillSame()) leaveLoading.value = false
+  }
+}
+
+function handleDetailClosed() {
+  clearLeaveState()
+  detailItem.value = null
+}
+
+async function reloadAfterApproval() {
+  await Promise.allSettled([loadLeaveInfo(), fetch(), refreshUnreadBadge()])
+}
+
+async function handleApproval(approved) {
+  const biz = detailBiz.value
+  if (biz.kind !== 'leave_approval' || !biz.showApproval) return
+  const leave = leaveInfo.value
+  const action = approved ? '同意' : '拒绝'
+  const who = leave?.employeeName || '-'
+  let comment = ''
+  try {
+    const res = await ElMessageBox.prompt(
+      `${approvalHint(leave)}请输入${action}「${who}」的请假意见`,
+      `${action}请假申请`,
+      { inputType: 'textarea', inputPlaceholder: '可选' },
+    )
+    comment = res?.value ?? ''
+  } catch {
+    return
+  }
+  if (approving.value) return
+  approving.value = true
+  try {
+    await approveLeave(biz.bizId, { approved, comment: comment || undefined })
+    ElMessage.success(`已${action}`)
+    await reloadAfterApproval()
+  } catch {
+    // 拦截器已提示；重新拉摘要与列表，让状态/已读跟后端一致
+    await reloadAfterApproval()
+  } finally {
+    approving.value = false
+  }
+}
+
+function goApproval() {
+  detailVisible.value = false
+  router.push('/leave/approval')
+}
+
+function goMyLeaves() {
+  detailVisible.value = false
+  router.push('/leave/my')
 }
 </script>
 
@@ -92,7 +203,7 @@ function showDetail(row) {
     </ProTable>
 
     <!-- 详情弹窗 -->
-    <el-dialog v-model="detailVisible" title="通知详情" width="600px" top="8vh">
+    <el-dialog v-model="detailVisible" title="通知详情" width="600px" top="8vh" @closed="handleDetailClosed">
       <template v-if="detailItem">
         <div style="margin-bottom: 12px">
           <el-tag :type="detailItem.type === 'announcement' ? 'warning' : ''" size="small">
@@ -106,7 +217,128 @@ function showDetail(row) {
         <div style="padding: 16px; background: #f5f7fa; border-radius: 6px; white-space: pre-wrap; line-height: 1.8; color: #303133">
           {{ detailItem.content }}
         </div>
+
+        <div v-if="detailBiz.kind === 'leave_approval'" class="biz-panel">
+          <div class="biz-title">关联请假单</div>
+          <div v-if="leaveLoading" class="biz-state">请假单信息加载中…</div>
+          <div v-else-if="leaveError" class="biz-state biz-error">
+            请假单信息获取失败，可去请假审批页查看
+          </div>
+          <template v-else-if="leaveInfo">
+            <div class="summary-row">
+              <span class="summary-label">申请人</span>
+              <span class="summary-value">{{ leaveInfo.employeeName || '-' }}</span>
+            </div>
+            <div class="summary-row">
+              <span class="summary-label">部门</span>
+              <span class="summary-value">{{ leaveInfo.departmentName || '-' }}</span>
+            </div>
+            <div class="summary-row">
+              <span class="summary-label">类型</span>
+              <span class="summary-value">{{ leaveTypeText(leaveInfo.leaveType) }}</span>
+            </div>
+            <div class="summary-row">
+              <span class="summary-label">起止日期</span>
+              <span class="summary-value">{{ leaveInfo.startDate || '-' }} 至 {{ leaveInfo.endDate || '-' }}</span>
+            </div>
+            <div class="summary-row">
+              <span class="summary-label">天数</span>
+              <span class="summary-value">共 {{ leaveInfo.durationDays ?? '-' }} 天</span>
+            </div>
+            <div class="summary-row">
+              <span class="summary-label">状态</span>
+              <span class="summary-value">
+                <el-tag :type="statusTagType(leaveInfo.status)" size="small">
+                  {{ statusText(leaveInfo.status) }}
+                </el-tag>
+              </span>
+            </div>
+            <div class="summary-row">
+              <span class="summary-label">事由</span>
+              <span class="summary-value">{{ leaveInfo.reason || '-' }}</span>
+            </div>
+          </template>
+          <div class="detail-actions">
+            <el-button
+              v-if="detailBiz.showApproval"
+              type="success" size="small" :disabled="approving"
+              @click="handleApproval(true)"
+            >
+              同意
+            </el-button>
+            <el-button
+              v-if="detailBiz.showApproval"
+              type="danger" size="small" :disabled="approving"
+              @click="handleApproval(false)"
+            >
+              拒绝
+            </el-button>
+            <el-button type="primary" link @click="goApproval">去请假审批</el-button>
+          </div>
+        </div>
+
+        <div v-else-if="detailBiz.kind === 'leave_result'" class="biz-panel biz-result">
+          <div class="detail-actions">
+            <el-button type="primary" @click="goMyLeaves">查看我的请假</el-button>
+          </div>
+        </div>
       </template>
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.biz-panel {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid #e4e7ed;
+  border-radius: 6px;
+  background: #fff;
+}
+.biz-title {
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #606266;
+}
+.biz-state {
+  font-size: 13px;
+  line-height: 1.6;
+  color: #909399;
+}
+.biz-error {
+  color: #e6a23c;
+}
+.summary-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.summary-label {
+  flex: 0 0 60px;
+  color: #909399;
+}
+.summary-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: #303133;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed #e4e7ed;
+}
+.biz-result .detail-actions {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+</style>
