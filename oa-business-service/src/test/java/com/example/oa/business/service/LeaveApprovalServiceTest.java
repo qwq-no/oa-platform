@@ -194,6 +194,8 @@ class LeaveApprovalServiceTest {
         ArgumentCaptor<NotificationPublishDTO> captor = ArgumentCaptor.forClass(NotificationPublishDTO.class);
         verify(notificationService).publish(eq("e5"), captor.capture());
         assertEquals("请假待审批", captor.getValue().getTitle());
+        assertEquals("leave_approval", captor.getValue().getBizType());
+        assertEquals("L1", captor.getValue().getBizId());
         assertEquals(List.of("u5m", "u4"), captor.getValue().getTargetUserIds());
         assertTrue(captor.getValue().getContent().contains("第 1 级「部门负责人」"));
     }

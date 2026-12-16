@@ -76,6 +76,8 @@ public class LeaveApprovedListener {
         dto.setTitle("请假审批通过");
         dto.setContent(contentOf(event));
         dto.setType("notice");
+        dto.setBizType("leave_result");
+        dto.setBizId(event.leaveId());
         dto.setTargetType("specific");
         dto.setTargetMode("subordinates");
         dto.setTargetUserIds(List.of(userId));

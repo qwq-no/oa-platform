@@ -13,12 +13,14 @@ import com.example.oa.business.pojo.entity.LeaveRequest;
 import com.example.oa.business.service.LeaveApprovalService;
 import com.example.oa.business.service.LeaveBalanceService;
 import com.example.oa.business.service.LeaveLifecycleService;
+import com.example.oa.business.service.NotificationService;
 import com.example.oa.common.exception.BusinessException;
 import com.example.oa.common.exception.PermissionDeniedException;
 import com.example.oa.common.result.Result;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -35,6 +37,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -49,6 +53,7 @@ class LeaveServiceImplTest {
     private LeaveBalanceService balanceService;
     private LeaveLifecycleService lifecycleService;
     private LeaveApprovalService approvalService;
+    private NotificationService notificationService;
     private LeaveServiceImpl service;
 
     @BeforeEach
@@ -59,9 +64,11 @@ class LeaveServiceImplTest {
         balanceService = mock(LeaveBalanceService.class);
         lifecycleService = mock(LeaveLifecycleService.class);
         approvalService = mock(LeaveApprovalService.class);
+        notificationService = mock(NotificationService.class);
         service = new LeaveServiceImpl(mapper, employeeFeignClient, departmentFeignClient,
                 balanceService, lifecycleService, approvalService,
-                new com.example.oa.business.support.DataScopeService(employeeFeignClient, departmentFeignClient));
+                new com.example.oa.business.support.DataScopeService(employeeFeignClient, departmentFeignClient),
+                notificationService);
 
         EmployeeInternalDTO self = new EmployeeInternalDTO();
         self.setId("E1");
@@ -261,6 +268,7 @@ class LeaveServiceImplTest {
                 argThat(d -> d.compareTo(new BigDecimal("5")) == 0));
         verify(lifecycleService).log("L1", "pending", "approved", "M1", "manager", "ok");
         verify(lifecycleService).emitApproved(pending, "M1");
+        verify(notificationService).markReadByBiz("leave_approval", "L1");
     }
 
     @Test
@@ -273,6 +281,22 @@ class LeaveServiceImplTest {
         verify(balanceService, never()).deduct(anyString(), anyString(), anyInt(), any());
         verify(lifecycleService, never()).emitApproved(any(), anyString());
         verify(lifecycleService).log("L1", "pending", "rejected", "M1", "manager", "ok");
+        verify(notificationService).markReadByBiz("leave_approval", "L1");
+    }
+
+    @Test
+    void approve_mark_notices_failure_does_not_block_approval() {
+        LeaveRequest pending = leave("L1", "annual", "2026-12-01", "2026-12-05", "pending", 5);
+        when(mapper.selectById("L1")).thenReturn(pending);
+        when(mapper.transitionApproval("L1", "pending", "approved", "M1", "ok")).thenReturn(1);
+        doThrow(new RuntimeException("通知已读失败"))
+                .when(notificationService).markReadByBiz(anyString(), anyString());
+
+        service.approve("L1", "M1", "manager", approveDto(true));
+
+        verify(balanceService).deduct(eq("E1"), eq("annual"), eq(2026),
+                argThat(d -> d.compareTo(new BigDecimal("5")) == 0));
+        verify(lifecycleService).emitApproved(pending, "M1");
     }
 
     @Test
@@ -296,6 +320,19 @@ class LeaveServiceImplTest {
         service.cancel("L1", "E1", "employee", "不请了");
 
         verify(balanceService, never()).refund(anyString(), anyString(), anyInt(), any());
+        verify(lifecycleService).log("L1", "pending", "cancelled", "E1", "employee", "不请了");
+        verify(notificationService).markReadByBiz("leave_approval", "L1");
+    }
+
+    @Test
+    void cancel_mark_notices_failure_does_not_block_cancel() {
+        when(mapper.selectById("L1")).thenReturn(leave("L1", "annual", "2026-12-01", "2026-12-05", "pending", 5));
+        when(mapper.transitionCancel("L1", "pending")).thenReturn(1);
+        doThrow(new RuntimeException("通知已读失败"))
+                .when(notificationService).markReadByBiz(anyString(), anyString());
+
+        service.cancel("L1", "E1", "employee", "不请了");
+
         verify(lifecycleService).log("L1", "pending", "cancelled", "E1", "employee", "不请了");
     }
 
@@ -386,7 +423,10 @@ class LeaveServiceImplTest {
         verify(mapper, never()).transitionFinalApproval(anyString(), anyInt(), anyString(), anyString());
         verify(balanceService, never()).deduct(anyString(), anyString(), anyInt(), any());
         verify(lifecycleService, never()).emitApproved(any(), anyString());
-        verify(approvalService).notifyStep(pending, second);
+        // B109：先作废旧通知、再发下一级通知，否则下一级会被一起标成已读
+        InOrder order = inOrder(notificationService, approvalService);
+        order.verify(notificationService).markReadByBiz("leave_approval", "L1");
+        order.verify(approvalService).notifyStep(pending, second);
         verify(lifecycleService, never()).log(anyString(), anyString(), anyString(), anyString(), anyString(), any());
     }
 
@@ -406,6 +446,7 @@ class LeaveServiceImplTest {
                 argThat(d -> d.compareTo(new BigDecimal("5")) == 0));
         verify(lifecycleService).log("L1", "pending", "approved", "M1", "manager", "ok");
         verify(lifecycleService).emitApproved(pending, "M1");
+        verify(notificationService).markReadByBiz("leave_approval", "L1");
         verify(mapper, never()).advanceLevel(anyString(), anyInt());
     }
 
@@ -468,6 +509,7 @@ class LeaveServiceImplTest {
         verify(balanceService, never()).deduct(anyString(), anyString(), anyInt(), any());
         verify(lifecycleService, never()).emitApproved(any(), anyString());
         verify(lifecycleService).log("L1", "pending", "rejected", "M1", "manager", "ok");
+        verify(notificationService).markReadByBiz("leave_approval", "L1");
     }
 
     @Test
@@ -480,6 +522,7 @@ class LeaveServiceImplTest {
 
         verify(approvalService).cancelFrom("L1", 2);
         verify(balanceService, never()).refund(anyString(), anyString(), anyInt(), any());
+        verify(notificationService).markReadByBiz("leave_approval", "L1");
     }
 
     @Test

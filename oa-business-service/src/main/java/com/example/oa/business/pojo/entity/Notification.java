@@ -14,6 +14,8 @@ public class Notification {
     private String title;
     private String content;
     private String type;
+    private String bizType;      // 业务关联类型："leave_approval" | "leave_result" | null
+    private String bizId;        // 业务单 id（请假单 id）
     private String targetType;   // "all" | "specific"
     private String targetInfo;   // 目标描述
     private String publisherId;

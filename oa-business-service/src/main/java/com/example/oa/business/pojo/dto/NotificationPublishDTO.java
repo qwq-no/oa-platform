@@ -9,6 +9,8 @@ public class NotificationPublishDTO {
     private String title;
     private String content;
     private String type;           // "notice" | "announcement"
+    private String bizType;        // 业务关联类型："leave_approval" | "leave_result" | null
+    private String bizId;          // 业务单 id（请假单 id）
 
     // 定向推送字段（仅 notice 使用）
     private String targetType;     // "all" | "specific"

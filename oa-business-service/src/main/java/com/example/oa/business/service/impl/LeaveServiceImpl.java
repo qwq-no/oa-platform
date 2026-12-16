@@ -17,6 +17,7 @@ import com.example.oa.business.service.LeaveApprovalService;
 import com.example.oa.business.service.LeaveBalanceService;
 import com.example.oa.business.service.LeaveLifecycleService;
 import com.example.oa.business.service.LeaveService;
+import com.example.oa.business.service.NotificationService;
 import com.example.oa.business.support.DataScopeService;
 import com.example.oa.business.support.LeaveStateMachine;
 import com.example.oa.common.exception.BusinessException;
@@ -53,6 +54,7 @@ public class LeaveServiceImpl implements LeaveService {
     private final LeaveLifecycleService leaveLifecycleService;
     private final LeaveApprovalService leaveApprovalService;
     private final DataScopeService dataScopeService;
+    private final NotificationService notificationService;
 
     public LeaveServiceImpl(LeaveRequestMapper leaveRequestMapper,
                             EmployeeFeignClient employeeFeignClient,
@@ -60,7 +62,8 @@ public class LeaveServiceImpl implements LeaveService {
                             LeaveBalanceService leaveBalanceService,
                             LeaveLifecycleService leaveLifecycleService,
                             LeaveApprovalService leaveApprovalService,
-                            DataScopeService dataScopeService) {
+                            DataScopeService dataScopeService,
+                            NotificationService notificationService) {
         this.leaveRequestMapper = leaveRequestMapper;
         this.employeeFeignClient = employeeFeignClient;
         this.departmentFeignClient = departmentFeignClient;
@@ -68,6 +71,7 @@ public class LeaveServiceImpl implements LeaveService {
         this.leaveLifecycleService = leaveLifecycleService;
         this.leaveApprovalService = leaveApprovalService;
         this.dataScopeService = dataScopeService;
+        this.notificationService = notificationService;
     }
 
     @Override
@@ -275,6 +279,7 @@ public class LeaveServiceImpl implements LeaveService {
             leaveLifecycleService.emitApproved(leave, approverEmployeeId);
         }
 
+        markApprovalNoticesRead(leaveId);
         log.info("请假审批（历史单）: leaveId={}, result={}, approverId={}", leaveId, toStatus, approverEmployeeId);
     }
 
@@ -314,6 +319,7 @@ public class LeaveServiceImpl implements LeaveService {
             }
             leaveLifecycleService.log(leaveId, LeaveStateMachine.PENDING, LeaveStateMachine.REJECTED,
                     approverEmployeeId, operatorRole, dto.getComment());
+            markApprovalNoticesRead(leaveId);
             log.info("请假审批（链）驳回: leaveId={}, level={}/{}, approverId={}",
                     leaveId, level, total, approverEmployeeId);
             return;
@@ -327,6 +333,8 @@ public class LeaveServiceImpl implements LeaveService {
             if (!leaveApprovalService.activate(leaveId, level + 1)) {
                 throw new BusinessException("该单状态已变更，请刷新重试");
             }
+            // 先作废当前级及同单旧待审批通知，再发下一级通知（顺序不能反，否则会把下一级通知也标成已读）
+            markApprovalNoticesRead(leaveId);
             LeaveApprovalStep next = leaveApprovalService.currentStep(leaveId, level + 1);
             if (next != null) {
                 leaveApprovalService.notifyStep(leave, next);
@@ -348,6 +356,7 @@ public class LeaveServiceImpl implements LeaveService {
         leaveLifecycleService.log(leaveId, LeaveStateMachine.PENDING, LeaveStateMachine.APPROVED,
                 approverEmployeeId, operatorRole, dto.getComment());
         leaveLifecycleService.emitApproved(leave, approverEmployeeId);
+        markApprovalNoticesRead(leaveId);
         log.info("请假审批（链）终审通过: leaveId={}, level={}/{}, approverId={}, 扣额度={}",
                 leaveId, level, total, approverEmployeeId,
                 ANNUAL.equals(leave.getLeaveType()) ? leave.getDurationDays() : 0);
@@ -383,7 +392,17 @@ public class LeaveServiceImpl implements LeaveService {
         }
 
         leaveLifecycleService.log(leaveId, fromStatus, LeaveStateMachine.CANCELLED, employeeId, operatorRole, reason);
+        markApprovalNoticesRead(leaveId);
         log.info("请假撤回: leaveId={}, from={}, employeeId={}", leaveId, fromStatus, employeeId);
+    }
+
+    /** B109：本单的待审批通知在审批/撤回成功后自动已读；失败只 warn，不能影响单据状态。 */
+    private void markApprovalNoticesRead(String leaveId) {
+        try {
+            notificationService.markReadByBiz("leave_approval", leaveId);
+        } catch (Exception e) {
+            log.warn("标记请假待审批通知已读失败（不影响审批）: leaveId={}, msg={}", leaveId, e.getMessage());
+        }
     }
 
     @Override

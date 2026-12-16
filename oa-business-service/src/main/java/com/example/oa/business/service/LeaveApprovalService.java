@@ -304,6 +304,8 @@ public class LeaveApprovalService {
             dto.setContent(String.format("你有一张请假单待审批（第 %d 级「%s」）：%s ~ %s，共 %s 天。",
                     level, label, leave.getStartDate(), leave.getEndDate(), plainDays(leave.getDurationDays())));
             dto.setType("notice");
+            dto.setBizType("leave_approval");
+            dto.setBizId(leave.getId());
             dto.setTargetType("specific");
             dto.setTargetMode("subordinates");
             dto.setTargetUserIds(new ArrayList<>(userIds));

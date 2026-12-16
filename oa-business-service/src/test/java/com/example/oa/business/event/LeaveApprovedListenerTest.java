@@ -70,6 +70,8 @@ class LeaveApprovedListenerTest {
         verify(notificationService).publish(eq("M1"), captor.capture());
         NotificationPublishDTO dto = captor.getValue();
         assertEquals("specific", dto.getTargetType());
+        assertEquals("leave_result", dto.getBizType());
+        assertEquals("L1", dto.getBizId());
         assertEquals(1, dto.getTargetUserIds().size());
         assertEquals("u-1", dto.getTargetUserIds().get(0));
         assertTrue(dto.getContent().contains("年假"), dto.getContent());

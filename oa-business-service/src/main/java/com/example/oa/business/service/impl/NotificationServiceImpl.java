@@ -1,6 +1,7 @@
 package com.example.oa.business.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.example.oa.business.feign.DepartmentFeignClient;
@@ -58,6 +59,8 @@ public class NotificationServiceImpl implements NotificationService {
         n.setTitle(dto.getTitle());
         n.setContent(dto.getContent());
         n.setType(dto.getType() != null ? dto.getType() : "notice");
+        n.setBizType(blankToNull(dto.getBizType()));
+        n.setBizId(blankToNull(dto.getBizId()));
         n.setTargetType(dto.getTargetType() != null ? dto.getTargetType() : "all");
         n.setTargetInfo(dto.getTargetInfo());
         n.setPublisherId(publisherId);
@@ -244,6 +247,30 @@ public class NotificationServiceImpl implements NotificationService {
         }
 
         log.info("一键已读: userId={}, 定向通知已更新 + 公告标记={}条", userId, unreadAnnouncements.size());
+    }
+
+    @Override
+    @Transactional
+    public int markReadByBiz(String bizType, String bizId) {
+        if (bizType == null || bizType.isBlank() || bizId == null || bizId.isBlank()) {
+            return 0;
+        }
+        String now = LocalDateTime.now().format(DB_DT);
+        // 参数绑定，不拼 SQL；UPDATE notification_user ... WHERE notification_id IN (...)
+        int rows = notificationUserMapper.update(null,
+                new UpdateWrapper<NotificationUser>()
+                        .eq("is_read", 0)
+                        // MyBatis-Plus 3.5.16 的 inSql 不带参数重载，这里用 apply 做参数绑定，不拼字符串
+                        .apply("notification_id IN (SELECT id FROM notification WHERE biz_type = {0} AND biz_id = {1})",
+                                bizType, bizId)
+                        .set("is_read", 1)
+                        .set("read_at", now));
+        log.info("按业务单标记通知已读: bizType={}, bizId={}, rows={}", bizType, bizId, rows);
+        return rows;
+    }
+
+    private static String blankToNull(String value) {
+        return (value == null || value.isBlank()) ? null : value;
     }
 
     @Override
