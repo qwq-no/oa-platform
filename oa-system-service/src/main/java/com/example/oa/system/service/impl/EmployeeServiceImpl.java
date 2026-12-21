@@ -20,6 +20,7 @@ import com.example.oa.system.pojo.entity.SysRole;
 import com.example.oa.system.pojo.entity.SysUser;
 import com.example.oa.system.pojo.entity.SysUserRole;
 import com.example.oa.system.pojo.vo.EmployeeVO;
+import com.example.oa.system.pojo.vo.RoleOptionVO;
 import com.example.oa.system.service.EmployeeService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -32,7 +33,9 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -67,10 +70,32 @@ public class EmployeeServiceImpl implements EmployeeService {
     }
 
     @Override
-    public IPage<EmployeeVO> page(EmployeePageDTO dto) {
+    public IPage<EmployeeVO> page(EmployeePageDTO dto, String currentEmployeeId) {
+        String relation = normalizeRelation(dto.getRelation());
+        List<String> relationIds = null;
+        if (relation != null) {
+            if (currentEmployeeId == null || currentEmployeeId.isBlank()) {
+                return new Page<>(dto.getPage(), dto.getPageSize(), 0);
+            }
+            Set<String> ids = new LinkedHashSet<>();
+            if ("superior".equals(relation)) {
+                collectAllSuperiorIds(currentEmployeeId, ids, new HashSet<>());
+            } else {
+                List<String> subordinateIds = new ArrayList<>();
+                collectAllSubordinateIds(currentEmployeeId, subordinateIds, new HashSet<>());
+                ids.addAll(subordinateIds);
+                ids.remove(currentEmployeeId);
+            }
+            if (ids.isEmpty()) {
+                return new Page<>(dto.getPage(), dto.getPageSize(), 0);
+            }
+            relationIds = new ArrayList<>(ids);
+        }
+
         Page<?> page = new Page<>(dto.getPage(), dto.getPageSize());
         IPage<EmployeeVO> result = employeeMapper.selectPageWithDept(
-                page, dto.getKeyword(), dto.getDepartmentId(), dto.getStatus());
+                page, dto.getKeyword(), dto.getDepartmentId(), dto.getStatus(),
+                dto.getRoleId(), relationIds);
 
         // 填充每个员工的角色名称
         for (EmployeeVO vo : result.getRecords()) {
@@ -89,6 +114,29 @@ public class EmployeeServiceImpl implements EmployeeService {
         }
 
         return result;
+    }
+
+    @Override
+    public List<RoleOptionVO> roleOptions() {
+        List<SysRole> roles = roleMapper.selectList(
+                new QueryWrapper<SysRole>().eq("status", 1).orderByAsc("created_at"));
+        List<RoleOptionVO> options = new ArrayList<>();
+        for (SysRole role : roles) {
+            if (role.getStatus() == null || role.getStatus() != 1) continue;
+            RoleOptionVO option = new RoleOptionVO();
+            option.setId(role.getId());
+            option.setName(role.getName());
+            options.add(option);
+        }
+        return options;
+    }
+
+    private String normalizeRelation(String relation) {
+        if (relation == null || relation.isBlank()) return null;
+        String value = relation.trim().toLowerCase(Locale.ROOT);
+        if ("all".equals(value)) return null;
+        if ("superior".equals(value) || "subordinate".equals(value)) return value;
+        throw new BusinessException("不支持的员工关系筛选");
     }
 
     @Override
@@ -344,8 +392,24 @@ public class EmployeeServiceImpl implements EmployeeService {
         List<EmployeeReportRelation> direct = reportRelationMapper.selectList(
                 new QueryWrapper<EmployeeReportRelation>().eq("superior_id", superiorId));
         for (EmployeeReportRelation r : direct) {
-            result.add(r.getSubordinateId());
-            collectAllSubordinateIds(r.getSubordinateId(), result, visited);
+            String subordinateId = r.getSubordinateId();
+            if (subordinateId != null && !visited.contains(subordinateId)) {
+                result.add(subordinateId);
+                collectAllSubordinateIds(subordinateId, result, visited);
+            }
+        }
+    }
+
+    private void collectAllSuperiorIds(String subordinateId, Set<String> result, Set<String> visited) {
+        if (!visited.add(subordinateId)) return; // 防循环
+        List<EmployeeReportRelation> direct = reportRelationMapper.selectList(
+                new QueryWrapper<EmployeeReportRelation>().eq("subordinate_id", subordinateId));
+        for (EmployeeReportRelation r : direct) {
+            String superiorId = r.getSuperiorId();
+            if (superiorId != null && !visited.contains(superiorId)) {
+                result.add(superiorId);
+                collectAllSuperiorIds(superiorId, result, visited);
+            }
         }
     }
 

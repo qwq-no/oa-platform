@@ -7,6 +7,7 @@ import com.example.oa.common.result.Result;
 import com.example.oa.system.pojo.dto.EmployeePageDTO;
 import com.example.oa.system.pojo.dto.EmployeeSaveDTO;
 import com.example.oa.system.pojo.vo.EmployeeVO;
+import com.example.oa.system.pojo.vo.RoleOptionVO;
 import com.example.oa.system.service.EmployeeService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.*;
@@ -28,9 +29,15 @@ public class EmployeeController {
 
     @GetMapping
     @RequirePermission("employee:list")
-    public Result<IPage<EmployeeVO>> page(EmployeePageDTO dto) {
+    public Result<IPage<EmployeeVO>> page(EmployeePageDTO dto, HttpServletRequest request) {
         log.info("Received request to list employees with parameters: {}", dto);
-        return Result.success(employeeService.page(dto));
+        return Result.success(employeeService.page(dto, currentEmployeeId(request)));
+    }
+
+    @GetMapping("/role-options")
+    @RequirePermission("employee:list")
+    public Result<List<RoleOptionVO>> roleOptions() {
+        return Result.success(employeeService.roleOptions());
     }
 
     @GetMapping("/{id}")
@@ -69,14 +76,19 @@ public class EmployeeController {
     @GetMapping("/subordinates")
     @RequirePermission("notification:publish")
     public Result<List<EmployeeVO>> getSubordinates(HttpServletRequest request) {
+        String employeeId = currentEmployeeId(request);
+        if (employeeId == null) {
+            return Result.success(List.of());
+        }
+        return Result.success(employeeService.getSubordinateTree(employeeId));
+    }
+
+    private String currentEmployeeId(HttpServletRequest request) {
         String employeeId = request.getHeader("X-Employee-Id");
         if (employeeId == null || employeeId.isBlank()) {
             Object attr = request.getAttribute("employeeId");
             if (attr != null) employeeId = attr.toString();
         }
-        if (employeeId == null || employeeId.isBlank()) {
-            return Result.success(List.of());
-        }
-        return Result.success(employeeService.getSubordinateTree(employeeId));
+        return employeeId == null || employeeId.isBlank() ? null : employeeId;
     }
 }

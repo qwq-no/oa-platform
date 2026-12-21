@@ -8,6 +8,8 @@ import com.example.oa.system.pojo.vo.EmployeeVO;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.util.List;
+
 @Mapper
 public interface EmployeeMapper extends BaseMapper<SysEmployee> {
 
@@ -17,7 +19,9 @@ public interface EmployeeMapper extends BaseMapper<SysEmployee> {
     IPage<EmployeeVO> selectPageWithDept(Page<?> page,
                                          @Param("keyword") String keyword,
                                          @Param("departmentId") String departmentId,
-                                         @Param("status") Integer status);
+                                         @Param("status") Integer status,
+                                         @Param("roleId") String roleId,
+                                         @Param("relationIds") List<String> relationIds);
 
     /**
      * 按 ID 查询员工，关联部门名称

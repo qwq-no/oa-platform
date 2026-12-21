@@ -4,12 +4,16 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.example.oa.system.pojo.dto.EmployeePageDTO;
 import com.example.oa.system.pojo.dto.EmployeeSaveDTO;
 import com.example.oa.system.pojo.vo.EmployeeVO;
+import com.example.oa.system.pojo.vo.RoleOptionVO;
 
 import java.util.List;
 import java.util.Map;
 
 public interface EmployeeService {
-    IPage<EmployeeVO> page(EmployeePageDTO dto);
+    IPage<EmployeeVO> page(EmployeePageDTO dto, String currentEmployeeId);
+
+    /** B117：员工列表角色筛选下拉，只返回启用角色（id/name） */
+    List<RoleOptionVO> roleOptions();
     EmployeeVO getById(String id);
     Map<String, String> create(EmployeeSaveDTO dto);
     void update(String id, EmployeeSaveDTO dto);

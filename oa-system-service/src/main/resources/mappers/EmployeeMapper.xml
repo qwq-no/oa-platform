@@ -42,6 +42,18 @@
             <if test="status != null">
                 AND e.status = #{status}
             </if>
+            <if test="roleId != null and roleId != ''">
+                AND EXISTS (
+                    SELECT 1 FROM sys_user_role ur
+                    WHERE ur.user_id = e.user_id AND ur.role_id = #{roleId}
+                )
+            </if>
+            <if test="relationIds != null and relationIds.size() > 0">
+                AND e.id IN
+                <foreach collection="relationIds" item="rid" open="(" separator="," close=")">
+                    #{rid}
+                </foreach>
+            </if>
         </where>
         ORDER BY e.status DESC, e.updated_at DESC, e.id DESC
     </select>
