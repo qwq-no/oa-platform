@@ -4,6 +4,10 @@ export function getEmployeeList(params) {
   return request({ url: '/employees', method: 'get', params })
 }
 
+export function getEmployeeRoleOptions() {
+  return request({ url: '/employees/role-options', method: 'get' })
+}
+
 export function getEmployeeById(id) {
   return request({ url: `/employees/${id}`, method: 'get' })
 }

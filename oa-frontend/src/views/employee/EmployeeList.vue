@@ -4,9 +4,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import ProTable from '@/components/ProTable.vue'
 import { useTable } from '@/composables/useTable'
 import { useDialog } from '@/composables/useDialog'
-import { getEmployeeList, getEmployeeById, createEmployee, updateEmployee, deleteEmployee } from '@/api/system/employee'
+import {
+  getEmployeeList, getEmployeeRoleOptions, getEmployeeById,
+  createEmployee, updateEmployee, deleteEmployee,
+} from '@/api/system/employee'
 import { getDepartmentTree } from '@/api/system/department'
 import { getRoleList } from '@/api/system/role'
+import { EMPLOYEE_RELATION_OPTIONS } from '@/utils/employeeFilters'
 import { useUserStore } from '@/stores/user'
 
 // —— 选项数据 ——
@@ -14,6 +18,7 @@ const userStore = useUserStore()
 const canListRoles = computed(() => userStore.hasPermission('role:list'))
 const deptOptions = ref([])
 const roleOptions = ref([])
+const filterRoleOptions = ref([])
 const employeeOptions = ref([])
 
 function flattenDeptTree(tree, prefix = '') {
@@ -27,7 +32,7 @@ function flattenDeptTree(tree, prefix = '') {
 
 // —— 列表 ——
 const { data, loading, pagination, searchForm, fetch, search, reset, handleSizeChange, handlePageChange } =
-  useTable(getEmployeeList, { defaultSearch: { keyword: '', departmentId: '' } })
+  useTable(getEmployeeList, { defaultSearch: { keyword: '', departmentId: '', roleId: '', relation: '' } })
 
 // —— 弹窗 ——
 const formDefaults = {
@@ -103,13 +108,15 @@ const columns = [
 ]
 
 async function fetchOptions() {
-  const [deptRes, roleRes, empRes] = await Promise.all([
+  const [deptRes, roleRes, filterRoleRes, empRes] = await Promise.all([
     getDepartmentTree().catch(() => ({ data: [] })),
     canListRoles.value ? getRoleList().catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+    getEmployeeRoleOptions().catch(() => ({ data: [] })),
     getEmployeeList({ page: 1, pageSize: 999, status: 1 }).catch(() => ({ data: { records: [] } })),
   ])
   deptOptions.value = flattenDeptTree(deptRes.data)
   roleOptions.value = (roleRes.data || []).map((r) => ({ id: r.id, name: r.name }))
+  filterRoleOptions.value = (filterRoleRes.data || []).map((r) => ({ id: r.id, name: r.name }))
   employeeOptions.value = (empRes.data?.records || []).map((e) => ({ id: e.id, employeeNo: e.employeeNo, realName: e.realName }))
 }
 
@@ -147,6 +154,33 @@ onMounted(fetchOptions)
       <el-form-item label="部门">
         <el-select v-model="searchForm.departmentId" placeholder="全部" clearable style="width: 180px">
           <el-option v-for="d in deptOptions" :key="d.id" :label="d.name" :value="d.id" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="角色">
+        <el-select
+          v-model="searchForm.roleId"
+          placeholder="全部"
+          clearable
+          style="width: 180px"
+          @change="search"
+        >
+          <el-option v-for="r in filterRoleOptions" :key="r.id" :label="r.name" :value="r.id" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="关系">
+        <el-select
+          v-model="searchForm.relation"
+          placeholder="全部"
+          clearable
+          style="width: 180px"
+          @change="search"
+        >
+          <el-option
+            v-for="option in EMPLOYEE_RELATION_OPTIONS"
+            :key="option.value"
+            :label="option.label"
+            :value="option.value"
+          />
         </el-select>
       </el-form-item>
     </template>
