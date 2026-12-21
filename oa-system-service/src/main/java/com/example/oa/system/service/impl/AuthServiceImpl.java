@@ -161,6 +161,7 @@ public class AuthServiceImpl implements AuthService {
         Map<String, Object> user = new HashMap<>();
         user.put("username", exist.getUsername());
         user.put("realName", emp != null ? emp.getRealName() : exist.getUsername());
+        user.put("departmentId", emp != null ? emp.getDepartmentId() : null);
         user.put("roles", roles);
         user.put("permissions", new ArrayList<>(permissions));
         user.put("scope", maxScope);
