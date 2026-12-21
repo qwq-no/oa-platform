@@ -38,6 +38,14 @@ public class BlankAnchorScanner {
     private static final Pattern ELLIPSIS = Pattern.compile("[…]{2,}");
     /** 空白型：连续空格（半角/全角），必须紧跟标签才有意义 */
     private static final Pattern BLANKS = Pattern.compile("[\\u0020\\u00a0\\u3000]{3,}");
+    /**
+     * 短表单行里空白后面允许的固定尾字：单位、年月日、数量/期限等。
+     * 空白夹在正文中间（右侧还有普通文字）时不认；只有整段收尾是这些固定字才收。
+     */
+    private static final Pattern FIXED_TAIL = Pattern.compile(
+            "(?i)^(?:[0-9]+|年|月|日|时|分|元|万元|亿元|角|台|套|件|个|人|份|次|天|小时|分钟"
+                    + "|公斤|千克|克|吨|箱|包|袋|米|平方米|立方米|㎡|m³|kgs?|cbm|mt|pcs|usd|rmb|cny"
+                    + "|%|/|[()（）:：])+$");
     /** 假标签：Word 的自动编号、样式名，不是字段名 */
     private static final Pattern FAKE_LABEL = Pattern.compile("^(格式|样式|表|图)\\s*\\d+$");
     /** 一行超过这个长度还带大段空白，多半是两端对齐的正文，不是表单行 */
@@ -112,6 +120,13 @@ public class BlankAnchorScanner {
         }
     }
 
+    /**
+     * 表格单元格的整体形态：段落数、非空段落数、整格文本长度。
+     * 用来把长正文格（客户端/服务器流程图、开题综述正文）与真正的短表单格区分开。
+     */
+    private record CellShape(int paragraphCount, int nonEmptyParagraphs, int textLength) {
+    }
+
     public List<Candidate> scan(InputStream in) throws IOException {
         try (XWPFDocument doc = new XWPFDocument(in)) {
             return scan(doc);
@@ -124,7 +139,7 @@ public class BlankAnchorScanner {
         int tableIndex = 0;
         for (IBodyElement element : doc.getBodyElements()) {
             if (element instanceof XWPFParagraph p) {
-                out.addAll(scanParagraph(p, paragraphIndex, -1, -1, -1, null));
+                out.addAll(scanParagraph(p, paragraphIndex, -1, -1, -1, null, null));
                 // 与 DocGridParser 对齐：每个正文段落都占一个序号
                 paragraphIndex++;
             } else if (element instanceof XWPFTable table) {
@@ -143,16 +158,32 @@ public class BlankAnchorScanner {
             for (XWPFTableCell cell : cells) {
                 // 空值格的标签在左邻单元格里（"合同编号 | ______" 这种标准写法）
                 String leftLabel = colIndex > 0 ? cleanLabel(cells.get(colIndex - 1).getText()) : null;
+                CellShape shape = shapeOf(cell);
                 // 单元格文本是多段拼起来的，锚点偏移要累加到"整格"上才能写回
                 int baseOffset = 0;
                 for (XWPFParagraph p : cell.getParagraphs()) {
-                    out.addAll(shift(scanParagraph(p, 0, tableIndex, rowIndex, colIndex, leftLabel), baseOffset));
+                    out.addAll(shift(scanParagraph(p, 0, tableIndex, rowIndex, colIndex, leftLabel, shape),
+                            baseOffset));
                     baseOffset += paragraphText(p).length();
                 }
                 colIndex++;
             }
             rowIndex++;
         }
+    }
+
+    private CellShape shapeOf(XWPFTableCell cell) {
+        List<XWPFParagraph> paragraphs = cell.getParagraphs();
+        int nonEmpty = 0;
+        int textLength = 0;
+        for (XWPFParagraph p : paragraphs) {
+            String text = paragraphText(p);
+            textLength += text.length();
+            if (!text.isBlank()) {
+                nonEmpty++;
+            }
+        }
+        return new CellShape(paragraphs.size(), nonEmpty, textLength);
     }
 
     /** 把段内偏移平移到"整格"坐标上 */
@@ -174,13 +205,18 @@ public class BlankAnchorScanner {
     }
 
     private List<Candidate> scanParagraph(XWPFParagraph p, int paragraphIndex,
-                                          int tableIndex, int row, int col, String fallbackLabel) {
+                                          int tableIndex, int row, int col, String fallbackLabel,
+                                          CellShape shape) {
         String where = tableIndex >= 0 ? WHERE_CELL : WHERE_PARAGRAPH;
         List<Candidate> out = new ArrayList<>();
         String text = p.getText();
         if (text == null || text.isBlank()) {
             return out;
         }
+        // 表格里的长正文格（多段成句或整格很长）不扫连续空白/冒号结尾，
+        // 否则流程图里的对齐空格、正文里的小节标题都会变成字段；下划线仍保留。
+        boolean longCell = shape != null
+                && (shape.textLength() > FORM_LINE_MAX_LEN || shape.nonEmptyParagraphs() > 1);
 
         // 1) 下划线格式的空 run —— Word 里最标准的"填空位"写法
         int offset = 0;
@@ -200,12 +236,19 @@ public class BlankAnchorScanner {
                 paragraphIndex, text, MIN_UNDERLINE_LEN, fallbackLabel);
         addMatches(out, ELLIPSIS.matcher(text), RULE_DOTS, where, tableIndex, row, col,
                 paragraphIndex, text, MIN_UNDERLINE_LEN, fallbackLabel);
-        addMatches(out, BLANKS.matcher(text), RULE_BLANKS, where, tableIndex, row, col,
-                paragraphIndex, text, MIN_UNDERLINE_LEN, fallbackLabel);
+        if (!longCell) {
+            addMatches(out, BLANKS.matcher(text), RULE_BLANKS, where, tableIndex, row, col,
+                    paragraphIndex, text, MIN_UNDERLINE_LEN, fallbackLabel);
+        }
 
         // 3) 冒号结尾型："委托编号："，值就写在冒号后面
+        // 表格单元格里只有整格就是一个短标签（无其他段落）时才收；
+        // 长正文格或带多个空段落的大签名区（评审老师签字）都不算字段。
+        boolean shortCellLabel = shape == null
+                || (shape.paragraphCount() == 1 && shape.textLength() <= COLON_TAIL_MAX_LEN);
         String trimmedEnd = text.replaceAll("[\\s\\u00a0\\u3000]+$", "");
-        if (trimmedEnd.length() >= 2 && trimmedEnd.length() <= COLON_TAIL_MAX_LEN
+        if (!longCell && shortCellLabel
+                && trimmedEnd.length() >= 2 && trimmedEnd.length() <= COLON_TAIL_MAX_LEN
                 && (trimmedEnd.endsWith("：") || trimmedEnd.endsWith(":"))) {
             int colonAt = trimmedEnd.length() - 1;
             String label = labelBefore(trimmedEnd, colonAt);
@@ -293,6 +336,17 @@ public class BlankAnchorScanner {
                 if (label.isBlank() && cleanLabel(fallbackLabel).isBlank()) {
                     continue;
                 }
+                // 有文字却取不出标签（典型是"评审老师签字："后面跟空格），不能借左邻格
+                // 的标签冒充字段；纯空格值格才允许用左邻格标签。
+                if (label.isBlank() && !text.substring(0, start).isBlank()) {
+                    continue;
+                }
+                // 空白后面必须已经到行尾，或只剩单位/年月日这类固定尾字；
+                // "客户端   信号传输层   服务器端" 这种夹在正文中间的空白不收
+                String tail = text.substring(m.end()).trim();
+                if (!tail.isEmpty() && !isFixedTail(tail)) {
+                    continue;
+                }
             }
             out.add(build(where, tableIndex, row, col, paragraphIndex, start, len, text, rule, fallbackLabel));
         }
@@ -308,6 +362,12 @@ public class BlankAnchorScanner {
             label = "";
         }
         return new Candidate(where, tableIndex, row, col, paragraphIndex, charStart, charLen, label, rule);
+    }
+
+    /** 空白后面的短尾是否只是固定单位/年月日（去掉下划线占位和空白后判断） */
+    private boolean isFixedTail(String tail) {
+        String s = tail.replaceAll("[_＿.．…\\s\\u00a0\\u3000]", "");
+        return !s.isEmpty() && s.length() <= 12 && FIXED_TAIL.matcher(s).matches();
     }
 
     /** "格式1""样式4"这类是 Word 的自动编号/样式名，不是字段名 */

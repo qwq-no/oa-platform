@@ -19,9 +19,9 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.List;
 import java.util.Map;
 
@@ -36,16 +36,13 @@ import static org.mockito.Mockito.when;
 /**
  * 文本锚点全链路：扫描出的位置 → 存成绑定 → 生成时写回 docx。
  * <p>
- * 用真实的"订舱托书模板"，锚点在表格单元格里，走的是"整格文本改写"那条分支。
+ * B116 起冒号结尾型只认"整格就是短标签"的表格单元格，这里用最小样本走"整格文本改写"分支。
  */
 class LayoutTextAnchorTest {
 
-    private static final Path TEMPLATE =
-            Paths.get("..", "test", "fixtures", "blank-templates", "订舱托书模板.docx");
-
     @Test
     void 单元格里的冒号锚点能把值写回模板() throws Exception {
-        byte[] templateBytes = Files.readAllBytes(TEMPLATE);
+        byte[] templateBytes = oneCellTemplate("委托编号：");
 
         // 1) 扫描：找到"委托编号"这个锚点，确认它确实落在单元格里
         BlankAnchorScanner.Candidate anchor = new BlankAnchorScanner().scan(new ByteArrayInputStream(templateBytes))
@@ -75,6 +72,17 @@ class LayoutTextAnchorTest {
 
         String text = allText(generated);
         assertThat(text).contains("委托编号：HT-2026-0001");
+    }
+
+    /** 最小模板：一个只有"短标签："的单元格，供冒号结尾型锚点识别 */
+    private byte[] oneCellTemplate(String cellText) throws Exception {
+        try (XWPFDocument doc = new XWPFDocument();
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            XWPFTable table = doc.createTable(1, 1);
+            table.getRow(0).getCell(0).setText(cellText);
+            doc.write(out);
+            return out.toByteArray();
+        }
     }
 
     private byte[] render(byte[] templateBytes, DocLayoutField field, Map<String, String> values) throws Exception {

@@ -62,19 +62,20 @@ class DetectQualityTest {
 
         DocFieldDictMapper dictMapper = mock(DocFieldDictMapper.class);
         when(dictMapper.selectByTemplateId(any())).thenReturn(List.of(
-                dict("CONTRACT", "合同编号", "contractNo", "[\"合同编号\",\"合同号\"]"),
-                dict("BL", "船名", "vessel", "[\"Ocean Vessel\",\"Vessel\"]")));
+                dict("CONTRACT", "班级", "className", "[\"班级\"]"),
+                dict("BL", "姓名", "studentName", "[\"学生姓名\"]")));
 
         AnchorGeoLocator geo = mock(AnchorGeoLocator.class);
-        // B108：只给断言用到的标签发坐标；学生姓名/学号 保持无坐标，用来验证会被过滤
-        Set<String> locatedLabels = Set.of("班级", "合同编号", "Ocean Vessel", "开题综述");
+        // B116：顶部六个真空白字段都给坐标，其余标签必须已被扫描/几何规则过滤掉
+        Set<String> locatedLabels = Set.of("学生姓名", "学号", "班级", "教师姓名", "职称", "系别");
         when(geo.locate(any(), anyList(), anyString())).thenAnswer(invocation -> {
             List<DocLayoutField> list = invocation.getArgument(1);
             int located = 0;
             for (DocLayoutField f : list) {
                 if (locatedLabels.contains(f.getLabel())) {
-                    f.setPosX(BigDecimal.valueOf(20));
-                    f.setPosY(BigDecimal.valueOf(10));
+                    // 每个字段给不同坐标，避免坐标去重把测试里的假数据当成同一格
+                    f.setPosX(BigDecimal.valueOf(10 + located * 12));
+                    f.setPosY(BigDecimal.valueOf(10 + located * 3));
                     f.setPosW(BigDecimal.valueOf(15));
                     f.setPosH(BigDecimal.valueOf(4));
                     located++;
@@ -83,6 +84,8 @@ class DetectQualityTest {
             return located;
         });
         when(geo.detectCellAnchors(any(), anyString())).thenReturn(List.of());
+        when(geo.dropFieldsCoveringText(any(), anyList(), anyString()))
+                .thenAnswer(invocation -> invocation.getArgument(1));
 
         // B23：模型建议不参与本测试（离线），返回空建议，键保持为空
         suggester = mock(AiKeySuggester.class);
@@ -124,20 +127,28 @@ class DetectQualityTest {
             assertThat(f.getPosW()).isNotNull().isPositive();
             assertThat(f.getPosH()).isNotNull().isPositive();
         });
-        // 不再有 CELL/TEXT 降级字段；没拿到坐标的标签直接消失
+        // 不再有 CELL/TEXT 降级字段
         assertThat(fields.stream().filter(f -> DocLayoutField.BIND_CELL.equals(f.getBindType())
                 || DocLayoutField.BIND_TEXT.equals(f.getBindType()))).isEmpty();
-        assertThat(fields).noneSatisfy(f -> assertThat(f.getLabel()).isEqualTo("学生姓名"));
-        assertThat(fields).noneSatisfy(f -> assertThat(f.getLabel()).isEqualTo("学号"));
     }
 
     @Test
-    void 无坐标标签不进入AI起键() {
+    void 开题报告只识别顶部六个空白字段() {
+        assertThat(fields).extracting(DocLayoutField::getLabel)
+                .containsExactlyInAnyOrder("学生姓名", "学号", "班级", "教师姓名", "职称", "系别");
+        // 有字的标签格/正文/流程图/签名区不再产出字段
+        assertThat(fields).extracting(DocLayoutField::getLabel)
+                .doesNotContain("开题综述", "客户端", "客户端的实现", "视频采集处理",
+                        "视频传输方案", "点击登陆", "课题时间表", "评审老师签字");
+    }
+
+    @Test
+    void 命中字典的标签不进入AI起键() {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<String>> captor = ArgumentCaptor.forClass(List.class);
         verify(suggester).suggest(any(), captor.capture());
-        assertThat(captor.getValue()).doesNotContain("学生姓名", "学号");
-        assertThat(captor.getValue()).contains("班级");
+        assertThat(captor.getValue()).containsExactlyInAnyOrder("学号", "职称", "系别");
+        assertThat(captor.getValue()).doesNotContain("学生姓名", "班级", "教师姓名");
     }
 
     @Test
@@ -149,34 +160,34 @@ class DetectQualityTest {
                         .as("标签重复三连: " + label).isFalse();
             }
         });
-        // 真实样本里那个"开题综述"单元格，曾被拼成三份
-        assertThat(fields).anySatisfy(f -> assertThat(f.getLabel()).isEqualTo("开题综述"));
+        // 真实样本里那个"开题综述"单元格，曾被拼成三份，且属于有字标签格
+        assertThat(fields).extracting(DocLayoutField::getLabel).doesNotContain("开题综述");
     }
 
     @Test
     void 未命中字典时键为空且标签保留() {
-        DocLayoutField classField = fields.stream()
-                .filter(f -> "班级".equals(f.getLabel()))
+        DocLayoutField studentId = fields.stream()
+                .filter(f -> "学号".equals(f.getLabel()))
                 .findFirst().orElseThrow();
-        assertThat(classField.getFieldKey()).isNull();
-        assertThat(classField.getDictMatched()).isFalse();
-        assertThat(classField.getLabel()).isEqualTo("班级");
+        assertThat(studentId.getFieldKey()).isNull();
+        assertThat(studentId.getDictMatched()).isFalse();
+        assertThat(studentId.getLabel()).isEqualTo("学号");
     }
 
     @Test
     void 命中字典与别名时带出英文键() {
-        DocLayoutField contractNo = fields.stream()
-                .filter(f -> "合同编号".equals(f.getLabel()))
+        DocLayoutField className = fields.stream()
+                .filter(f -> "班级".equals(f.getLabel()))
                 .findFirst().orElseThrow();
-        assertThat(contractNo.getFieldKey()).isEqualTo("contractNo");
-        assertThat(contractNo.getDictMatched()).isTrue();
+        assertThat(className.getFieldKey()).isEqualTo("className");
+        assertThat(className.getDictMatched()).isTrue();
 
-        // 英文单证的标签靠别名命中，不是靠 fieldKey 猜
-        DocLayoutField vessel = fields.stream()
-                .filter(f -> "Ocean Vessel".equals(f.getLabel()))
+        // "学生姓名" 靠别名命中字典里的"姓名"，不是靠 fieldKey 猜
+        DocLayoutField studentName = fields.stream()
+                .filter(f -> "学生姓名".equals(f.getLabel()))
                 .findFirst().orElseThrow();
-        assertThat(vessel.getFieldKey()).isEqualTo("vessel");
-        assertThat(vessel.getDictMatched()).isTrue();
+        assertThat(studentName.getFieldKey()).isEqualTo("studentName");
+        assertThat(studentName.getDictMatched()).isTrue();
     }
 
     @Test

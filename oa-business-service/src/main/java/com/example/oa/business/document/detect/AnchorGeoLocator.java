@@ -15,9 +15,11 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 把锚点的"标签"在纸面上的位置反查出来，填成百分比矩形。
@@ -43,6 +45,8 @@ public class AnchorGeoLocator {
     private static final float MIN_CELL_HEIGHT = 12f;
     /** 右侧留白（pt） */
     private static final float RIGHT_MARGIN = 24f;
+    /** 字形包围盒判空/守卫的容差（pt）；宁可少报，也不能把有字的格子当空值格 */
+    private static final float GLYPH_TOLERANCE = 1f;
 
     private final PdfConvertService pdfConvertService;
 
@@ -69,8 +73,10 @@ public class AnchorGeoLocator {
         }
         try (PDDocument doc = Loader.loadPDF(pdf)) {
             List<PageText> pages = extractPages(doc);
+            Set<String> seenCells = new HashSet<>();
             for (PageText page : pages) {
                 List<TextLine> lines = groupLines(page.positions());
+                List<GlyphBox> glyphs = glyphBoxes(page.positions());
                 float pageArea = page.width() * page.height();
                 for (PdfTableGridExtractor.Cell cell : page.cells()) {
                     // 太薄/太窄的格子是表格线描重留下的碎片（常见 1~11pt），
@@ -80,15 +86,33 @@ public class AnchorGeoLocator {
                         continue;
                     }
                     // 空格才当值区。格子里有预印文字（KGS/CBM 这类单位）时不再瞎猜，
-                    // 宁可少一个框，也不能给出一个落在表头里的错框
-                    if (!isCellEmpty(cell, page.positions())) {
+                    // 宁可少一个框，也不能给出一个落在表头里的错框。
+                    // 判空按字形包围盒而不是文字中心点：竖排/旋转文字的中心点可能不在格内。
+                    if (!isCellEmpty(cell, glyphs)) {
                         continue;
                     }
                     PdfTableGridExtractor.Cell zone = cell;
-                    String label = labelFor(cell, lines);
-                    if (label == null || label.isBlank()) {
+                    LabelHit labelHit = labelFor(cell, lines);
+                    if (labelHit == null || labelHit.text() == null || labelHit.text().isBlank()) {
                         continue;
                     }
+                    // 标签必须来自格子外（左/上）；落在候选格内部的文字说明这格不是值格
+                    if (labelInsideCell(labelHit.source(), cell)) {
+                        continue;
+                    }
+                    // 标签在上、但同一行右边已经有正文的，是左边标签列的空白片段
+                    // （如"学生自主资料查询情况""开题综述"），不是值格
+                    if (!labelHit.fromLeft() && hasTextRightOf(cell, glyphs)) {
+                        continue;
+                    }
+                    // 同一个空白格只输出一条字段（表格线描重/嵌套格会产生重复矩形）
+                    String cellKey = page.pageNumber() + "|"
+                            + Math.round(zone.x() * 10) + "|" + Math.round(zone.y() * 10) + "|"
+                            + Math.round(zone.w() * 10) + "|" + Math.round(zone.h() * 10);
+                    if (!seenCells.add(cellKey)) {
+                        continue;
+                    }
+                    String label = labelHit.text();
                     DocLayoutField field = new DocLayoutField();
                     field.setLabel(label);
                     field.setBindType(DocLayoutField.BIND_BOX);
@@ -113,8 +137,130 @@ public class AnchorGeoLocator {
         return out;
     }
 
+    /**
+     * 最终守卫：框里不能压着模板的预印文字。
+     * <p>
+     * 用与判空同一套 PDF 文字位置；占位符 token（{@code ${...}}）不算预印文字，
+     * 历史占位符流程不受影响。转换失败或字段没有坐标时保持原样，不阻断识别。
+     */
+    public List<DocLayoutField> dropFieldsCoveringText(byte[] docx, List<DocLayoutField> fields, String fileName) {
+        if (fields == null || fields.isEmpty()) {
+            return fields == null ? List.of() : fields;
+        }
+        byte[] pdf;
+        try {
+            pdf = pdfConvertService.docxToPdf(docx,
+                    (fileName == null ? "template" : fileName) + ".docx");
+        } catch (Exception e) {
+            log.warn("校验预印文字时转 PDF 失败，保留全部字段: {}", e.getMessage());
+            return fields;
+        }
+        try (PDDocument doc = Loader.loadPDF(pdf)) {
+            Map<Integer, PageText> pages = new LinkedHashMap<>();
+            for (PageText page : extractPages(doc)) {
+                pages.put(page.pageNumber(), page);
+            }
+            List<DocLayoutField> kept = new ArrayList<>();
+            int dropped = 0;
+            for (DocLayoutField field : fields) {
+                PageText page = pages.get(field.getPage() == null ? 1 : field.getPage());
+                PdfTableGridExtractor.Cell rect = fieldRect(field, page);
+                if (rect == null) {
+                    kept.add(field);
+                    continue;
+                }
+                if (coversPreprintedText(page, rect)) {
+                    dropped++;
+                    log.debug("丢弃压着预印文字的字段: {} (p{})", field.getLabel(), field.getPage());
+                } else {
+                    kept.add(field);
+                }
+            }
+            if (dropped > 0) {
+                log.info("预印文字守卫丢弃 {} 个字段", dropped);
+            }
+            return kept;
+        } catch (Exception e) {
+            log.warn("预印文字守卫失败，保留全部字段: {}", e.getMessage());
+            return fields;
+        }
+    }
+
+    private static PdfTableGridExtractor.Cell fieldRect(DocLayoutField field, PageText page) {
+        if (page == null || field.getPosX() == null || field.getPosY() == null
+                || field.getPosW() == null || field.getPosH() == null) {
+            return null;
+        }
+        float x = page.width() * field.getPosX().floatValue() / 100f;
+        float y = page.height() * field.getPosY().floatValue() / 100f;
+        float w = page.width() * field.getPosW().floatValue() / 100f;
+        float h = page.height() * field.getPosH().floatValue() / 100f;
+        return new PdfTableGridExtractor.Cell(x, y, w, h);
+    }
+
+    private boolean coversPreprintedText(PageText page, PdfTableGridExtractor.Cell field) {
+        boolean[] placeholder = placeholderMask(page.text());
+        int offset = 0;
+        for (TextPosition tp : page.positions()) {
+            String unicode = tp.getUnicode();
+            int len = unicode == null ? 0 : unicode.length();
+            boolean inPlaceholder = false;
+            for (int i = 0; i < len; i++) {
+                if (offset + i < placeholder.length && placeholder[offset + i]) {
+                    inPlaceholder = true;
+                    break;
+                }
+            }
+            offset += len;
+            if (inPlaceholder || unicode == null || unicode.isBlank()) {
+                continue;
+            }
+            GlyphBox glyph = glyphBox(tp);
+            float overlapW = Math.min(field.x() + field.w(), glyph.x2()) - Math.max(field.x(), glyph.x1());
+            float overlapH = Math.min(field.y() + field.h(), glyph.y2()) - Math.max(field.y(), glyph.y1());
+            // 交集要明显大于容差才算压字：只是贴着表格线/标签边缘不算
+            if (overlapW > GLYPH_TOLERANCE && overlapH > GLYPH_TOLERANCE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 标出页面文本里 {@code ${...}} 占位符 token 的字符位置 */
+    private static boolean[] placeholderMask(String text) {
+        boolean[] mask = new boolean[text.length()];
+        int from = 0;
+        while (from < text.length()) {
+            int start = text.indexOf("${", from);
+            if (start < 0) {
+                break;
+            }
+            int end = text.indexOf('}', start + 2);
+            if (end < 0) {
+                break;
+            }
+            for (int i = start; i <= end; i++) {
+                mask[i] = true;
+            }
+            from = end + 1;
+        }
+        return mask;
+    }
+
     /** 一行文字（同一基线上的若干字块） */
     private record TextLine(String text, float x1, float x2, float baseline) {
+    }
+
+    /** 标签文本及其在纸面上的来源行（用来确认标签不在候选格内部） */
+    private record LabelHit(String text, TextLine source, boolean fromLeft) {
+    }
+
+    /** 字形包围盒（页顶原点，单位 pt） */
+    record GlyphBox(float x1, float y1, float x2, float y2) {
+        boolean intersects(PdfTableGridExtractor.Cell cell, float tolerance) {
+            return x2 >= cell.x() - tolerance && x1 <= cell.x() + cell.w() + tolerance
+                    && y2 >= cell.y() - tolerance && y1 <= cell.y() + cell.h() + tolerance;
+        }
     }
 
     private List<TextLine> groupLines(List<TextPosition> positions) {
@@ -156,24 +302,93 @@ public class AnchorGeoLocator {
                 last.getXDirAdj() + last.getWidthDirAdj(), first.getYDirAdj());
     }
 
-    private boolean isCellEmpty(PdfTableGridExtractor.Cell cell, List<TextPosition> positions) {
-        for (TextPosition tp : positions) {
-            if (tp.getUnicode() == null || tp.getUnicode().isBlank()) {
-                continue;
-            }
-            float cx = tp.getXDirAdj() + tp.getWidthDirAdj() / 2;
-            if (cell.contains(cx, tp.getYDirAdj())) {
+    static boolean isCellEmpty(PdfTableGridExtractor.Cell cell, List<GlyphBox> glyphs) {
+        for (GlyphBox glyph : glyphs) {
+            if (glyph.intersects(cell, GLYPH_TOLERANCE)) {
                 return false;
             }
         }
         return true;
     }
 
+    /** 标签是否落在候选格内部；左/上方的标签才允许作为值格标签 */
+    private boolean labelInsideCell(TextLine line, PdfTableGridExtractor.Cell cell) {
+        if (line == null) {
+            return false;
+        }
+        boolean sameRow = line.baseline() >= cell.y() - 1 && line.baseline() <= cell.y() + cell.h() + 1;
+        boolean horizontalOverlap = line.x2() > cell.x() + 4 && line.x1() < cell.x() + cell.w() - 4;
+        return sameRow && horizontalOverlap;
+    }
+
+    /** 同一水平行、候选格右边是否已有文字（说明左边这格是标签列的一部分） */
+    private boolean hasTextRightOf(PdfTableGridExtractor.Cell cell, List<GlyphBox> glyphs) {
+        for (GlyphBox glyph : glyphs) {
+            if (glyph.x1() > cell.x() + cell.w() + 2
+                    && glyph.y2() > cell.y() && glyph.y1() < cell.y() + cell.h()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 把页面文字转成字形包围盒（页顶原点）；竖排/旋转文字按文字矩阵方向展开 */
+    static GlyphBox glyphBox(TextPosition tp) {
+        float width = Math.max(0f, tp.getWidthDirAdj());
+        float height = Math.max(0f, tp.getHeightDir());
+        float ox = tp.getX();
+        float oy = tp.getY();
+        float ux = 1f;
+        float uy = 0f;
+        float vx = 0f;
+        float vy = -1f;
+        var matrix = tp.getTextMatrix();
+        if (matrix != null) {
+            float a = matrix.getScaleX();
+            float b = matrix.getShearY();
+            float c = matrix.getShearX();
+            float d = matrix.getScaleY();
+            float lenU = (float) Math.hypot(a, b);
+            float lenV = (float) Math.hypot(c, d);
+            if (lenU > 1e-4f && lenV > 1e-4f) {
+                // PDF 坐标 y 向上，字形包围盒用页顶原点（y 向下），方向向量翻转 y
+                ux = a / lenU;
+                uy = -b / lenU;
+                vx = c / lenV;
+                vy = -d / lenV;
+            }
+        }
+        float[] xs = {ox, ox + ux * width, ox + vx * height, ox + ux * width + vx * height};
+        float[] ys = {oy, oy + uy * width, oy + vy * height, oy + uy * width + vy * height};
+        float x1 = xs[0];
+        float x2 = xs[0];
+        float y1 = ys[0];
+        float y2 = ys[0];
+        for (int i = 1; i < xs.length; i++) {
+            x1 = Math.min(x1, xs[i]);
+            x2 = Math.max(x2, xs[i]);
+            y1 = Math.min(y1, ys[i]);
+            y2 = Math.max(y2, ys[i]);
+        }
+        return new GlyphBox(x1, y1, x2, y2);
+    }
+
+    private static List<GlyphBox> glyphBoxes(List<TextPosition> positions) {
+        List<GlyphBox> boxes = new ArrayList<>();
+        for (TextPosition tp : positions) {
+            if (tp.getUnicode() == null || tp.getUnicode().isBlank()) {
+                continue;
+            }
+            boxes.add(glyphBox(tp));
+        }
+        return boxes;
+    }
+
     /**
      * 空白格的标签：优先同一行左边最近的文字；
      * 其次看上方——多行表头（"Ocean Vessel" 换行写 "(船名)"）要把 2~3 行拼起来。
      */
-    private String labelFor(PdfTableGridExtractor.Cell cell, List<TextLine> lines) {
+    private LabelHit labelFor(PdfTableGridExtractor.Cell cell, List<TextLine> lines) {
         TextLine left = null;
         for (TextLine line : lines) {
             boolean sameRow = line.baseline() >= cell.y() - 2 && line.baseline() <= cell.y() + cell.h() + 2;
@@ -186,7 +401,7 @@ public class AnchorGeoLocator {
         if (left != null) {
             String text = cleanLabel(left.text());
             if (text != null) {
-                return text;
+                return new LabelHit(text, left, true);
             }
         }
 
@@ -227,7 +442,8 @@ public class AnchorGeoLocator {
             sb.insert(0, line.text().trim() + " ");
             cursorBaseline = line.baseline();
         }
-        return cleanLabel(sb.toString());
+        String text = cleanLabel(sb.toString());
+        return text == null ? null : new LabelHit(text, nearest, false);
     }
 
     /** 标签清洗：去尾部冒号、限长 */
@@ -478,18 +694,13 @@ public class AnchorGeoLocator {
             return new PdfTableGridExtractor.Cell(labelEndX + GAP, baseline - lineHeight, width, h);
         }
 
-        // 判空：格子里没有文字中心点就是空的（值应该填在这种格子里）
-        List<float[]> textCenters = new ArrayList<>();
-        for (TextPosition tp : page.positions()) {
-            if (tp.getUnicode() != null && !tp.getUnicode().isBlank()) {
-                textCenters.add(new float[]{tp.getXDirAdj() + tp.getWidthDirAdj() / 2, tp.getYDirAdj()});
-            }
-        }
+        // 判空：字形包围盒与格子相交就算有字（值应该填在真正空白的格子里）
+        List<GlyphBox> glyphs = glyphBoxes(page.positions());
 
         // 表格的常规形态是"标签列 | 值列"：优先用右边那个空格子
         if (rightCell != null && labelCell != null
                 && rightCell.x() >= labelCell.x() + labelCell.w() - 6
-                && isEmptyCell(rightCell, textCenters)) {
+                && isCellEmpty(rightCell, glyphs)) {
             return rightCell;
         }
         if (rightCell != null && labelCell == null) {
@@ -501,15 +712,15 @@ public class AnchorGeoLocator {
         boolean headerLike = labelCell != null && labelCell.h() <= lineHeight * 3.5f;
         if (headerLike) {
             // 先找正下方干净的格子；表头与数据行之间的薄片格不算
-            PdfTableGridExtractor.Cell empty = findCellBelow(usable, labelCell, textCenters, lineHeight, true, true);
+            PdfTableGridExtractor.Cell empty = findCellBelow(usable, labelCell, glyphs, lineHeight, true, true);
             if (empty != null) {
                 return empty;
             }
             // 数值行常常预印了单位（KGS、CBM、N/M），整行判非空；
             // 但这类文字只占中间一小段，左边还留着能写数的空白
-            PdfTableGridExtractor.Cell typed = findCellBelow(usable, labelCell, textCenters, lineHeight, false, false);
+            PdfTableGridExtractor.Cell typed = findCellBelow(usable, labelCell, glyphs, lineHeight, false, false);
             if (typed != null) {
-                PdfTableGridExtractor.Cell free = freeLeftPart(typed, textCenters);
+                PdfTableGridExtractor.Cell free = freeLeftPart(typed, glyphs);
                 return free != null ? free : typed;
             }
         }
@@ -524,16 +735,6 @@ public class AnchorGeoLocator {
         return rightCell;
     }
 
-    /** 格子里有没有文字中心点 */
-    private boolean isEmptyCell(PdfTableGridExtractor.Cell cell, List<float[]> textCenters) {
-        for (float[] t : textCenters) {
-            if (cell.contains(t[0], t[1])) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     /**
      * 标签格正下方、横向基本对齐的格子。
      *
@@ -542,7 +743,7 @@ public class AnchorGeoLocator {
      */
     private PdfTableGridExtractor.Cell findCellBelow(List<PdfTableGridExtractor.Cell> cells,
                                                       PdfTableGridExtractor.Cell labelCell,
-                                                      List<float[]> textCenters,
+                                                      List<GlyphBox> glyphs,
                                                       float lineHeight,
                                                       boolean requireEmpty,
                                                       boolean healthyOnly) {
@@ -563,7 +764,7 @@ public class AnchorGeoLocator {
             if (overlap < labelCell.w() * 0.6f) {
                 continue;
             }
-            if (requireEmpty && !isEmptyCell(c, textCenters)) {
+            if (requireEmpty && !isCellEmpty(c, glyphs)) {
                 continue;
             }
             if (best == null || c.y() < best.y()) {
@@ -590,13 +791,13 @@ public class AnchorGeoLocator {
      * 格子里已经印了字（如 KGS）时，取文字左边空出来的那块。
      * 宽度不够就返回 null，由调用方决定退路。
      */
-    private PdfTableGridExtractor.Cell freeLeftPart(PdfTableGridExtractor.Cell cell, List<float[]> textCenters) {
+    private PdfTableGridExtractor.Cell freeLeftPart(PdfTableGridExtractor.Cell cell, List<GlyphBox> glyphs) {
         float textLeft = Float.MAX_VALUE;
-        for (float[] t : textCenters) {
-            if (!cell.contains(t[0], t[1])) {
+        for (GlyphBox glyph : glyphs) {
+            if (!glyph.intersects(cell, GLYPH_TOLERANCE)) {
                 continue;
             }
-            textLeft = Math.min(textLeft, t[0]);
+            textLeft = Math.min(textLeft, glyph.x1());
         }
         if (textLeft == Float.MAX_VALUE) {
             return null;

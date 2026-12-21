@@ -104,24 +104,18 @@ public class TemplateDetectService {
         // 这条不依赖 docx 表格结构，嵌套表、标签分散的表单也能覆盖。
         try {
             List<DocLayoutField> fromCells = geoLocator.detectCellAnchors(bytes, template.getName());
-            java.util.Set<String> existing = new java.util.HashSet<>();
-            for (DocLayoutField f : result) {
-                if (f.getLabel() != null) {
-                    existing.add(DirectionResolver.normalizeLabel(f.getLabel()));
-                }
-            }
             int added = 0;
             for (DocLayoutField f : fromCells) {
-                if (f.getLabel() == null || existing.contains(DirectionResolver.normalizeLabel(f.getLabel()))) {
+                if (f.getLabel() == null) {
                     continue;
                 }
-                // 用字典给字段键兜底
+                // 用字典给字段键兜底；标签重复也先加入，交给后面的预印文字守卫和
+                // 坐标去重：表内标签定位可能落在正文标题上，而几何反推的空白格才是对的
                 f.setLabel(cleanDetectedLabel(f.getLabel()));
                 String key = keyOf(labelToKey, f.getLabel());
                 f.setFieldKey(key);
                 f.setContentTemplate(key == null ? null : "${" + key + "}");
                 result.add(f);
-                existing.add(DirectionResolver.normalizeLabel(f.getLabel()));
                 added++;
             }
             log.info("模板 {} 从空白格子反推出 {} 个锚点", templateId, added);
@@ -156,6 +150,23 @@ public class TemplateDetectService {
         }
         result = boxed;
 
+        // B116：最终守卫——框里不能压着模板预印文字（占位符 token 除外）。
+        // 必须在 AI 起键之前，避免给注定要丢弃的框浪费一次模型调用。
+        if (!result.isEmpty()) {
+            List<DocLayoutField> guarded = geoLocator.dropFieldsCoveringText(
+                    bytes, result, template.getName());
+            if (guarded != null) {
+                if (guarded.size() < result.size()) {
+                    log.info("模板 {} 预印文字守卫丢弃 {} 个字段",
+                            templateId, result.size() - guarded.size());
+                }
+                result = guarded;
+            }
+        }
+        // 同一个空白格可能被"表内标签定位"和"几何反推"各产出一条（PDF 抽字丢空格后
+        // 标签文本还不完全一样，如 "B/L No." 与 "B/LNo."），按页面 + 坐标去重。
+        result = dedupeByBox(result);
+
         // 字典没命中的标签批量问一次模型拿英文键；模型不可用时静默跳过（B23）
         applyAiSuggestions(templateId, result);
 
@@ -177,6 +188,27 @@ public class TemplateDetectService {
 
     private static boolean positive(BigDecimal v) {
         return v != null && v.signum() > 0;
+    }
+
+    /** 页面 + 百分比矩形去重；同一空白格只保留先出现的一条 */
+    private List<DocLayoutField> dedupeByBox(List<DocLayoutField> fields) {
+        Set<String> seen = new HashSet<>();
+        List<DocLayoutField> out = new ArrayList<>();
+        for (DocLayoutField f : fields) {
+            if (f.getPosX() == null || f.getPosY() == null
+                    || f.getPosW() == null || f.getPosH() == null) {
+                continue;
+            }
+            String key = (f.getPage() == null ? 1 : f.getPage()) + "|"
+                    + Math.round(f.getPosX().doubleValue() * 100)
+                    + "|" + Math.round(f.getPosY().doubleValue() * 100)
+                    + "|" + Math.round(f.getPosW().doubleValue() * 100)
+                    + "|" + Math.round(f.getPosH().doubleValue() * 100);
+            if (seen.add(key)) {
+                out.add(f);
+            }
+        }
+        return out;
     }
 
     /**

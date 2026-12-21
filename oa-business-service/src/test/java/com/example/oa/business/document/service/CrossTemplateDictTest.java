@@ -77,6 +77,8 @@ class CrossTemplateDictTest {
             return list.size();
         });
         when(geo.detectCellAnchors(any(), anyString())).thenReturn(List.of());
+        when(geo.dropFieldsCoveringText(any(), anyList(), anyString()))
+                .thenAnswer(invocation -> invocation.getArgument(1));
 
         return new TemplateDetectService(new DocGridParser(), new BlankAnchorScanner(), geo,
                 fileStorage, templateService, dictMapper, new ObjectMapper(), suggester);
