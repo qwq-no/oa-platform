@@ -64,6 +64,7 @@ export const useUserStore = defineStore('user', () => {
   const roles = ref(stored?.roles ?? [])
   const permissions = ref(stored?.permissions ?? [])
   const scope = ref(stored?.scope ?? 1)
+  const departmentId = ref(stored?.departmentId ?? '')
 
   // 动态菜单
   const menus = ref([])
@@ -78,6 +79,7 @@ export const useUserStore = defineStore('user', () => {
     roles.value = user.roles || []
     permissions.value = user.permissions || []
     scope.value = user.scope ?? 1
+    departmentId.value = user.departmentId ?? ''
     // 登录后需要重新加载菜单（不同角色菜单不同）
     menus.value = []
     menusLoaded.value = false
@@ -89,6 +91,7 @@ export const useUserStore = defineStore('user', () => {
       roles: user.roles || [],
       permissions: user.permissions || [],
       scope: user.scope ?? 1,
+      departmentId: user.departmentId ?? '',
     }))
   }
 
@@ -99,6 +102,7 @@ export const useUserStore = defineStore('user', () => {
     roles.value = []
     permissions.value = []
     scope.value = 1
+    departmentId.value = ''
     menus.value = []
     menusLoaded.value = false
 
@@ -163,7 +167,7 @@ export const useUserStore = defineStore('user', () => {
   }
 
   return {
-    accessToken, username, realName, roles, permissions, scope,
+    accessToken, username, realName, roles, permissions, scope, departmentId,
     menus, menusLoaded,
     isLoggedIn, setAuth, clearAuth, hasPermission, hasRole, setAccessToken,
     fetchMenus, buildRoutesFromMenus,

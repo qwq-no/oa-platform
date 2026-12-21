@@ -1,13 +1,21 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Edit, Delete, Remove, RefreshRight } from '@element-plus/icons-vue'
 import { useDialog } from '@/composables/useDialog'
+import { useUserStore } from '@/stores/user'
+import { departmentRowClassName } from '@/utils/departmentHighlight'
 import {
   getDepartmentTree, getDepartmentById, createDepartment, updateDepartment,
   deleteDepartment, disableDepartment, restoreDepartment,
 } from '@/api/system/department'
 import { getEmployeeList } from '@/api/system/employee'
+
+const userStore = useUserStore()
+const myDepartmentId = computed(() => userStore.departmentId || '')
+function rowClassName({ row }) {
+  return departmentRowClassName(row.id, myDepartmentId.value)
+}
 
 // —— 正常部门树 ——
 const treeData = ref([])
@@ -114,10 +122,12 @@ onMounted(() => {
       </template>
 
       <el-table
+        class="department-table"
         :data="treeData" v-loading="loading" row-key="id"
         height="100%"
         :default-expand-all="defaultExpandAll"
         :tree-props="{ children: 'children' }" stripe
+        :row-class-name="rowClassName"
       >
         <el-table-column prop="name" label="名称" min-width="180" />
         <el-table-column prop="sortOrder" label="排序" width="80" />
@@ -185,5 +195,13 @@ onMounted(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+}
+
+/* 我的部门整行浅绿：同时覆盖 stripe 隔行底色与 hover */
+.department-table :deep(.el-table__body tr.my-dept-row > td.el-table__cell) {
+  background-color: #f0f9eb !important;
+}
+.department-table :deep(.el-table__body tr.my-dept-row:hover > td.el-table__cell) {
+  background-color: #d9f0dc !important;
 }
 </style>
