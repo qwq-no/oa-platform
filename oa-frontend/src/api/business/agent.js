@@ -10,6 +10,11 @@ export function routeAssistant({ text }) {
   return request({ url: '/ai/act/assistant/route', method: 'post', data: { text }, timeout: 15000 })
 }
 
+/** 员工数据查询（非流式）；`refused=true` 仍是后端正常结果，由调用方按 data.refused 展示。 */
+export function queryAssistantData({ text }) {
+  return request({ url: '/ai/act/assistant/data-query', method: 'post', data: { text }, timeout: 30000 })
+}
+
 /** 生成方案，**不执行**；`data` = `{ goal }` 或 `{ actionType, params }`。审批类 0 次模型调用。 */
 export function createActPlan(data) {
   return request({ url: '/ai/act/plan', method: 'post', data })

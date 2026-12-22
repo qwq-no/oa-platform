@@ -69,6 +69,35 @@
               </el-button>
             </div>
 
+            <!-- 员工数据查询：只展示后端结果与范围，不展示 KB 证据链 -->
+            <div v-else-if="t.kind === 'query'" class="query-card">
+              <div class="query-card-head">
+                <span class="query-card-title">员工数据查询</span>
+                <el-tag
+                  v-if="!t.streaming && !t.error"
+                  :type="queryView(t).statusTag"
+                  size="small"
+                >
+                  {{ queryView(t).statusText }}
+                </el-tag>
+              </div>
+
+              <p v-if="t.streaming" class="thinking query-loading">正在查询员工数据…</p>
+              <div v-else-if="t.error" class="turn-error">{{ t.error }}</div>
+              <template v-else>
+                <p v-if="t.answer" class="answer query-answer">{{ t.answer }}</p>
+                <div v-if="!queryView(t).refused" class="query-meta">
+                  <span>本次查询范围：{{ queryView(t).resultScopeLabel }}</span>
+                  <span>你的数据权限：{{ queryView(t).scopeLabel }}</span>
+                  <span>返回 {{ queryView(t).rowCount }} 条</span>
+                  <el-tag v-if="queryView(t).truncated" type="warning" size="small">已截断</el-tag>
+                </div>
+                <div v-else-if="queryView(t).scopeLabel" class="query-meta">
+                  <span>你的数据权限：{{ queryView(t).scopeLabel }}</span>
+                </div>
+              </template>
+            </div>
+
             <!-- 拒答：只说没依据，不摆空答案 -->
             <div v-else-if="t.refused" class="refusal">
               <div class="refusal-title">未找到明确依据</div>
@@ -205,10 +234,12 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { askKbStream, fetchKbChunk } from '@/api/kb'
-import { getActPlan, routeAssistant } from '@/api/business/agent'
+import { getActPlan, queryAssistantData, routeAssistant } from '@/api/business/agent'
 import ActPlanDrawer from '@/components/ActPlanDrawer.vue'
 import AskComposer from '@/components/AskComposer.vue'
-import { assistantPlanView, assistantReplyKind } from '@/utils/assistantReply'
+import {
+  assistantPlanView, assistantQueryErrorText, assistantQueryView, assistantReplyKind,
+} from '@/utils/assistantReply'
 
 /**
  * B53：问答页改成聊天式。
@@ -267,6 +298,7 @@ function createTurn(question) {
     question,
     planId: '',
     plan: null,
+    query: null,
     answer: '',
     reasoning: '',
     stages: [],
@@ -311,6 +343,10 @@ function planView(t) {
   return assistantPlanView(t.plan, t.question)
 }
 
+function queryView(t) {
+  return assistantQueryView(t.query)
+}
+
 function openPlan(t) {
   if (!t?.planId) return
   planDrawer.planId = t.planId
@@ -346,6 +382,26 @@ async function sendAsk(q) {
   await run(t, history)
 }
 
+async function runQuery(t, q, epoch) {
+  try {
+    const res = await queryAssistantData({ text: q })
+    if (epoch !== sessionSeq) return
+    const data = res?.data || {}
+    t.query = data
+    t.answer = assistantQueryView(data).answer
+  } catch (err) {
+    if (epoch !== sessionSeq) return
+    t.error = assistantQueryErrorText(err)
+  } finally {
+    if (epoch === sessionSeq) {
+      t.streaming = false
+      await nextTick()
+      fitHeight()
+      scrollToEnd()
+    }
+  }
+}
+
 async function send(text) {
   const q = String(text ?? draft.value).trim()
   if (!q || streaming.value || routing.value) return
@@ -371,6 +427,19 @@ async function send(text) {
   }
 
   const data = routed?.data || {}
+  if (kind === 'query') {
+    collapseTurns()
+    const t = reactive(createTurn(q))
+    t.kind = 'query'
+    pushTurn(t)
+    draft.value = ''
+    await nextTick()
+    fitHeight()
+    scrollToEnd()
+    await runQuery(t, q, epoch)
+    return
+  }
+
   collapseTurns()
   const t = reactive(createTurn(q))
   t.streaming = false
@@ -952,7 +1021,8 @@ onBeforeUnmount(() => {
   word-break: break-word;
 }
 
-.plan-card {
+.plan-card,
+.query-card {
   box-sizing: border-box;
   max-width: 100%;
   border: 1px solid var(--el-border-color-lighter, #ebeef5);
@@ -961,17 +1031,44 @@ onBeforeUnmount(() => {
   padding: 12px 14px;
 }
 
-.plan-card-head {
+.plan-card-head,
+.query-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
-.plan-card-title {
+.plan-card-title,
+.query-card-title {
   font-size: 14px;
   font-weight: 600;
   color: var(--el-text-color-primary, #303133);
+}
+
+.query-loading {
+  margin-top: 8px;
+}
+
+.query-answer {
+  margin-top: 8px;
+}
+
+.query-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--el-text-color-secondary, #909399);
+}
+
+.query-meta > span {
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .plan-card-goal {
@@ -1218,7 +1315,8 @@ onBeforeUnmount(() => {
     font-size: 16px;
   }
 
-  .plan-card {
+  .plan-card,
+  .query-card {
     padding: 10px 12px;
   }
 

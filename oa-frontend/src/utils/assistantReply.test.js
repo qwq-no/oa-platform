@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { assistantPlanView, assistantReplyKind } from './assistantReply'
+import {
+  assistantPlanView, assistantQueryErrorText, assistantQueryView, assistantReplyKind,
+} from './assistantReply'
 
 const PLAN = {
   planId: 'plan-1',
@@ -26,6 +28,11 @@ describe('AI 助手路由结果映射', () => {
     expect(assistantReplyKind(null)).toBe('ask')
     expect(assistantReplyKind({ kind: 'plan' })).toBe('ask')
     expect(assistantReplyKind({ kind: 'weird' })).toBe('ask')
+  })
+
+  it('query → query（不被误判为 ask）', () => {
+    expect(assistantReplyKind({ kind: 'query', refused: false, rowCount: 1 })).toBe('query')
+    expect(assistantReplyKind({ kind: 'query', refused: true })).toBe('query')
   })
 })
 
@@ -57,5 +64,95 @@ describe('方案卡片摘要', () => {
     expect(view.description).toBe('共 0 步')
     expect(view.statusText).toBe('-')
     expect(view.steps).toEqual([])
+  })
+})
+
+describe('员工数据查询卡片视图', () => {
+  const ALLOWED = {
+    refused: false,
+    answer: '本次查询范围：本部门及子部门；你的数据权限：全公司；共 9 名员工',
+    scopeLabel: '全公司',
+    resultScopeLabel: '本部门及子部门',
+    rowCount: 9,
+    truncated: false,
+  }
+
+  it('允许态：原样保留 answer，带范围/权限/条数与完成状态', () => {
+    const view = assistantQueryView(ALLOWED)
+    expect(view).toMatchObject({
+      refused: false,
+      answer: ALLOWED.answer,
+      scopeLabel: '全公司',
+      resultScopeLabel: '本部门及子部门',
+      rowCount: 9,
+      truncated: false,
+      statusText: '查询完成',
+      statusTag: 'success',
+    })
+  })
+
+  it('拒绝态：范围受限 + 本人权限，resultScope 空值不显示', () => {
+    const view = assistantQueryView({
+      refused: true,
+      answer: '你当前的数据范围是“本人”，无法查询本部门在职员工。',
+      scopeLabel: '本人',
+      resultScope: null,
+      resultScopeLabel: null,
+      rowCount: null,
+      truncated: false,
+    })
+    expect(view).toMatchObject({
+      refused: true,
+      answer: '你当前的数据范围是“本人”，无法查询本部门在职员工。',
+      scopeLabel: '本人',
+      resultScopeLabel: '',
+      rowCount: 0,
+      statusText: '范围受限',
+      statusTag: 'warning',
+    })
+  })
+
+  it('空数据：字段全部兜底，不崩', () => {
+    expect(assistantQueryView(null)).toEqual({
+      refused: false,
+      answer: '',
+      scopeLabel: '',
+      resultScopeLabel: '',
+      rowCount: 0,
+      truncated: false,
+      statusText: '查询完成',
+      statusTag: 'success',
+    })
+  })
+
+  it('truncated=true 时保留截断标记', () => {
+    const view = assistantQueryView({ ...ALLOWED, rowCount: 100, truncated: true })
+    expect(view.truncated).toBe(true)
+    expect(view.rowCount).toBe(100)
+  })
+})
+
+describe('员工数据查询错误提示', () => {
+  it('超时显示中文超时提示', () => {
+    expect(assistantQueryErrorText({
+      code: 'ECONNABORTED', message: 'timeout of 30000ms exceeded',
+    })).toBe('查询超时，请稍后重试')
+  })
+
+  it('网络错误显示中文网络提示', () => {
+    expect(assistantQueryErrorText(new Error('Network Error')))
+      .toBe('查询失败：网络异常，请稍后重试')
+  })
+
+  it('业务失败保留后端 msg，并加中文前缀', () => {
+    expect(assistantQueryErrorText(new Error('无权查询员工数据')))
+      .toBe('查询失败：无权查询员工数据')
+  })
+
+  it('HTTP 错误无 msg 时显示状态码与中文提示', () => {
+    expect(assistantQueryErrorText({
+      message: 'Request failed with status code 502',
+      response: { status: 502, data: {} },
+    })).toBe('查询失败（HTTP 502），请稍后重试')
   })
 })

@@ -9,9 +9,40 @@ import {
  * 也不让用户看到一个点不开的方案卡片。
  */
 export function assistantReplyKind(data) {
+  if (data?.kind === 'query') return 'query'
   if (data?.kind === 'plan' && data.planId) return 'plan'
   if (data?.kind === 'clarify') return 'clarify'
   return 'ask'
+}
+
+/**
+ * 员工数据查询结果 → 卡片展示字段。
+ * 允许/拒绝都是后端正常结果；只统一兜底，不改写 answer、不本地计算查询结果。
+ */
+export function assistantQueryView(data) {
+  const refused = data?.refused === true
+  const rowCount = Number(data?.rowCount)
+  return {
+    refused,
+    answer: typeof data?.answer === 'string' ? data.answer : '',
+    scopeLabel: data?.scopeLabel == null ? '' : String(data.scopeLabel),
+    resultScopeLabel: data?.resultScopeLabel == null ? '' : String(data.resultScopeLabel),
+    rowCount: Number.isFinite(rowCount) ? rowCount : 0,
+    truncated: data?.truncated === true,
+    statusText: refused ? '范围受限' : '查询完成',
+    statusTag: refused ? 'warning' : 'success',
+  }
+}
+
+/** 数据查询接口失败/超时时，卡片内显示的中文提示。 */
+export function assistantQueryErrorText(error) {
+  const msg = String(error?.message || '').trim()
+  const backendMsg = String(error?.response?.data?.msg || '').trim()
+  if (error?.code === 'ECONNABORTED' || /timeout/i.test(msg)) return '查询超时，请稍后重试'
+  if (backendMsg) return `查询失败：${backendMsg}`
+  if (error?.response?.status) return `查询失败（HTTP ${error.response.status}），请稍后重试`
+  if (!msg || /network error/i.test(msg)) return '查询失败：网络异常，请稍后重试'
+  return `查询失败：${msg}`
 }
 
 /** 方案卡片摘要：只翻译状态、原样保留 goal/summary，不替后端改写动作与理由。 */
