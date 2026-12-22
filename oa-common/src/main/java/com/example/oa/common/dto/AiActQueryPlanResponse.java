@@ -6,10 +6,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * B121：模型给出的员工查询计划。
+ * B121/B124：模型给出的受限数据查询计划。
  * <p>
  * 这里只是模型输出协议，不是授权依据：business 会再次校验实体和过滤字段，
- * 丢弃模型给出的 id / department_id 条件，并按登录人的 scope 重算范围。
+ * 丢弃模型给出的 id / department_id / employee_id 条件，并按登录人的 scope 重算范围。
  */
 @Data
 public class AiActQueryPlanResponse {

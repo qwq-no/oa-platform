@@ -17,9 +17,11 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalDate;
+
 /**
  * B72：Agent 执行层的模型端点——只负责「说人话 → 结构化动作」，不写库、不持有登录态；B105 增加「问 / 办」路由；
- * B121 增加员工查询计划解析（仍然不写库、不查库，鉴权在 business）。
+ * B121 增加员工查询计划解析，B124 扩展到考勤/请假/额度（仍然不写库、不查库，鉴权在 business）。
  * <p>
  * 两条硬约束沿用 {@code 59} 的教训：<b>关思考</b>（{@code thinking=false}）、
  * 预算只给 {@value #MAX_TOKENS}（开思考会把 150 token 吃光，表现为「什么都解析不出来」）。
@@ -62,31 +64,50 @@ public class AiActController {
             """;
 
     private static final String ROUTE_PROMPT = """
-            你是企业 OA 助手的路由器。只判断用户这句话是「办事」(act)、「提问」(ask) 还是「查系统员工数据」(query)，不要执行任何动作。
+            你是企业 OA 助手的路由器。只判断用户这句话是「办事」(act)、「提问」(ask) 还是「查系统数据」(query)，不要执行任何动作。
             动作白名单：申请请假、撤回请假、批量处理待办（通过/驳回）、发布通知。
             - act：用户明确要求办理一个可执行动作，例如「帮我请三天下周一到周三的年假」「把等我审批的请假都批了」
               「撤回我上个月那张请假单」「发个通知说明天下午停电两小时」。
               只要意图是办事就判 act，即使信息不完整（例如只说「帮我请假」没给日期），后续会再追问细节。
-            - query：用户要查系统数据库里的员工信息，例如「查一下我们部门的在职员工」「我自己的员工信息是什么」
-              「全公司有多少员工」「工号 EMP0005 的岗位」。
-            - ask：其他一切——问制度（如年假怎么算）、一般闲聊，以及没有要求办理上述动作或查询员工数据的话。
+            - query：用户要查询系统数据库里的员工、考勤打卡、请假记录或假期额度，例如「查一下我们部门的在职员工」
+              「我自己的员工信息是什么」「全公司有多少员工」「我这个月有哪些请假记录」「我们部门本月有哪些考勤记录」
+              「我还有多少年假」「工号 EMP0005 的岗位」。即使暂时无法用明细算出统计（如「本月出勤率」「迟到几次」），
+              也归 query，后续会安全拒绝。
+            - ask：其他一切——问制度（如年假怎么算、请假流程）、一般闲聊，以及没有要求办理上述动作或查询系统数据的话。
             只输出 JSON，不要解释，例如：
             {"kind":"query"}
             """;
 
     private static final String QUERY_PLAN_PROMPT = """
-            你是企业 OA 助手的员工查询计划解析器。只输出一个 JSON，不写 SQL、不查数据库、不执行任何动作。
-            - query.entity 只能是 "employee"；query.traverse 必须是 []。
-            - filters 每项 {"field","op","value"}。field 只能是 real_name、employee_no、position、status；
-              status 用数字：1=在职，0=离职。
+            你是企业 OA 助手的受限数据查询计划解析器。只输出一个 JSON，不写 SQL、不查数据库、不执行任何动作。
+            - query.entity 只能是 employee、attendance_record、leave_request、leave_balance 四者之一；
+              query.traverse 必须是 []。
+            - 各实体 filters 的 field 白名单：
+              employee：real_name、employee_no、position、status；
+              attendance_record：real_name、employee_no、check_in_date、check_in_time、check_in_type、time_label；
+              leave_request：real_name、employee_no、leave_type、status、start_date、end_date、duration_days；
+              leave_balance：real_name、employee_no、leave_type、year、total_days、used_days、remaining_days。
+              实体：employee=员工，attendance_record=考勤打卡记录，leave_request=请假记录，leave_balance=假期额度。
+            - 枚举：employee.status 用数字 1=在职、0=离职；leave_type 用 annual/sick/personal/marriage；
+              leave_request.status 用 pending/approved/rejected/cancelled/closed；check_in_type 用 normal/makeup。
+            - filters 每项 {"field","op","value"}。
             - op 只能是 eq、ne、gt、gte、lt、lte、in、not_in、contains（默认 eq）；in/not_in 的 value 是非空数组。
-            - 不要输出 id 或 department_id 过滤，后端会按当前登录人的数据范围加上。
+            - 不要输出 id、department_id、employee_id 过滤，后端会按当前登录人的数据范围加上。
             - requestedScope 只能是 "self"（本人）、"department"（本部门/我们部门）或 "company"（全公司）；
               它表示用户在问题里要求的范围，不是登录人的实际数据范围；用户没有明确说范围时用 "unspecified"。
             - targetDepartmentName：只有用户点名了一个具体部门（如“研发部”）才填写该部门名；
               用户说“我们部门/本部门”或没提部门名时填空字符串。
-            只输出 JSON，例如：
-            {"requestedScope":"department","targetDepartmentName":"","query":{"entity":"employee","filters":[{"field":"status","op":"eq","value":1}],"traverse":[]}}
+            - 用户消息会给出“今天：YYYY-MM-DD”，只能据此把相对日期换算为绝对 ISO 日期：
+              今天=该日期；本周=本周一~周日；本月=本月1日~月末；不要按其它日期猜测。
+              attendance_record 的“本周/本月/今天”用 check_in_date 在对应区间；
+              leave_request 的“本周/本月/今天有哪些请假记录”用 start_date 在对应区间；
+              leave_balance 是年度额度，不用相对日期过滤。
+            - “全公司有多少员工/多少条请假记录/多少条考勤记录”这类可用对应实体的明细行数回答的
+              “多少/哪些”查询，照常生成该实体的 filters；不要写 COUNT，后端用查询行数回答。
+            - 出勤率、迟到几次、按人汇总、平均值、待办数量等需要聚合才能回答的问题不要生成明细查询，
+              只输出 {"degraded":true,"reason":"需要统计能力"}；不要拿明细行冒充统计，也不要编造 SQL。
+            - 只输出 JSON，例如：
+            {"requestedScope":"department","targetDepartmentName":"","query":{"entity":"attendance_record","filters":[{"field":"check_in_date","op":"gte","value":"2026-12-01"},{"field":"check_in_date","op":"lte","value":"2026-12-31"}],"traverse":[]}}
             """;
 
     private final DeepSeekClient deepSeekClient;
@@ -215,7 +236,7 @@ public class AiActController {
     }
 
     /**
-     * B121：一句话 → 员工查询计划（仅限白名单字段）；不查库、不负责鉴权。
+     * B121/B124：一句话 → 受限数据查询计划（仅限四个实体及各自白名单字段）；不查库、不负责鉴权。
      * <p>
      * 未配置 Key、调用失败或模型输出不合法时 {@code degraded=true}，business 据此不查语义层；
      * 不会退化成无范围全查。
@@ -238,9 +259,12 @@ public class AiActController {
             log.warn("未配置 DeepSeek API Key，员工查询计划降级");
             return Result.success(response);
         }
+        String today = request.getToday() == null || request.getToday().isBlank()
+                ? LocalDate.now().toString() : request.getToday().trim();
         String userPrompt = "用户问题：" + text
                 + "\n登录人的实际数据范围（只作上下文，不是用户请求的范围）：" + nullToEmpty(request.getScopeLabel())
-                + "\n本人所在部门名：" + nullToEmpty(request.getDeptName());
+                + "\n本人所在部门名：" + nullToEmpty(request.getDeptName())
+                + "\n今天：" + today;
         long start = System.currentTimeMillis();
         try {
             DeepSeekClient.Completion completion = deepSeekClient.complete(
@@ -250,9 +274,10 @@ public class AiActController {
             response.setDegraded(true);
             response.setReason("查询计划调用失败: " + e.getMessage());
             response.setQuery(null);
-            log.warn("员工查询计划调用失败: {}", e.getMessage());
+            log.warn("数据查询计划调用失败: {}", e.getMessage());
         }
-        log.info("员工查询计划: requestedScope={}, degraded={}, filters={}, 耗时 {}ms",
+        log.info("数据查询计划: entity={}, requestedScope={}, degraded={}, filters={}, 耗时 {}ms",
+                response.getQuery() == null ? null : response.getQuery().getEntity(),
                 response.getRequestedScope(), response.isDegraded(),
                 response.getQuery() == null || response.getQuery().getFilters() == null
                         ? 0 : response.getQuery().getFilters().size(),

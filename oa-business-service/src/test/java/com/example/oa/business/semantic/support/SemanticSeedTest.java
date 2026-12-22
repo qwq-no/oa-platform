@@ -26,9 +26,31 @@ class SemanticSeedTest {
     @Test
     void 种子可解析且实体关系规则数量符合预期() throws Exception {
         SemanticSeed seed = read();
-        assertEquals(4, seed.getEntities().size());
+        assertEquals(7, seed.getEntities().size());
         assertEquals(6, seed.getRelations().size());
         assertEquals(6, seed.getRules().size());
+    }
+
+    @Test
+    void 新增考勤请假额度实体指向只读视图且列与迁移契约一致() throws Exception {
+        SemanticSeed seed = read();
+        Map<String, List<String>> expected = Map.of(
+                "attendance_record", List.of("id", "employee_id", "employee_no", "real_name",
+                        "department_id", "dept_name", "check_in_date", "check_in_time", "time_label",
+                        "check_in_type", "check_in_type_label"),
+                "leave_request", List.of("id", "employee_id", "employee_no", "real_name",
+                        "department_id", "dept_name", "leave_type", "leave_type_label", "start_date",
+                        "end_date", "duration_days", "status", "status_label", "reason", "created_at"),
+                "leave_balance", List.of("id", "employee_id", "employee_no", "real_name",
+                        "department_id", "dept_name", "leave_type", "leave_type_label", "year",
+                        "total_days", "used_days", "remaining_days"));
+        for (Map.Entry<String, List<String>> entry : expected.entrySet()) {
+            SemanticSeed.EntitySeed entity = seed.getEntities().stream()
+                    .filter(e -> entry.getKey().equals(e.getKey()))
+                    .findFirst().orElseThrow();
+            assertEquals("v_semantic_" + entry.getKey(), entity.getTable());
+            assertEquals(entry.getValue(), entity.getColumns());
+        }
     }
 
     @Test

@@ -15,7 +15,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * B72：动作解析 / 修订的 JSON 协议；B105 增加「问 or 办」路由结果解析；B121 增加员工查询计划解析。
+ * B72：动作解析 / 修订的 JSON 协议；B105 增加「问 or 办」路由结果解析；
+ * B121 增加员工查询计划解析，B124 扩展到考勤/请假/额度四个受限实体。
  * <p>
  * 只做三件事：剥代码围栏、解析 JSON、把结果收敛成**调用方可以直接判空**的结构。
  * 模型输出不可信：动作不在白名单、参数不是对象、patch 步号缺失，一律降级成 clarify / 空 patch，
@@ -29,11 +30,18 @@ public final class AiActProtocol {
 
     /** B121：模型查询计划允许的请求范围；未说范围时用 unspecified。 */
     public static final Set<String> REQUESTED_SCOPES = Set.of("self", "department", "company", "unspecified");
-    /** B121：模型可用的员工过滤字段；id / department_id 永远由 business 按登录态重算。 */
-    public static final Set<String> QUERY_FIELDS = Set.of("real_name", "employee_no", "position", "status");
+    /** B121/B124：四个允许实体各自的过滤字段白名单；身份字段永远由 business 按登录态重算。 */
+    public static final Map<String, Set<String>> QUERY_FIELDS = Map.of(
+            "employee", Set.of("real_name", "employee_no", "position", "status"),
+            "attendance_record", Set.of("real_name", "employee_no", "check_in_date", "check_in_time",
+                    "check_in_type", "time_label"),
+            "leave_request", Set.of("real_name", "employee_no", "leave_type", "status", "start_date",
+                    "end_date", "duration_days"),
+            "leave_balance", Set.of("real_name", "employee_no", "leave_type", "year", "total_days",
+                    "used_days", "remaining_days"));
     private static final Set<String> QUERY_OPS =
             Set.of("eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "contains");
-    private static final Set<String> IDENTITY_FIELDS = Set.of("id", "department_id");
+    private static final Set<String> IDENTITY_FIELDS = Set.of("id", "department_id", "employee_id");
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -105,14 +113,19 @@ public final class AiActProtocol {
     /**
      * B121：解析 {@code POST /ai/act/query-plan} 的正文。
      * <p>
-     * 不合法、实体不是 employee、范围/过滤字段/运算符不在白名单时标记 degraded，query 置空；
-     * 模型偷塞的 id / department_id 过滤一律丢弃（business 还会再丢弃一次并加自己的范围条件）。
-     * traverse 强制为空数组，只允许员工筛选，不做关联跳转。
+     * 不合法、实体/范围/过滤字段/运算符不在白名单、模型标记 degraded 时标记 degraded，query 置空；
+     * 模型偷塞的 id / department_id / employee_id 过滤一律丢弃（business 还会再丢弃一次并加自己的范围条件）。
+     * traverse 强制为空数组，只允许四个受限实体的明细筛选，不做关联跳转。
      */
     public static void fillQueryPlan(String content, AiActQueryPlanResponse response) {
         JsonNode node = read(content);
         if (node == null || !node.isObject()) {
             degrade(response, "查询计划不是合法 JSON");
+            return;
+        }
+        JsonNode degradedNode = node.get("degraded");
+        if (degradedNode != null && degradedNode.asBoolean(false)) {
+            degrade(response, "模型标记为不支持");
             return;
         }
         String requested = text(node, "requestedScope");
@@ -130,8 +143,10 @@ public final class AiActProtocol {
             return;
         }
         String entity = text(queryNode, "entity");
-        if (!"employee".equals(entity)) {
-            degrade(response, "查询计划只允许 employee 实体");
+        entity = entity == null ? null : entity.trim();
+        Set<String> allowedFields = entity == null ? null : QUERY_FIELDS.get(entity);
+        if (allowedFields == null) {
+            degrade(response, "查询计划实体不在白名单");
             return;
         }
         JsonNode filtersNode = queryNode.get("filters");
@@ -155,7 +170,7 @@ public final class AiActProtocol {
                 if (IDENTITY_FIELDS.contains(field)) {
                     continue;
                 }
-                if (!QUERY_FIELDS.contains(field)) {
+                if (!allowedFields.contains(field)) {
                     degrade(response, "查询计划包含不允许的过滤字段");
                     return;
                 }
@@ -184,7 +199,7 @@ public final class AiActProtocol {
             }
         }
         AiActQueryPlanResponse.Query query = new AiActQueryPlanResponse.Query();
-        query.setEntity("employee");
+        query.setEntity(entity);
         query.setFilters(filters);
         query.setTraverse(List.of());
 

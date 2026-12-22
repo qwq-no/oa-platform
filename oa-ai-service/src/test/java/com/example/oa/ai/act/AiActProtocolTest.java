@@ -6,7 +6,10 @@ import com.example.oa.common.dto.AiActReviseResponse;
 import com.example.oa.common.dto.AiActRouteResponse;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -198,5 +201,124 @@ class AiActProtocolTest {
                 """, badIn);
         assertTrue(badIn.isDegraded());
         assertNull(badIn.getQuery());
+    }
+
+    @Test
+    void query_plan_attendance_allows_only_attendance_fields_and_drops_identity_filters() {
+        AiActQueryPlanResponse response = new AiActQueryPlanResponse();
+        AiActProtocol.fillQueryPlan("""
+                {"requestedScope":"department","query":{"entity":"attendance_record","filters":[
+                  {"field":"check_in_date","op":"gte","value":"2026-12-01"},
+                  {"field":"check_in_time","op":"gte","value":"2026-12-01 00:00:00"},
+                  {"field":"check_in_type","op":"eq","value":"normal"},
+                  {"field":"time_label","op":"contains","value":"上午"},
+                  {"field":"real_name","op":"contains","value":"黄"},
+                  {"field":"employee_no","op":"eq","value":"EMP9012"},
+                  {"field":"id","op":"eq","value":"att1"},
+                  {"field":"department_id","op":"eq","value":"d4"},
+                  {"field":"employee_id","op":"eq","value":"demo-e-9012"}
+                ],"traverse":[{"relation":"employee_in_department","depth":1}]}}
+                """, response);
+
+        assertFalse(response.isDegraded());
+        assertEquals("attendance_record", response.getQuery().getEntity());
+        assertEquals(List.of("check_in_date", "check_in_time", "check_in_type", "time_label",
+                "real_name", "employee_no"), fieldNames(response));
+        assertTrue(response.getQuery().getTraverse().isEmpty());
+    }
+
+    @Test
+    void query_plan_leave_request_allows_leave_fields_and_drops_identity_filters() {
+        AiActQueryPlanResponse response = new AiActQueryPlanResponse();
+        AiActProtocol.fillQueryPlan("""
+                {"requestedScope":"self","query":{"entity":"leave_request","filters":[
+                  {"field":"real_name","op":"contains","value":"黄"},
+                  {"field":"employee_no","op":"eq","value":"EMP9012"},
+                  {"field":"leave_type","op":"eq","value":"annual"},
+                  {"field":"status","op":"eq","value":"approved"},
+                  {"field":"start_date","op":"gte","value":"2026-12-01"},
+                  {"field":"end_date","op":"lte","value":"2026-12-31"},
+                  {"field":"duration_days","op":"gte","value":1},
+                  {"field":"id","op":"eq","value":"leave1"},
+                  {"field":"department_id","op":"eq","value":"d4"},
+                  {"field":"employee_id","op":"eq","value":"demo-e-9012"}
+                ],"traverse":[]}}
+                """, response);
+
+        assertFalse(response.isDegraded());
+        assertEquals("leave_request", response.getQuery().getEntity());
+        assertEquals(List.of("real_name", "employee_no", "leave_type", "status",
+                "start_date", "end_date", "duration_days"), fieldNames(response));
+    }
+
+    @Test
+    void query_plan_leave_balance_allows_only_balance_fields_and_drops_identity_filters() {
+        AiActQueryPlanResponse response = new AiActQueryPlanResponse();
+        AiActProtocol.fillQueryPlan("""
+                {"requestedScope":"self","query":{"entity":"leave_balance","filters":[
+                  {"field":"real_name","op":"contains","value":"孙"},
+                  {"field":"employee_no","op":"eq","value":"EMP0005"},
+                  {"field":"leave_type","op":"eq","value":"annual"},
+                  {"field":"year","op":"eq","value":2026},
+                  {"field":"total_days","op":"gte","value":1},
+                  {"field":"used_days","op":"gte","value":0},
+                  {"field":"remaining_days","op":"gt","value":0},
+                  {"field":"id","op":"eq","value":"lb1"},
+                  {"field":"department_id","op":"eq","value":"d4"},
+                  {"field":"employee_id","op":"eq","value":"e5"}
+                ],"traverse":[]}}
+                """, response);
+
+        assertFalse(response.isDegraded());
+        assertEquals("leave_balance", response.getQuery().getEntity());
+        assertEquals(List.of("real_name", "employee_no", "leave_type", "year",
+                "total_days", "used_days", "remaining_days"), fieldNames(response));
+    }
+
+    @Test
+    void query_plan_explicit_degraded_flag_degrades() {
+        AiActQueryPlanResponse response = new AiActQueryPlanResponse();
+        AiActProtocol.fillQueryPlan("""
+                {"degraded":true,"reason":"需要统计能力","requestedScope":"company",
+                 "query":{"entity":"leave_request","filters":[],"traverse":[]}}
+                """, response);
+
+        assertTrue(response.isDegraded());
+        assertNull(response.getQuery());
+        assertEquals("模型标记为不支持", response.getReason());
+    }
+
+    @Test
+    void query_plan_rejects_field_from_another_entity_whitelist() {
+        AiActQueryPlanResponse response = new AiActQueryPlanResponse();
+        AiActProtocol.fillQueryPlan("""
+                {"requestedScope":"company","query":{"entity":"attendance_record","filters":[
+                  {"field":"position","op":"eq","value":"职员"}
+                ],"traverse":[]}}
+                """, response);
+
+        assertTrue(response.isDegraded());
+        assertNull(response.getQuery());
+    }
+
+    @Test
+    void query_plan_missing_or_unknown_entity_degrades() {
+        AiActQueryPlanResponse missing = new AiActQueryPlanResponse();
+        AiActProtocol.fillQueryPlan(
+                "{\"requestedScope\":\"self\",\"query\":{\"filters\":[],\"traverse\":[]}}", missing);
+        assertTrue(missing.isDegraded());
+        assertNull(missing.getQuery());
+
+        AiActQueryPlanResponse unknown = new AiActQueryPlanResponse();
+        AiActProtocol.fillQueryPlan("""
+                {"requestedScope":"self","query":{"entity":"attendance_daily_stats","filters":[],"traverse":[]}}
+                """, unknown);
+        assertTrue(unknown.isDegraded());
+        assertNull(unknown.getQuery());
+    }
+
+    private static List<String> fieldNames(AiActQueryPlanResponse response) {
+        return response.getQuery().getFilters().stream()
+                .map(AiActQueryPlanResponse.Filter::getField).toList();
     }
 }

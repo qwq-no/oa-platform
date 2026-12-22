@@ -17,6 +17,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashSet;
@@ -25,10 +27,11 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * B121：AI 助手的受限员工数据查询。
+ * B121/B124：AI 助手的受限数据查询（员工 / 考勤记录 / 请假记录 / 假期额度）。
  * <p>
  * 顺序固定：取登录态 scope → 模型只负责把问题变成计划 → 后端校验范围与白名单 →
- * 按登录态重算员工 id 集合并强制加 {@code id in (...)} → 调既有语义查询（≤200 行）→ 用查询行拼答案。
+ * 按登录态重算员工 id 集合并强制加 {@code id in (...)}（员工）或 {@code employee_id in (...)}
+ * （考勤/请假/额度）→ 调既有语义查询（≤200 行）→ 用查询行拼答案。
  * 模型无权决定数据范围，也不把模型文字当成答案；超范围/跨部门/降级都绝不调用语义查询。
  */
 @Slf4j
@@ -40,11 +43,26 @@ public class AssistantDataQueryService {
     static final String DEPARTMENT = "department";
     static final String COMPANY = "company";
     static final String UNSPECIFIED = "unspecified";
+    static final String ATTENDANCE_RECORD = "attendance_record";
+    static final String LEAVE_REQUEST = "leave_request";
+    static final String LEAVE_BALANCE = "leave_balance";
 
     static final String ANSWER_GUIDANCE =
             "暂时无法理解要查的员工范围/条件，请说明本人、本部门还是全公司。";
-    private static final Set<String> ALLOWED_FIELDS = Set.of("real_name", "employee_no", "position", "status");
-    private static final Set<String> IDENTITY_FIELDS = Set.of("id", "department_id");
+    private static final Map<String, String> ENTITY_LABELS = Map.of(
+            "employee", "员工",
+            ATTENDANCE_RECORD, "考勤记录",
+            LEAVE_REQUEST, "请假记录",
+            LEAVE_BALANCE, "假期额度");
+    private static final Map<String, Set<String>> ALLOWED_FIELDS = Map.of(
+            "employee", Set.of("real_name", "employee_no", "position", "status"),
+            ATTENDANCE_RECORD, Set.of("real_name", "employee_no", "check_in_date", "check_in_time",
+                    "check_in_type", "time_label"),
+            LEAVE_REQUEST, Set.of("real_name", "employee_no", "leave_type", "status", "start_date",
+                    "end_date", "duration_days"),
+            LEAVE_BALANCE, Set.of("real_name", "employee_no", "leave_type", "year", "total_days",
+                    "used_days", "remaining_days"));
+    private static final Set<String> IDENTITY_FIELDS = Set.of("id", "department_id", "employee_id");
     private static final Set<String> ALLOWED_OPS =
             Set.of("eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "contains");
 
@@ -68,6 +86,7 @@ public class AssistantDataQueryService {
             planRequest.setText(text);
             planRequest.setScopeLabel(scopeLabel(actualScope));
             planRequest.setDeptName(deptName);
+            planRequest.setToday(LocalDate.now().toString());
             Result<AiActQueryPlanResponse> result = aiActClient.queryPlan(planRequest);
             plan = result == null || result.getCode() == null || result.getCode() != 1
                     ? null : result.getData();
@@ -87,10 +106,13 @@ public class AssistantDataQueryService {
         }
         vo.setRequestedScope(requested);
         AiActQueryPlanResponse.Query query = plan.getQuery();
-        if (query == null || !"employee".equals(query.getEntity())) {
+        String entity = query == null || query.getEntity() == null ? null : query.getEntity().trim();
+        if (entity == null || !ENTITY_LABELS.containsKey(entity)) {
             vo.setAnswer(scopePrefix(actualScope) + ANSWER_GUIDANCE);
             return vo;
         }
+        vo.setEntity(entity);
+        vo.setEntityLabel(ENTITY_LABELS.get(entity));
 
         String targetDept = plan.getTargetDepartmentName();
         if (targetDept != null && !targetDept.isBlank()
@@ -116,20 +138,21 @@ public class AssistantDataQueryService {
         }
         if (restrict && (allowedIds == null || allowedIds.isEmpty())) {
             fillResultScope(vo, effective);
-            vo.setAnswer(answer(actualScope, effective, List.of(), false));
+            vo.setAnswer(answer(actualScope, effective, entity, List.of(), false));
             return vo;
         }
 
         SemanticQueryRequest semantic = new SemanticQueryRequest();
-        semantic.setEntity("employee");
+        semantic.setEntity(entity);
         semantic.setTraverse(List.of());
         List<SemanticQueryRequest.Filter> filters = new ArrayList<>();
         if (restrict) {
-            filters.add(filter("id", "in", new ArrayList<>(new LinkedHashSet<>(allowedIds))));
+            String scopeColumn = "employee".equals(entity) ? "id" : "employee_id";
+            filters.add(filter(scopeColumn, "in", new ArrayList<>(new LinkedHashSet<>(allowedIds))));
         }
         if (query.getFilters() != null) {
             for (AiActQueryPlanResponse.Filter modelFilter : query.getFilters()) {
-                SemanticQueryRequest.Filter safe = safeFilter(modelFilter);
+                SemanticQueryRequest.Filter safe = safeFilter(entity, modelFilter);
                 if (safe != null) {
                     filters.add(safe);
                 }
@@ -150,7 +173,7 @@ public class AssistantDataQueryService {
         vo.setRowCount(rows.size());
         vo.setTruncated(result != null && result.isTruncated());
         fillResultScope(vo, effective);
-        vo.setAnswer(answer(actualScope, effective, rows, vo.isTruncated()));
+        vo.setAnswer(answer(actualScope, effective, entity, rows, vo.isTruncated()));
         return vo;
     }
 
@@ -256,15 +279,16 @@ public class AssistantDataQueryService {
     }
 
     /**
-     * 模型给的过滤条件只复制安全部分：id/department_id 与其他非白名单字段直接丢弃，
+     * 模型给的过滤条件只复制安全部分：id/department_id/employee_id 与该实体其他非白名单字段直接丢弃，
      * 运算符/值不合法也丢弃。前端或模型都不能通过 filter 改变服务端算出的范围。
      */
-    private static SemanticQueryRequest.Filter safeFilter(AiActQueryPlanResponse.Filter source) {
+    private static SemanticQueryRequest.Filter safeFilter(String entity, AiActQueryPlanResponse.Filter source) {
         if (source == null || source.getField() == null) {
             return null;
         }
         String field = source.getField().trim();
-        if (IDENTITY_FIELDS.contains(field) || !ALLOWED_FIELDS.contains(field)) {
+        Set<String> allowed = ALLOWED_FIELDS.get(entity);
+        if (allowed == null || IDENTITY_FIELDS.contains(field) || !allowed.contains(field)) {
             return null;
         }
         String op = source.getOp() == null || source.getOp().isBlank()
@@ -283,13 +307,26 @@ public class AssistantDataQueryService {
         return filter(field, op, value);
     }
 
-    private static String answer(int actualScope, String resultScope, List<Map<String, Object>> rows,
-                                 boolean truncated) {
-        StringBuilder sb = new StringBuilder(resultPrefix(actualScope, resultScope))
-                .append("共查到 ").append(rows.size()).append(" 名员工");
+    private static String answer(int actualScope, String resultScope, String entity,
+                                 List<Map<String, Object>> rows, boolean truncated) {
+        StringBuilder sb = new StringBuilder(resultPrefix(actualScope, resultScope));
+        switch (entity) {
+            case ATTENDANCE_RECORD -> appendAttendance(sb, rows);
+            case LEAVE_REQUEST -> appendLeaveRequest(sb, rows);
+            case LEAVE_BALANCE -> appendLeaveBalance(sb, rows);
+            default -> appendEmployee(sb, rows);
+        }
+        if (truncated) {
+            sb.append("结果超过 200 条，已截断。");
+        }
+        return sb.toString();
+    }
+
+    private static void appendEmployee(StringBuilder sb, List<Map<String, Object>> rows) {
+        sb.append("共查到 ").append(rows.size()).append(" 名员工");
         if (rows.isEmpty()) {
             sb.append("，在当前范围内没有查到员工。");
-            return sb.toString();
+            return;
         }
         sb.append("：");
         int shown = Math.min(10, rows.size());
@@ -298,18 +335,133 @@ public class AssistantDataQueryService {
                 sb.append('、');
             }
             Map<String, Object> row = rows.get(i);
-            Object name = row == null ? null : row.get("employee.real_name");
-            Object no = row == null ? null : row.get("employee.employee_no");
+            Object name = rowValue(row, "employee.real_name");
+            Object no = rowValue(row, "employee.employee_no");
             sb.append(name == null ? "（未知）" : name)
                     .append('（').append(no == null ? "—" : no).append('）');
         }
-        if (rows.size() > shown) {
-            sb.append(" 等，仅列出前 10 名");
-        }
+        appendMore(sb, rows.size(), "名");
         sb.append('。');
-        if (truncated) {
-            sb.append("结果超过 200 条，已截断。");
+    }
+
+    private static void appendAttendance(StringBuilder sb, List<Map<String, Object>> rows) {
+        sb.append("共查到 ").append(rows.size()).append(" 条考勤记录");
+        if (rows.isEmpty()) {
+            sb.append("，在当前范围内没有查到考勤记录。");
+            return;
         }
-        return sb.toString();
+        sb.append("：");
+        int shown = Math.min(10, rows.size());
+        for (int i = 0; i < shown; i++) {
+            if (i > 0) {
+                sb.append('；');
+            }
+            Map<String, Object> row = rows.get(i);
+            sb.append(textValue(row, "attendance_record.check_in_date", "—"))
+                    .append(' ').append(textValue(row, "attendance_record.time_label", "—"))
+                    .append(' ').append(textValue(row, "attendance_record.check_in_type_label", "—"))
+                    .append('（').append(textValue(row, "attendance_record.real_name", "未知")).append('）');
+        }
+        appendMore(sb, rows.size(), "条");
+        sb.append('。');
+    }
+
+    private static void appendLeaveRequest(StringBuilder sb, List<Map<String, Object>> rows) {
+        sb.append("共查到 ").append(rows.size()).append(" 条请假记录，合计 ")
+                .append(decimalText(sumDecimal(rows, "leave_request.duration_days"))).append(" 天");
+        if (rows.isEmpty()) {
+            sb.append("，在当前范围内没有查到请假记录。");
+            return;
+        }
+        sb.append("：");
+        int shown = Math.min(10, rows.size());
+        for (int i = 0; i < shown; i++) {
+            if (i > 0) {
+                sb.append('；');
+            }
+            Map<String, Object> row = rows.get(i);
+            sb.append(textValue(row, "leave_request.real_name", "未知")).append(' ')
+                    .append(textValue(row, "leave_request.start_date", "—")).append('~')
+                    .append(textValue(row, "leave_request.end_date", "—")).append(' ')
+                    .append(textValue(row, "leave_request.leave_type_label", "—")).append(' ')
+                    .append(decimalText(rowValue(row, "leave_request.duration_days"))).append(" 天（")
+                    .append(textValue(row, "leave_request.status_label", "—")).append('）');
+        }
+        appendMore(sb, rows.size(), "条");
+        sb.append('。');
+    }
+
+    private static void appendLeaveBalance(StringBuilder sb, List<Map<String, Object>> rows) {
+        sb.append("共查到 ").append(rows.size()).append(" 条假期额度");
+        if (rows.isEmpty()) {
+            sb.append("，在当前范围内没有查到假期额度。");
+            return;
+        }
+        sb.append("：");
+        int shown = Math.min(10, rows.size());
+        for (int i = 0; i < shown; i++) {
+            if (i > 0) {
+                sb.append('；');
+            }
+            Map<String, Object> row = rows.get(i);
+            sb.append(textValue(row, "leave_balance.real_name", "未知")).append(' ')
+                    .append(textValue(row, "leave_balance.year", "—")).append(" 年 ")
+                    .append(textValue(row, "leave_balance.leave_type_label", "—")).append("：总额 ")
+                    .append(decimalText(rowValue(row, "leave_balance.total_days"))).append(" 天、已用 ")
+                    .append(decimalText(rowValue(row, "leave_balance.used_days"))).append(" 天、剩余 ")
+                    .append(decimalText(rowValue(row, "leave_balance.remaining_days"))).append(" 天");
+        }
+        appendMore(sb, rows.size(), "条");
+        sb.append('。');
+    }
+
+    private static void appendMore(StringBuilder sb, int total, String unit) {
+        if (total > 10) {
+            sb.append(" 等，仅列出前 10 ").append(unit);
+        }
+    }
+
+    private static Object rowValue(Map<String, Object> row, String key) {
+        return row == null ? null : row.get(key);
+    }
+
+    private static String textValue(Map<String, Object> row, String key, String fallback) {
+        Object value = rowValue(row, key);
+        if (value == null) {
+            return fallback;
+        }
+        String text = String.valueOf(value);
+        return text.isBlank() ? fallback : text;
+    }
+
+    private static String decimalText(Object value) {
+        if (value == null) {
+            return "—";
+        }
+        try {
+            BigDecimal decimal = value instanceof BigDecimal exact
+                    ? exact : new BigDecimal(String.valueOf(value));
+            decimal = decimal.stripTrailingZeros();
+            return decimal.scale() <= 0 ? decimal.toBigInteger().toString() : decimal.toPlainString();
+        } catch (NumberFormatException e) {
+            return String.valueOf(value);
+        }
+    }
+
+    private static BigDecimal sumDecimal(List<Map<String, Object>> rows, String key) {
+        BigDecimal total = BigDecimal.ZERO;
+        for (Map<String, Object> row : rows) {
+            Object value = rowValue(row, key);
+            if (value == null) {
+                continue;
+            }
+            try {
+                total = total.add(value instanceof BigDecimal exact
+                        ? exact : new BigDecimal(String.valueOf(value)));
+            } catch (NumberFormatException ignored) {
+                // 语义层返回的数值列应可解析；个别坏值不参与合计，更不能让模型文字冒充数字。
+            }
+        }
+        return total;
     }
 }

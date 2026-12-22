@@ -18,6 +18,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -133,6 +135,7 @@ class AssistantDataQueryServiceTest {
         assertEquals("我自己的员工信息", planCaptor.getValue().getText());
         assertEquals("本人", planCaptor.getValue().getScopeLabel());
         assertEquals("研发部", planCaptor.getValue().getDeptName());
+        assertEquals(LocalDate.now().toString(), planCaptor.getValue().getToday());
     }
 
     @Test
@@ -450,6 +453,290 @@ class AssistantDataQueryServiceTest {
         assertTrue(vo.getAnswer().contains("暂时无法执行这个员工查询条件"));
     }
 
+    @Test
+    void leave_request_self_uses_employee_id_and_formats_rows_and_sum() {
+        stubPlan(planFor("leave_request", "self", null,
+                filter("start_date", "gte", "2026-12-01"),
+                filter("start_date", "lte", "2026-12-31")));
+        stubRows(result(false,
+                leaveRow("张三", "2026-12-10", "2026-12-11", "年假", "2.0", "已通过"),
+                leaveRow("张三", "2026-12-20", "2026-12-20", "病假", "1.5", "审批中")));
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "我这个月有哪些请假记录");
+
+        assertFalse(vo.isRefused());
+        assertEquals("leave_request", vo.getEntity());
+        assertEquals("请假记录", vo.getEntityLabel());
+        assertEquals("self", vo.getResultScope());
+        assertEquals("本人", vo.getResultScopeLabel());
+        assertEquals(2, vo.getRowCount());
+        assertEquals("本次查询范围：本人；你的数据权限：本人；共查到 2 条请假记录，合计 3.5 天："
+                + "张三 2026-12-10~2026-12-11 年假 2 天（已通过）；"
+                + "张三 2026-12-20~2026-12-20 病假 1.5 天（审批中）。", vo.getAnswer());
+        SemanticQueryRequest request = capturedSemantic();
+        assertEquals("leave_request", request.getEntity());
+        assertEquals(List.of(), request.getTraverse());
+        assertEquals(List.of("employee_id", "start_date", "start_date"), fields(request));
+        assertEquals("employee_id", request.getFilters().get(0).getField());
+        assertEquals(List.of(EMPLOYEE), request.getFilters().get(0).getValue());
+        assertEquals("gte", request.getFilters().get(1).getOp());
+        assertEquals("2026-12-01", request.getFilters().get(1).getValue());
+        assertEquals("lte", request.getFilters().get(2).getOp());
+        assertEquals("2026-12-31", request.getFilters().get(2).getValue());
+        verifyNoInteractions(dataScopeService);
+    }
+
+    @Test
+    void attendance_department_scope3_uses_employee_id_filter_and_formats_answer() {
+        scope(3);
+        stubPlan(planFor("attendance_record", "department", null));
+        when(dataScopeService.visibleEmployeeIds(EMPLOYEE, 2)).thenReturn(Set.of("E5", "E6"));
+        stubRows(result(false, attendanceRow("王五", "2026-12-01", "上午签到", "正常打卡")));
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "我们部门本月有哪些考勤记录");
+
+        assertFalse(vo.isRefused());
+        assertEquals("attendance_record", vo.getEntity());
+        assertEquals("考勤记录", vo.getEntityLabel());
+        assertEquals("department", vo.getRequestedScope());
+        assertEquals("department", vo.getResultScope());
+        assertEquals("本部门及子部门", vo.getResultScopeLabel());
+        assertEquals(3, vo.getScope());
+        assertEquals("全公司", vo.getScopeLabel());
+        assertEquals(1, vo.getRowCount());
+        assertEquals("本次查询范围：本部门及子部门；你的数据权限：全公司；"
+                + "共查到 1 条考勤记录：2026-12-01 上午签到 正常打卡（王五）。", vo.getAnswer());
+        SemanticQueryRequest request = capturedSemantic();
+        assertEquals("attendance_record", request.getEntity());
+        assertEquals(List.of("employee_id"), fields(request));
+        assertEquals(Set.of("E5", "E6"), Set.copyOf(filterValues(request, "employee_id")));
+        verify(dataScopeService).visibleEmployeeIds(EMPLOYEE, 2);
+    }
+
+    @Test
+    void leave_balance_company_scope3_formats_answer_without_scope_filter() {
+        scope(3);
+        stubPlan(planFor("leave_balance", "company", null,
+                filter("year", "eq", 2026), filter("remaining_days", "gt", 0)));
+        stubRows(result(false, balanceRow("孙丽华", 2026, "年假", "10.0", "3.0", "7.0")));
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "全公司假期额度");
+
+        assertFalse(vo.isRefused());
+        assertEquals("leave_balance", vo.getEntity());
+        assertEquals("假期额度", vo.getEntityLabel());
+        assertEquals("company", vo.getResultScope());
+        assertEquals("全公司", vo.getResultScopeLabel());
+        assertEquals(1, vo.getRowCount());
+        assertEquals("本次查询范围：全公司；你的数据权限：全公司；共查到 1 条假期额度："
+                + "孙丽华 2026 年 年假：总额 10 天、已用 3 天、剩余 7 天。", vo.getAnswer());
+        SemanticQueryRequest request = capturedSemantic();
+        assertEquals("leave_balance", request.getEntity());
+        assertEquals(List.of("year", "remaining_days"), fields(request));
+        assertEquals(2026, request.getFilters().get(0).getValue());
+        assertEquals(0, request.getFilters().get(1).getValue());
+        verifyNoInteractions(dataScopeService);
+    }
+
+    @Test
+    void attendance_filter_whitelist_accepts_only_attendance_fields_and_drops_identities() {
+        scope(3);
+        stubPlan(planFor("attendance_record", "company", null,
+                filter("real_name", "contains", "王"),
+                filter("employee_no", "eq", "EMP9006"),
+                filter("check_in_date", "gte", "2026-12-01"),
+                filter("check_in_time", "gte", "2026-12-01 00:00:00"),
+                filter("check_in_type", "eq", "normal"),
+                filter("time_label", "contains", "上午"),
+                filter("id", "eq", "att1"),
+                filter("department_id", "eq", "d4"),
+                filter("employee_id", "eq", "demo-e-9006"),
+                filter("status", "eq", 1)));
+        stubRows(result(false));
+
+        service.query(EMPLOYEE, "考勤");
+
+        SemanticQueryRequest request = capturedSemantic();
+        assertEquals(List.of("real_name", "employee_no", "check_in_date", "check_in_time",
+                "check_in_type", "time_label"), fields(request));
+    }
+
+    @Test
+    void leave_request_filter_whitelist_accepts_only_leave_fields_and_drops_identities() {
+        scope(3);
+        stubPlan(planFor("leave_request", "company", null,
+                filter("real_name", "contains", "黄"),
+                filter("employee_no", "eq", "EMP9012"),
+                filter("leave_type", "eq", "annual"),
+                filter("status", "eq", "approved"),
+                filter("start_date", "gte", "2026-12-01"),
+                filter("end_date", "lte", "2026-12-31"),
+                filter("duration_days", "gte", 1),
+                filter("id", "eq", "leave1"),
+                filter("department_id", "eq", "d4"),
+                filter("employee_id", "eq", "demo-e-9012"),
+                filter("position", "eq", "职员")));
+        stubRows(result(false));
+
+        service.query(EMPLOYEE, "请假记录");
+
+        SemanticQueryRequest request = capturedSemantic();
+        assertEquals(List.of("real_name", "employee_no", "leave_type", "status", "start_date",
+                "end_date", "duration_days"), fields(request));
+    }
+
+    @Test
+    void leave_balance_filter_whitelist_accepts_only_balance_fields_and_drops_identities() {
+        scope(3);
+        stubPlan(planFor("leave_balance", "company", null,
+                filter("real_name", "contains", "孙"),
+                filter("employee_no", "eq", "EMP0005"),
+                filter("leave_type", "eq", "annual"),
+                filter("year", "eq", 2026),
+                filter("total_days", "gte", 1),
+                filter("used_days", "gte", 0),
+                filter("remaining_days", "gt", 0),
+                filter("id", "eq", "lb1"),
+                filter("department_id", "eq", "d4"),
+                filter("employee_id", "eq", "e5"),
+                filter("status", "eq", "approved")));
+        stubRows(result(false));
+
+        service.query(EMPLOYEE, "假期额度");
+
+        SemanticQueryRequest request = capturedSemantic();
+        assertEquals(List.of("real_name", "employee_no", "leave_type", "year",
+                "total_days", "used_days", "remaining_days"), fields(request));
+    }
+
+    @Test
+    void new_entities_zero_rows_use_entity_specific_copy() {
+        stubPlan(planFor("attendance_record", "self", null));
+        stubRows(result(false));
+        AssistantDataQueryVO attendance = service.query(EMPLOYEE, "我的考勤记录");
+        assertEquals("self", attendance.getResultScope());
+        assertEquals("本次查询范围：本人；你的数据权限：本人；共查到 0 条考勤记录，在当前范围内没有查到考勤记录。",
+                attendance.getAnswer());
+
+        stubPlan(planFor("leave_request", "self", null));
+        AssistantDataQueryVO leave = service.query(EMPLOYEE, "我的请假记录");
+        assertEquals("本人", leave.getResultScopeLabel());
+        assertEquals("本次查询范围：本人；你的数据权限：本人；共查到 0 条请假记录，合计 0 天，"
+                + "在当前范围内没有查到请假记录。", leave.getAnswer());
+
+        stubPlan(planFor("leave_balance", "self", null));
+        AssistantDataQueryVO balance = service.query(EMPLOYEE, "我的假期额度");
+        assertEquals("self", balance.getResultScope());
+        assertEquals("本次查询范围：本人；你的数据权限：本人；共查到 0 条假期额度，在当前范围内没有查到假期额度。",
+                balance.getAnswer());
+    }
+
+    @Test
+    void leave_request_lists_only_first_ten_but_sums_all_returned_rows_and_truncates() {
+        stubPlan(planFor("leave_request", "self", null));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 1; i <= 12; i++) {
+            rows.add(leaveRow("员工" + i, "2026-12-01", "2026-12-01", "年假",
+                    String.valueOf(i), "已通过"));
+        }
+        stubRows(result(true, rows.toArray(new Map[0])));
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "我的请假记录");
+
+        assertEquals(12, vo.getRowCount());
+        assertTrue(vo.isTruncated());
+        assertTrue(vo.getAnswer().contains("共查到 12 条请假记录，合计 78 天"));
+        assertTrue(vo.getAnswer().contains("员工10"));
+        assertFalse(vo.getAnswer().contains("员工11"));
+        assertTrue(vo.getAnswer().contains("仅列出前 10 条"));
+        assertTrue(vo.getAnswer().endsWith("结果超过 200 条，已截断。"));
+    }
+
+    @Test
+    void attendance_lists_only_first_ten_entries() {
+        stubPlan(planFor("attendance_record", "self", null));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 1; i <= 11; i++) {
+            rows.add(attendanceRow("员工" + i, "2026-12-01", "上午签到", "正常打卡"));
+        }
+        stubRows(result(true, rows.toArray(new Map[0])));
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "我的考勤记录");
+
+        assertEquals(11, vo.getRowCount());
+        assertTrue(vo.isTruncated());
+        assertTrue(vo.getAnswer().contains("员工10"));
+        assertFalse(vo.getAnswer().contains("员工11"));
+        assertTrue(vo.getAnswer().contains("仅列出前 10 条"));
+        assertTrue(vo.getAnswer().endsWith("结果超过 200 条，已截断。"));
+    }
+
+    @Test
+    void leave_balance_lists_only_first_ten_entries() {
+        stubPlan(planFor("leave_balance", "self", null));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 1; i <= 11; i++) {
+            rows.add(balanceRow("员工" + i, 2026, "年假", "10.0", "3.0", "7.0"));
+        }
+        stubRows(result(true, rows.toArray(new Map[0])));
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "我的假期额度");
+
+        assertEquals(11, vo.getRowCount());
+        assertTrue(vo.isTruncated());
+        assertTrue(vo.getAnswer().contains("员工10"));
+        assertFalse(vo.getAnswer().contains("员工11"));
+        assertTrue(vo.getAnswer().contains("仅列出前 10 条"));
+        assertTrue(vo.getAnswer().endsWith("结果超过 200 条，已截断。"));
+    }
+
+    @Test
+    void unknown_entity_or_stat_request_does_not_query() {
+        stubPlan(planFor("attendance_daily_stats", "company", null));
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "本月出勤率是多少");
+
+        assertFalse(vo.isRefused());
+        assertEquals(0, vo.getRowCount());
+        assertNull(vo.getEntity());
+        assertNull(vo.getEntityLabel());
+        assertNull(vo.getResultScope());
+        assertTrue(vo.getAnswer().contains("暂时无法理解要查的员工范围/条件"));
+        verifyNoInteractions(semanticQueryService, dataScopeService);
+    }
+
+    @Test
+    void new_entity_semantic_rejection_keeps_entity_but_no_result_scope() {
+        stubPlan(planFor("leave_request", "self", null));
+        when(semanticQueryService.query(any())).thenThrow(new SemanticRequestException("bad leave filter"));
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "我的请假记录");
+
+        assertFalse(vo.isRefused());
+        assertEquals("leave_request", vo.getEntity());
+        assertEquals("请假记录", vo.getEntityLabel());
+        assertEquals(0, vo.getRowCount());
+        assertNull(vo.getResultScope());
+        assertTrue(vo.getAnswer().startsWith("你当前的数据范围是“本人”，"));
+        assertTrue(vo.getAnswer().contains("暂时无法执行这个员工查询条件"));
+    }
+
+    @Test
+    void scope1_leave_request_department_is_refused_without_query() {
+        stubPlan(planFor("leave_request", "department", null));
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "我们部门本月有哪些请假记录");
+
+        assertTrue(vo.isRefused());
+        assertEquals("leave_request", vo.getEntity());
+        assertEquals("请假记录", vo.getEntityLabel());
+        assertEquals(0, vo.getRowCount());
+        assertNull(vo.getResultScope());
+        assertNull(vo.getResultScopeLabel());
+        assertEquals("你当前的数据范围是“本人”，无法查询本部门及子部门数据。", vo.getAnswer());
+        verifyNoInteractions(semanticQueryService, dataScopeService);
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private void scope(int scope) {
@@ -462,8 +749,14 @@ class AssistantDataQueryServiceTest {
 
     private static AiActQueryPlanResponse plan(String requestedScope, String targetDepartmentName,
                                               AiActQueryPlanResponse.Filter... filters) {
+        return planFor("employee", requestedScope, targetDepartmentName, filters);
+    }
+
+    private static AiActQueryPlanResponse planFor(String entity, String requestedScope,
+                                                  String targetDepartmentName,
+                                                  AiActQueryPlanResponse.Filter... filters) {
         AiActQueryPlanResponse.Query query = new AiActQueryPlanResponse.Query();
-        query.setEntity("employee");
+        query.setEntity(entity);
         query.setFilters(new ArrayList<>(Arrays.asList(filters)));
         query.setTraverse(List.of());
         AiActQueryPlanResponse plan = new AiActQueryPlanResponse();
@@ -507,6 +800,40 @@ class AssistantDataQueryServiceTest {
         return row;
     }
 
+    private static Map<String, Object> attendanceRow(String name, String date, String timeLabel,
+                                                     String typeLabel) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("attendance_record.real_name", name);
+        row.put("attendance_record.check_in_date", date);
+        row.put("attendance_record.time_label", timeLabel);
+        row.put("attendance_record.check_in_type_label", typeLabel);
+        return row;
+    }
+
+    private static Map<String, Object> leaveRow(String name, String startDate, String endDate,
+                                                String typeLabel, String days, String statusLabel) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("leave_request.real_name", name);
+        row.put("leave_request.start_date", startDate);
+        row.put("leave_request.end_date", endDate);
+        row.put("leave_request.leave_type_label", typeLabel);
+        row.put("leave_request.duration_days", new BigDecimal(days));
+        row.put("leave_request.status_label", statusLabel);
+        return row;
+    }
+
+    private static Map<String, Object> balanceRow(String name, int year, String typeLabel,
+                                                  String total, String used, String remaining) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("leave_balance.real_name", name);
+        row.put("leave_balance.year", year);
+        row.put("leave_balance.leave_type_label", typeLabel);
+        row.put("leave_balance.total_days", new BigDecimal(total));
+        row.put("leave_balance.used_days", new BigDecimal(used));
+        row.put("leave_balance.remaining_days", new BigDecimal(remaining));
+        return row;
+    }
+
     private SemanticQueryRequest capturedSemantic() {
         ArgumentCaptor<SemanticQueryRequest> captor = ArgumentCaptor.forClass(SemanticQueryRequest.class);
         verify(semanticQueryService).query(captor.capture());
@@ -516,6 +843,14 @@ class AssistantDataQueryServiceTest {
 
     private static List<String> fields(SemanticQueryRequest request) {
         return request.getFilters().stream().map(SemanticQueryRequest.Filter::getField).toList();
+    }
+
+    private static List<Object> filterValues(SemanticQueryRequest request, String field) {
+        SemanticQueryRequest.Filter filter = request.getFilters().stream()
+                .filter(f -> field.equals(f.getField()))
+                .findFirst().orElseThrow();
+        assertTrue(filter.getValue() instanceof List<?>);
+        return new ArrayList<>((List<?>) filter.getValue());
     }
 
     private static void assertIdFilterContains(SemanticQueryRequest request, String... expectedIds) {

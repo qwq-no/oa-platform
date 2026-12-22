@@ -31,6 +31,30 @@
       "label": "印章方案",
       "description": "一套印章组合，每套方案属于一个文档模板",
       "columns": ["id", "name", "template_id", "sort_no"]
+    },
+    {
+      "key": "attendance_record",
+      "table": "v_semantic_attendance_record",
+      "pk": "id",
+      "label": "考勤记录",
+      "description": "员工考勤打卡明细，含打卡日期、时间段、类型与员工",
+      "columns": ["id", "employee_id", "employee_no", "real_name", "department_id", "dept_name", "check_in_date", "check_in_time", "time_label", "check_in_type", "check_in_type_label"]
+    },
+    {
+      "key": "leave_request",
+      "table": "v_semantic_leave_request",
+      "pk": "id",
+      "label": "请假记录",
+      "description": "员工请假申请明细，含日期、类型、时长、状态与员工",
+      "columns": ["id", "employee_id", "employee_no", "real_name", "department_id", "dept_name", "leave_type", "leave_type_label", "start_date", "end_date", "duration_days", "status", "status_label", "reason", "created_at"]
+    },
+    {
+      "key": "leave_balance",
+      "table": "v_semantic_leave_balance",
+      "pk": "id",
+      "label": "假期额度",
+      "description": "员工按年度与假期类型的额度账，剩余为总额减已用",
+      "columns": ["id", "employee_id", "employee_no", "real_name", "department_id", "dept_name", "leave_type", "leave_type_label", "year", "total_days", "used_days", "remaining_days"]
     }
   ],
   "relations": [
