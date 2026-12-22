@@ -67,9 +67,11 @@ describe('方案卡片摘要', () => {
   })
 })
 
-describe('员工数据查询卡片视图', () => {
+describe('数据查询卡片视图', () => {
   const ALLOWED = {
     refused: false,
+    entity: 'employee',
+    entityLabel: '员工',
     answer: '本次查询范围：本部门及子部门；你的数据权限：全公司；共 9 名员工',
     scopeLabel: '全公司',
     resultScopeLabel: '本部门及子部门',
@@ -81,6 +83,10 @@ describe('员工数据查询卡片视图', () => {
     const view = assistantQueryView(ALLOWED)
     expect(view).toMatchObject({
       refused: false,
+      entity: 'employee',
+      entityLabel: '员工',
+      title: '员工数据查询',
+      rowUnit: '名',
       answer: ALLOWED.answer,
       scopeLabel: '全公司',
       resultScopeLabel: '本部门及子部门',
@@ -106,6 +112,10 @@ describe('员工数据查询卡片视图', () => {
       answer: '你当前的数据范围是“本人”，无法查询本部门在职员工。',
       scopeLabel: '本人',
       resultScopeLabel: '',
+      entity: '',
+      entityLabel: '',
+      title: '数据查询',
+      rowUnit: '条',
       rowCount: 0,
       statusText: '范围受限',
       statusTag: 'warning',
@@ -116,6 +126,10 @@ describe('员工数据查询卡片视图', () => {
     expect(assistantQueryView(null)).toEqual({
       refused: false,
       answer: '',
+      entity: '',
+      entityLabel: '',
+      title: '数据查询',
+      rowUnit: '条',
       scopeLabel: '',
       resultScopeLabel: '',
       rowCount: 0,
@@ -129,6 +143,49 @@ describe('员工数据查询卡片视图', () => {
     const view = assistantQueryView({ ...ALLOWED, rowCount: 100, truncated: true })
     expect(view.truncated).toBe(true)
     expect(view.rowCount).toBe(100)
+  })
+
+  it.each([
+    ['employee', '员工', '员工数据查询', '名'],
+    ['attendance_record', '考勤记录', '考勤记录查询', '条'],
+    ['leave_request', '请假记录', '请假记录查询', '条'],
+    ['leave_balance', '假期额度', '假期额度查询', '条'],
+  ])('%s 显示「%s」对应的标题与条数单位', (entity, entityLabel, title, rowUnit) => {
+    const view = assistantQueryView({ ...ALLOWED, entity, entityLabel })
+    expect(view).toMatchObject({ entity, entityLabel, title, rowUnit })
+  })
+
+  it.each([
+    [null, null],
+    ['unknown_entity', '未知实体'],
+    ['toString', '原型键实体'],
+  ])('缺失/未知实体 %s 回退「数据查询」并使用条', (entity, entityLabel) => {
+    const view = assistantQueryView({ ...ALLOWED, entity, entityLabel })
+    expect(view).toMatchObject({
+      entity: entity || '',
+      entityLabel: entityLabel || '',
+      title: '数据查询',
+      rowUnit: '条',
+    })
+  })
+
+  it('拒绝态仍按实体显示标题和单位', () => {
+    const view = assistantQueryView({
+      refused: true,
+      entity: 'leave_request',
+      entityLabel: '请假记录',
+      answer: '你当前的数据范围是“本人”，无法查询本部门请假记录。',
+      scopeLabel: '本人',
+      rowCount: null,
+    })
+    expect(view).toMatchObject({
+      refused: true,
+      entity: 'leave_request',
+      entityLabel: '请假记录',
+      title: '请假记录查询',
+      rowUnit: '条',
+      statusText: '范围受限',
+    })
   })
 })
 

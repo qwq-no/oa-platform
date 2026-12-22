@@ -69,10 +69,10 @@
               </el-button>
             </div>
 
-            <!-- 员工数据查询：只展示后端结果与范围，不展示 KB 证据链 -->
+            <!-- 数据查询：只展示后端结果与范围，不展示 KB 证据链 -->
             <div v-else-if="t.kind === 'query'" class="query-card">
               <div class="query-card-head">
-                <span class="query-card-title">员工数据查询</span>
+                <span class="query-card-title">{{ queryView(t).title }}</span>
                 <el-tag
                   v-if="!t.streaming && !t.error"
                   :type="queryView(t).statusTag"
@@ -89,7 +89,7 @@
                 <div v-if="!queryView(t).refused" class="query-meta">
                   <span>本次查询范围：{{ queryView(t).resultScopeLabel }}</span>
                   <span>你的数据权限：{{ queryView(t).scopeLabel }}</span>
-                  <span>返回 {{ queryView(t).rowCount }} 条</span>
+                  <span>返回 {{ queryView(t).rowCount }} {{ queryView(t).rowUnit }}</span>
                   <el-tag v-if="queryView(t).truncated" type="warning" size="small">已截断</el-tag>
                 </div>
                 <div v-else-if="queryView(t).scopeLabel" class="query-meta">

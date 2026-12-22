@@ -15,16 +15,30 @@ export function assistantReplyKind(data) {
   return 'ask'
 }
 
+const QUERY_ENTITY_TITLES = new Map([
+  ['employee', '员工数据查询'],
+  ['attendance_record', '考勤记录查询'],
+  ['leave_request', '请假记录查询'],
+  ['leave_balance', '假期额度查询'],
+])
+
 /**
- * 员工数据查询结果 → 卡片展示字段。
+ * 数据查询结果 → 卡片展示字段。
  * 允许/拒绝都是后端正常结果；只统一兜底，不改写 answer、不本地计算查询结果。
  */
 export function assistantQueryView(data) {
   const refused = data?.refused === true
+  const entity = typeof data?.entity === 'string' ? data.entity : ''
+  const entityLabel = typeof data?.entityLabel === 'string' ? data.entityLabel : ''
   const rowCount = Number(data?.rowCount)
+  const title = QUERY_ENTITY_TITLES.get(entity) || '数据查询'
   return {
     refused,
     answer: typeof data?.answer === 'string' ? data.answer : '',
+    entity,
+    entityLabel,
+    title,
+    rowUnit: entity === 'employee' ? '名' : '条',
     scopeLabel: data?.scopeLabel == null ? '' : String(data.scopeLabel),
     resultScopeLabel: data?.resultScopeLabel == null ? '' : String(data.resultScopeLabel),
     rowCount: Number.isFinite(rowCount) ? rowCount : 0,
