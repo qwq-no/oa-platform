@@ -24,15 +24,16 @@ import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
- * B121/B124：AI 助手的受限数据查询（员工 / 考勤记录 / 请假记录 / 假期额度）。
+ * B121/B124/B126：AI 助手的受限数据查询（员工 / 考勤 / 请假 / 假期额度明细，以及考勤统计）。
  * <p>
  * 顺序固定：取登录态 scope → 模型只负责把问题变成计划 → 后端校验范围与白名单 →
  * 按登录态重算员工 id 集合并强制加 {@code id in (...)}（员工）或 {@code employee_id in (...)}
  * （考勤/请假/额度）→ 调既有语义查询（≤200 行）→ 用查询行拼答案。
- * 模型无权决定数据范围，也不把模型文字当成答案；超范围/跨部门/降级都绝不调用语义查询。
+ * 模型无权决定数据范围，也不把模型文字当成答案；超范围/跨部门/降级都绝不调用语义查询或统计服务。
  */
 @Slf4j
 @Service
@@ -46,6 +47,8 @@ public class AssistantDataQueryService {
     static final String ATTENDANCE_RECORD = "attendance_record";
     static final String LEAVE_REQUEST = "leave_request";
     static final String LEAVE_BALANCE = "leave_balance";
+    static final String ATTENDANCE_STATS = "attendance_stats";
+    private static final String ATTENDANCE_STATS_LABEL = "考勤统计";
 
     static final String ANSWER_GUIDANCE =
             "暂时无法理解要查的员工范围/条件，请说明本人、本部门还是全公司。";
@@ -70,6 +73,7 @@ public class AssistantDataQueryService {
     private final SemanticQueryService semanticQueryService;
     private final DataScopeService dataScopeService;
     private final EmployeeFeignClient employeeFeignClient;
+    private final AssistantAttendanceStatsService attendanceStatsService;
 
     public AssistantDataQueryVO query(String employeeId, String text) {
         int actualScope = actualScope();
@@ -105,6 +109,9 @@ public class AssistantDataQueryService {
             return vo;
         }
         vo.setRequestedScope(requested);
+        if (plan.getMetric() != null && !plan.getMetric().isBlank()) {
+            return queryAttendanceStats(vo, employeeId, actualScope, requested, deptName, plan, plan.getMetric());
+        }
         AiActQueryPlanResponse.Query query = plan.getQuery();
         String entity = query == null || query.getEntity() == null ? null : query.getEntity().trim();
         if (entity == null || !ENTITY_LABELS.containsKey(entity)) {
@@ -177,6 +184,69 @@ public class AssistantDataQueryService {
         return vo;
     }
 
+    private AssistantDataQueryVO queryAttendanceStats(AssistantDataQueryVO vo, String employeeId,
+                                                      int actualScope, String requested, String deptName,
+                                                      AiActQueryPlanResponse plan, String rawMetric) {
+        String metric = normalizeMetric(rawMetric);
+        if (metric == null) {
+            vo.setAnswer(scopePrefix(actualScope) + ANSWER_GUIDANCE);
+            return vo;
+        }
+        vo.setMetric(metric);
+        vo.setEntity(ATTENDANCE_STATS);
+        vo.setEntityLabel(ATTENDANCE_STATS_LABEL);
+
+        String targetDept = plan.getTargetDepartmentName();
+        if (targetDept != null && !targetDept.isBlank()
+                && (deptName == null || !targetDept.trim().equals(deptName))) {
+            vo.setRefused(true);
+            vo.setAnswer(scopePrefix(actualScope) + "暂不支持按部门名称查询其他部门的数据。");
+            return vo;
+        }
+        if (!withinScope(actualScope, requested)) {
+            vo.setRefused(true);
+            vo.setAnswer(scopePrefix(actualScope) + "无法查询" + requestedLabel(requested) + "数据。");
+            return vo;
+        }
+
+        String effective = effectiveScope(requested, actualScope);
+        Set<String> allowedIds = null;
+        if (SELF.equals(effective)) {
+            allowedIds = Set.of(employeeId);
+        } else if (DEPARTMENT.equals(effective)) {
+            allowedIds = dataScopeService.visibleEmployeeIds(employeeId, 2);
+        }
+        if (AssistantAttendanceStatsService.METRIC_ATTENDANCE_RATE.equals(metric)
+                && COMPANY.equals(effective)) {
+            List<String> allVisible = dataScopeService.visibleEmployeeList(employeeId, 3);
+            allowedIds = allVisible == null ? new LinkedHashSet<>() : new LinkedHashSet<>(allVisible);
+        }
+
+        Optional<AssistantAttendanceStatsService.StatsResult> outcome;
+        try {
+            outcome = attendanceStatsService.calculate(metric, plan.getDateFrom(), plan.getDateTo(), allowedIds);
+        } catch (Exception e) {
+            log.warn("考勤统计执行失败，不返回数字: {}", e.getMessage());
+            outcome = Optional.empty();
+        }
+        if (outcome.isEmpty()) {
+            vo.setMetric(null);
+            vo.setEntity(null);
+            vo.setEntityLabel(null);
+            vo.setDateFrom(null);
+            vo.setDateTo(null);
+            vo.setAnswer(scopePrefix(actualScope) + ANSWER_GUIDANCE);
+            return vo;
+        }
+        AssistantAttendanceStatsService.StatsResult stats = outcome.get();
+        vo.setMetric(stats.metric());
+        vo.setDateFrom(stats.dateFrom());
+        vo.setDateTo(stats.dateTo());
+        fillResultScope(vo, effective);
+        vo.setAnswer(resultPrefix(actualScope, effective) + stats.answerTail());
+        return vo;
+    }
+
     private String currentDepartmentName(String employeeId) {
         try {
             Result<EmployeeInternalDTO> result = employeeFeignClient.getById(employeeId);
@@ -234,6 +304,19 @@ public class AssistantDataQueryService {
     private static String resultPrefix(int actualScope, String resultScope) {
         return "本次查询范围：" + requestedLabel(resultScope)
                 + "；你的数据权限：" + scopeLabel(actualScope) + "；";
+    }
+
+    /** 只接受两个受控统计指标；不认识的输出返回 null，调用方按无法理解处理。 */
+    static String normalizeMetric(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String value = raw.trim().toLowerCase();
+        if (AssistantAttendanceStatsService.METRIC_ATTENDANCE_RATE.equals(value)
+                || AssistantAttendanceStatsService.METRIC_LATE_COUNT.equals(value)) {
+            return value;
+        }
+        return null;
     }
 
     /** 归一化模型输出；null/空白/unspecified 视作未指定，不认识的取值返回 null（按无法理解处理）。 */

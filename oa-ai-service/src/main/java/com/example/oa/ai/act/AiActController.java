@@ -21,7 +21,7 @@ import java.time.LocalDate;
 
 /**
  * B72：Agent 执行层的模型端点——只负责「说人话 → 结构化动作」，不写库、不持有登录态；B105 增加「问 / 办」路由；
- * B121 增加员工查询计划解析，B124 扩展到考勤/请假/额度（仍然不写库、不查库，鉴权在 business）。
+ * B121 增加员工查询计划解析，B124 扩展到考勤/请假/额度，B126 增加考勤统计计划（仍然不写库、不查库，鉴权在 business）。
  * <p>
  * 两条硬约束沿用 {@code 59} 的教训：<b>关思考</b>（{@code thinking=false}）、
  * 预算只给 {@value #MAX_TOKENS}（开思考会把 150 token 吃光，表现为「什么都解析不出来」）。
@@ -69,10 +69,9 @@ public class AiActController {
             - act：用户明确要求办理一个可执行动作，例如「帮我请三天下周一到周三的年假」「把等我审批的请假都批了」
               「撤回我上个月那张请假单」「发个通知说明天下午停电两小时」。
               只要意图是办事就判 act，即使信息不完整（例如只说「帮我请假」没给日期），后续会再追问细节。
-            - query：用户要查询系统数据库里的员工、考勤打卡、请假记录或假期额度，例如「查一下我们部门的在职员工」
+            - query：用户要查询系统数据库里的员工、考勤打卡、请假记录、假期额度或考勤统计，例如「查一下我们部门的在职员工」
               「我自己的员工信息是什么」「全公司有多少员工」「我这个月有哪些请假记录」「我们部门本月有哪些考勤记录」
-              「我还有多少年假」「工号 EMP0005 的岗位」。即使暂时无法用明细算出统计（如「本月出勤率」「迟到几次」），
-              也归 query，后续会安全拒绝。
+              「我还有多少年假」「我这个月迟到几次」「我们部门今天出勤率」「工号 EMP0005 的岗位」。
             - ask：其他一切——问制度（如年假怎么算、请假流程）、一般闲聊，以及没有要求办理上述动作或查询系统数据的话。
             只输出 JSON，不要解释，例如：
             {"kind":"query"}
@@ -97,14 +96,20 @@ public class AiActController {
               它表示用户在问题里要求的范围，不是登录人的实际数据范围；用户没有明确说范围时用 "unspecified"。
             - targetDepartmentName：只有用户点名了一个具体部门（如“研发部”）才填写该部门名；
               用户说“我们部门/本部门”或没提部门名时填空字符串。
+            - 支持两种考勤统计：此时**不要生成 query**，直接输出 metric、dateFrom、dateTo：
+              metric="attendance_rate"：出勤率（如“我们今天/本月出勤率”“全公司出勤率”），区间最多 62 天；
+              metric="late_count"：迟到次数（如“我这个月迟到几次”“我们部门这个月迟到次数”），区间最多 366 天。
+              统计必须给 dateFrom、dateTo（ISO 日期，dateFrom 不晚于 dateTo），并沿用上面的
+              requestedScope、targetDepartmentName 规则；模型不计算、不输出任何结果数字。
+              例如：{"requestedScope":"department","targetDepartmentName":"","metric":"attendance_rate","dateFrom":"2026-12-01","dateTo":"2026-12-31"}
             - 用户消息会给出“今天：YYYY-MM-DD”，只能据此把相对日期换算为绝对 ISO 日期：
               今天=该日期；本周=本周一~周日；本月=本月1日~月末；不要按其它日期猜测。
               attendance_record 的“本周/本月/今天”用 check_in_date 在对应区间；
               leave_request 的“本周/本月/今天有哪些请假记录”用 start_date 在对应区间；
-              leave_balance 是年度额度，不用相对日期过滤。
+              leave_balance 是年度额度，不用相对日期过滤；统计的 dateFrom/dateTo 同样按今天换算。
             - “全公司有多少员工/多少条请假记录/多少条考勤记录”这类可用对应实体的明细行数回答的
               “多少/哪些”查询，照常生成该实体的 filters；不要写 COUNT，后端用查询行数回答。
-            - 出勤率、迟到几次、按人汇总、平均值、待办数量等需要聚合才能回答的问题不要生成明细查询，
+            - 除上述两种考勤统计外，按人汇总、平均值、待办数量等其它聚合问题不要生成明细查询，
               只输出 {"degraded":true,"reason":"需要统计能力"}；不要拿明细行冒充统计，也不要编造 SQL。
             - 只输出 JSON，例如：
             {"requestedScope":"department","targetDepartmentName":"","query":{"entity":"attendance_record","filters":[{"field":"check_in_date","op":"gte","value":"2026-12-01"},{"field":"check_in_date","op":"lte","value":"2026-12-31"}],"traverse":[]}}
@@ -276,8 +281,9 @@ public class AiActController {
             response.setQuery(null);
             log.warn("数据查询计划调用失败: {}", e.getMessage());
         }
-        log.info("数据查询计划: entity={}, requestedScope={}, degraded={}, filters={}, 耗时 {}ms",
+        log.info("数据查询计划: entity={}, metric={}, requestedScope={}, degraded={}, filters={}, 耗时 {}ms",
                 response.getQuery() == null ? null : response.getQuery().getEntity(),
+                response.getMetric(),
                 response.getRequestedScope(), response.isDegraded(),
                 response.getQuery() == null || response.getQuery().getFilters() == null
                         ? 0 : response.getQuery().getFilters().size(),

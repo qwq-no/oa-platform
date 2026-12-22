@@ -2,6 +2,7 @@ package com.example.oa.business.support;
 
 import com.example.oa.business.feign.DepartmentFeignClient;
 import com.example.oa.business.feign.EmployeeFeignClient;
+import com.example.oa.business.pojo.dto.DepartmentInternalDTO;
 import com.example.oa.business.pojo.dto.EmployeeInternalDTO;
 import com.example.oa.common.result.Result;
 import org.junit.jupiter.api.BeforeEach;
@@ -117,5 +118,35 @@ class DataScopeServiceTest {
         // 入参缺失一律拒绝
         assertThat(service.canView(null, 3, "E1")).isFalse();
         assertThat(service.canView("E1", 3, null)).isFalse();
+    }
+
+    @Test
+    @DisplayName("B126 visibleEmployeeList：scope3 收集全部部门树的在职员工；scope1/2 与 visibleEmployeeIds 同口径")
+    void visibleEmployeeList_scopes() {
+        DepartmentInternalDTO root = new DepartmentInternalDTO();
+        root.setId("d1");
+        DepartmentInternalDTO child = new DepartmentInternalDTO();
+        child.setId("d2");
+        child.setChildren(List.of());
+        root.setChildren(List.of(child));
+        when(departmentFeignClient.listAll()).thenReturn(Result.success(List.of(root)));
+        when(employeeFeignClient.getEmployeeIdsByDepts(List.of("d1", "d2")))
+                .thenReturn(Result.success(List.of("E1", "E2", "E3")));
+
+        assertThat(service.visibleEmployeeList("E1", 3)).containsExactly("E1", "E2", "E3");
+        assertThat(service.visibleEmployeeList("E1", 1)).containsExactly("E1");
+
+        when(employeeFeignClient.getById("E1")).thenReturn(Result.success(employee("E1", "d10")));
+        when(departmentFeignClient.getSubDeptIds("d10")).thenReturn(Result.success(List.of("d11")));
+        when(employeeFeignClient.getEmployeeIdsByDepts(List.of("d10", "d11")))
+                .thenReturn(Result.success(List.of("E1", "E2")));
+        assertThat(service.visibleEmployeeList("E1", 2)).containsExactlyInAnyOrder("E1", "E2");
+    }
+
+    @Test
+    @DisplayName("B126 visibleEmployeeList：全公司部门树查询失败保守返回空")
+    void visibleEmployeeList_scope3Failure_empty() {
+        when(departmentFeignClient.listAll()).thenThrow(new RuntimeException("feign down"));
+        assertThat(service.visibleEmployeeList("E1", 3)).isEmpty();
     }
 }

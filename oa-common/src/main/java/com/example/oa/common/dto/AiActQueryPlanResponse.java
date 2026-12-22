@@ -6,7 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * B121/B124：模型给出的受限数据查询计划。
+ * B121/B124/B126：模型给出的受限数据查询 / 考勤统计计划。
  * <p>
  * 这里只是模型输出协议，不是授权依据：business 会再次校验实体和过滤字段，
  * 丢弃模型给出的 id / department_id / employee_id 条件，并按登录人的 scope 重算范围。
@@ -16,6 +16,11 @@ public class AiActQueryPlanResponse {
     /** self | department | company | unspecified */
     private String requestedScope;
     private String targetDepartmentName;
+    /** B126：统计指标 attendance_rate | late_count；普通明细查询为 null */
+    private String metric;
+    /** B126：统计起止日期（ISO YYYY-MM-DD）；普通明细查询为 null */
+    private String dateFrom;
+    private String dateTo;
     private Query query;
     private boolean degraded;
     private String reason;

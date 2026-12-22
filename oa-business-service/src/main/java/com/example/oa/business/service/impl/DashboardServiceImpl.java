@@ -3,17 +3,14 @@ package com.example.oa.business.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.example.oa.business.feign.DepartmentFeignClient;
 import com.example.oa.business.feign.EmployeeFeignClient;
-import com.example.oa.business.mapper.AttendanceRecordMapper;
-import com.example.oa.business.mapper.AttendanceTimeConfigMapper;
 import com.example.oa.business.mapper.LeaveRequestMapper;
 import com.example.oa.business.mapper.NotificationMapper;
 import com.example.oa.business.pojo.dto.DepartmentInternalDTO;
 import com.example.oa.business.pojo.dto.EmployeeInternalDTO;
-import com.example.oa.business.pojo.entity.AttendanceRecord;
-import com.example.oa.business.pojo.entity.AttendanceTimeConfig;
 import com.example.oa.business.pojo.entity.LeaveRequest;
 import com.example.oa.business.pojo.entity.Notification;
 import com.example.oa.business.service.DashboardService;
+import com.example.oa.business.support.AttendanceRateCalculator;
 import com.example.oa.common.result.Result;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -21,7 +18,6 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-import java.util.stream.Collectors;
 
 /**
  * 看板服务 — 按当前用户部门树范围统计数据。
@@ -35,25 +31,22 @@ public class DashboardServiceImpl implements DashboardService {
 
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
 
-    private final AttendanceRecordMapper attendanceRecordMapper;
     private final LeaveRequestMapper leaveRequestMapper;
     private final NotificationMapper notificationMapper;
-    private final AttendanceTimeConfigMapper timeConfigMapper;
     private final EmployeeFeignClient employeeFeignClient;
     private final DepartmentFeignClient departmentFeignClient;
+    private final AttendanceRateCalculator attendanceRateCalculator;
 
-    public DashboardServiceImpl(AttendanceRecordMapper attendanceRecordMapper,
-                                LeaveRequestMapper leaveRequestMapper,
+    public DashboardServiceImpl(LeaveRequestMapper leaveRequestMapper,
                                 NotificationMapper notificationMapper,
-                                AttendanceTimeConfigMapper timeConfigMapper,
                                 EmployeeFeignClient employeeFeignClient,
-                                DepartmentFeignClient departmentFeignClient) {
-        this.attendanceRecordMapper = attendanceRecordMapper;
+                                DepartmentFeignClient departmentFeignClient,
+                                AttendanceRateCalculator attendanceRateCalculator) {
         this.leaveRequestMapper = leaveRequestMapper;
         this.notificationMapper = notificationMapper;
-        this.timeConfigMapper = timeConfigMapper;
         this.employeeFeignClient = employeeFeignClient;
         this.departmentFeignClient = departmentFeignClient;
+        this.attendanceRateCalculator = attendanceRateCalculator;
     }
 
     @Override
@@ -82,7 +75,7 @@ public class DashboardServiceImpl implements DashboardService {
         data.put("departmentCount", subDeptIds.size());
 
         // —— 今日出勤率 ——
-        data.put("todayAttendance", calcAttendanceRate(today, deptEmployeeIds));
+        data.put("todayAttendance", attendanceRateCalculator.daily(today, deptEmployeeIds));
 
         // —— 待审批请假（仅直属下属） ——
         List<String> directSubIds = getDirectSubordinates(employeeId);
@@ -102,46 +95,6 @@ public class DashboardServiceImpl implements DashboardService {
 
     // ==================== 出勤率 ====================
 
-    private Map<String, Object> calcAttendanceRate(String date, List<String> deptEmployeeIds) {
-        List<AttendanceTimeConfig> configs = timeConfigMapper.selectList(
-                new QueryWrapper<AttendanceTimeConfig>().eq("status", 1).orderByAsc("sort_order"));
-        int totalConfigs = configs.size();
-
-        Set<String> onLeaveIds = getOnLeaveEmployeeIds(date, deptEmployeeIds);
-        Set<String> shouldAttend = new LinkedHashSet<>(deptEmployeeIds);
-        shouldAttend.removeAll(onLeaveIds);
-
-        int attended = 0;
-        for (String empId : shouldAttend) {
-            long recordCount = attendanceRecordMapper.selectCount(
-                    new QueryWrapper<AttendanceRecord>()
-                            .eq("employee_id", empId)
-                            .eq("check_in_date", date));
-            if (recordCount >= totalConfigs) attended++;
-        }
-
-        int total = shouldAttend.size();
-        int rate = total > 0 ? (int) (((double) attended / total) * 100) : 0;
-
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("total", total);
-        result.put("attended", attended);
-        result.put("onLeave", onLeaveIds.size());
-        result.put("rate", rate);
-        return result;
-    }
-
-    private Set<String> getOnLeaveEmployeeIds(String date, List<String> deptEmployeeIds) {
-        if (deptEmployeeIds.isEmpty()) return Set.of();
-        List<LeaveRequest> leaves = leaveRequestMapper.selectList(
-                new QueryWrapper<LeaveRequest>()
-                        .in("employee_id", deptEmployeeIds)
-                        .eq("status", "approved")
-                        .le("start_date", date)
-                        .ge("end_date", date));
-        return leaves.stream().map(LeaveRequest::getEmployeeId).collect(Collectors.toSet());
-    }
-
     // ==================== 7天趋势 ====================
 
     private List<Map<String, Object>> calc7DayTrend(List<String> deptEmployeeIds) {
@@ -149,7 +102,7 @@ public class DashboardServiceImpl implements DashboardService {
         LocalDate today = LocalDate.now();
         for (int i = 6; i >= 0; i--) {
             String date = today.minusDays(i).format(DATE_FMT);
-            Map<String, Object> dayRate = calcAttendanceRate(date, deptEmployeeIds);
+            Map<String, Object> dayRate = attendanceRateCalculator.daily(date, deptEmployeeIds);
             Map<String, Object> point = new LinkedHashMap<>();
             point.put("date", date.substring(5)); // MM-DD
             point.put("rate", dayRate.get("rate"));

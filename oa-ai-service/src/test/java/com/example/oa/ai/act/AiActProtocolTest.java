@@ -6,6 +6,7 @@ import com.example.oa.common.dto.AiActReviseResponse;
 import com.example.oa.common.dto.AiActRouteResponse;
 import org.junit.jupiter.api.Test;
 
+import java.time.LocalDate;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -315,6 +316,96 @@ class AiActProtocolTest {
                 """, unknown);
         assertTrue(unknown.isDegraded());
         assertNull(unknown.getQuery());
+    }
+
+    @Test
+    void query_plan_metric_attendance_rate_does_not_require_query() {
+        AiActQueryPlanResponse response = new AiActQueryPlanResponse();
+        AiActProtocol.fillQueryPlan("""
+                {"requestedScope":"department","targetDepartmentName":"","metric":"attendance_rate",
+                 "dateFrom":"2026-12-01","dateTo":"2026-12-31"}
+                """, response);
+
+        assertFalse(response.isDegraded());
+        assertEquals("department", response.getRequestedScope());
+        assertEquals("attendance_rate", response.getMetric());
+        assertEquals("2026-12-01", response.getDateFrom());
+        assertEquals("2026-12-31", response.getDateTo());
+        assertNull(response.getQuery());
+        assertNull(response.getTargetDepartmentName());
+    }
+
+    @Test
+    void query_plan_metric_late_count_takes_priority_over_query() {
+        AiActQueryPlanResponse response = new AiActQueryPlanResponse();
+        AiActProtocol.fillQueryPlan("""
+                {"requestedScope":"self","metric":"late_count","dateFrom":"2026-12-01","dateTo":"2026-12-31",
+                 "query":{"entity":"attendance_record","filters":[],"traverse":[]}}
+                """, response);
+
+        assertFalse(response.isDegraded());
+        assertEquals("late_count", response.getMetric());
+        assertEquals("2026-12-01", response.getDateFrom());
+        assertEquals("2026-12-31", response.getDateTo());
+        assertNull(response.getQuery());
+    }
+
+    @Test
+    void query_plan_metric_unknown_degrades() {
+        AiActQueryPlanResponse response = new AiActQueryPlanResponse();
+        AiActProtocol.fillQueryPlan("""
+                {"requestedScope":"self","metric":"overtime_rank","dateFrom":"2026-12-01","dateTo":"2026-12-31"}
+                """, response);
+
+        assertTrue(response.isDegraded());
+        assertNull(response.getMetric());
+        assertNull(response.getQuery());
+    }
+
+    @Test
+    void query_plan_metric_rejects_missing_bad_or_reversed_dates() {
+        AiActQueryPlanResponse missing = new AiActQueryPlanResponse();
+        AiActProtocol.fillQueryPlan(
+                "{\"requestedScope\":\"self\",\"metric\":\"late_count\",\"dateFrom\":\"2026-12-01\"}", missing);
+        assertTrue(missing.isDegraded());
+        assertNull(missing.getMetric());
+
+        AiActQueryPlanResponse bad = new AiActQueryPlanResponse();
+        AiActProtocol.fillQueryPlan("""
+                {"requestedScope":"self","metric":"late_count","dateFrom":"2026/12/01","dateTo":"2026-12-31"}
+                """, bad);
+        assertTrue(bad.isDegraded());
+        assertNull(bad.getMetric());
+
+        AiActQueryPlanResponse reversed = new AiActQueryPlanResponse();
+        AiActProtocol.fillQueryPlan("""
+                {"requestedScope":"self","metric":"attendance_rate","dateFrom":"2026-12-31","dateTo":"2026-12-01"}
+                """, reversed);
+        assertTrue(reversed.isDegraded());
+        assertNull(reversed.getMetric());
+    }
+
+    @Test
+    void query_plan_metric_checks_inclusive_max_range() {
+        LocalDate from = LocalDate.of(2026, 1, 1);
+        AiActQueryPlanResponse rate62 = metricPlan("attendance_rate", from, from.plusDays(61));
+        assertFalse(rate62.isDegraded());
+        AiActQueryPlanResponse rate63 = metricPlan("attendance_rate", from, from.plusDays(62));
+        assertTrue(rate63.isDegraded());
+        assertNull(rate63.getMetric());
+
+        AiActQueryPlanResponse late366 = metricPlan("late_count", from, from.plusDays(365));
+        assertFalse(late366.isDegraded());
+        AiActQueryPlanResponse late367 = metricPlan("late_count", from, from.plusDays(366));
+        assertTrue(late367.isDegraded());
+        assertNull(late367.getMetric());
+    }
+
+    private static AiActQueryPlanResponse metricPlan(String metric, LocalDate from, LocalDate to) {
+        AiActQueryPlanResponse response = new AiActQueryPlanResponse();
+        AiActProtocol.fillQueryPlan("{\"requestedScope\":\"self\",\"metric\":\"" + metric
+                + "\",\"dateFrom\":\"" + from + "\",\"dateTo\":\"" + to + "\"}", response);
+        return response;
     }
 
     private static List<String> fieldNames(AiActQueryPlanResponse response) {

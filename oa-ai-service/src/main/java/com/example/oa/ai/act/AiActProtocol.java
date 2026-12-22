@@ -8,6 +8,9 @@ import com.example.oa.common.dto.AiActRouteResponse;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -30,6 +33,10 @@ public final class AiActProtocol {
 
     /** B121：模型查询计划允许的请求范围；未说范围时用 unspecified。 */
     public static final Set<String> REQUESTED_SCOPES = Set.of("self", "department", "company", "unspecified");
+    /** B126：允许的考勤统计指标；普通明细查询的 metric 为 null。 */
+    public static final Set<String> QUERY_METRICS = Set.of("attendance_rate", "late_count");
+    private static final int MAX_ATTENDANCE_RATE_DAYS = 62;
+    private static final int MAX_LATE_COUNT_DAYS = 366;
     /** B121/B124：四个允许实体各自的过滤字段白名单；身份字段永远由 business 按登录态重算。 */
     public static final Map<String, Set<String>> QUERY_FIELDS = Map.of(
             "employee", Set.of("real_name", "employee_no", "position", "status"),
@@ -111,11 +118,12 @@ public final class AiActProtocol {
     }
 
     /**
-     * B121：解析 {@code POST /ai/act/query-plan} 的正文。
+     * B121/B124/B126：解析 {@code POST /ai/act/query-plan} 的正文（明细或考勤统计）。
      * <p>
      * 不合法、实体/范围/过滤字段/运算符不在白名单、模型标记 degraded 时标记 degraded，query 置空；
      * 模型偷塞的 id / department_id / employee_id 过滤一律丢弃（business 还会再丢弃一次并加自己的范围条件）。
      * traverse 强制为空数组，只允许四个受限实体的明细筛选，不做关联跳转。
+     * metric 存在时只认 attendance_rate / late_count 及合法日期区间（62 / 366 天上限），不再要求 query。
      */
     public static void fillQueryPlan(String content, AiActQueryPlanResponse response) {
         JsonNode node = read(content);
@@ -135,6 +143,34 @@ public final class AiActProtocol {
         }
         if (!REQUESTED_SCOPES.contains(requested)) {
             degrade(response, "查询计划的范围不在白名单");
+            return;
+        }
+        String metricRaw = text(node, "metric");
+        String metric = metricRaw == null || metricRaw.isBlank() ? null : metricRaw.trim().toLowerCase();
+        if (metric != null) {
+            if (!QUERY_METRICS.contains(metric)) {
+                degrade(response, "查询计划的统计指标不在白名单");
+                return;
+            }
+            DateRange range = parseDateRange(text(node, "dateFrom"), text(node, "dateTo"));
+            if (range == null) {
+                degrade(response, "查询计划的日期范围不合法");
+                return;
+            }
+            int maxDays = "attendance_rate".equals(metric)
+                    ? MAX_ATTENDANCE_RATE_DAYS : MAX_LATE_COUNT_DAYS;
+            if (ChronoUnit.DAYS.between(range.from(), range.to()) + 1 > maxDays) {
+                degrade(response, "查询计划的日期范围超过上限");
+                return;
+            }
+            response.setRequestedScope(requested);
+            response.setTargetDepartmentName(blankToNull(text(node, "targetDepartmentName")));
+            response.setMetric(metric);
+            response.setDateFrom(range.from().toString());
+            response.setDateTo(range.to().toString());
+            response.setQuery(null);
+            response.setDegraded(false);
+            response.setReason(null);
             return;
         }
         JsonNode queryNode = node.get("query");
@@ -205,7 +241,10 @@ public final class AiActProtocol {
 
         String target = text(node, "targetDepartmentName");
         response.setRequestedScope(requested);
-        response.setTargetDepartmentName(target == null || target.isBlank() ? null : target.trim());
+        response.setTargetDepartmentName(blankToNull(target));
+        response.setMetric(null);
+        response.setDateFrom(null);
+        response.setDateTo(null);
         response.setQuery(query);
         response.setDegraded(false);
         response.setReason(null);
@@ -214,9 +253,32 @@ public final class AiActProtocol {
     private static void degrade(AiActQueryPlanResponse response, String reason) {
         response.setRequestedScope(null);
         response.setTargetDepartmentName(null);
+        response.setMetric(null);
+        response.setDateFrom(null);
+        response.setDateTo(null);
         response.setQuery(null);
         response.setDegraded(true);
         response.setReason(reason);
+    }
+
+    private static DateRange parseDateRange(String fromRaw, String toRaw) {
+        if (fromRaw == null || toRaw == null) {
+            return null;
+        }
+        try {
+            LocalDate from = LocalDate.parse(fromRaw.trim());
+            LocalDate to = LocalDate.parse(toRaw.trim());
+            return from.isAfter(to) ? null : new DateRange(from, to);
+        } catch (DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    private record DateRange(LocalDate from, LocalDate to) {
     }
 
     /** 从模型正文里抽 JSON：容忍 ```json 围栏与前后解释文字。 */

@@ -25,6 +25,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -35,6 +36,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -54,6 +57,7 @@ class AssistantDataQueryServiceTest {
     private SemanticQueryService semanticQueryService;
     private DataScopeService dataScopeService;
     private EmployeeFeignClient employeeFeignClient;
+    private AssistantAttendanceStatsService attendanceStatsService;
     private AssistantDataQueryService service;
 
     @BeforeEach
@@ -62,8 +66,9 @@ class AssistantDataQueryServiceTest {
         semanticQueryService = mock(SemanticQueryService.class);
         dataScopeService = mock(DataScopeService.class);
         employeeFeignClient = mock(EmployeeFeignClient.class);
+        attendanceStatsService = mock(AssistantAttendanceStatsService.class);
         service = new AssistantDataQueryService(aiActClient, semanticQueryService, dataScopeService,
-                employeeFeignClient);
+                employeeFeignClient, attendanceStatsService);
         scope(1);
     }
 
@@ -737,6 +742,207 @@ class AssistantDataQueryServiceTest {
         verifyNoInteractions(semanticQueryService, dataScopeService);
     }
 
+    @Test
+    void attendance_rate_department_uses_visible_ids_and_returns_stats_fields() {
+        scope(3);
+        stubPlan(metricPlan("attendance_rate", "department", null, "2026-12-01", "2026-12-22"));
+        when(dataScopeService.visibleEmployeeIds(EMPLOYEE, 2)).thenReturn(Set.of("E5", "E6"));
+        AssistantAttendanceStatsService.StatsResult stats =
+                new AssistantAttendanceStatsService.StatsResult("attendance_rate", "2026-12-01", "2026-12-22",
+                        16, 32, 24, 8, 75, 0);
+        when(attendanceStatsService.calculate(eq("attendance_rate"), eq("2026-12-01"),
+                eq("2026-12-22"), eq(Set.of("E5", "E6")))).thenReturn(Optional.of(stats));
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "我们部门本月出勤率");
+
+        assertFalse(vo.isRefused());
+        assertEquals("attendance_stats", vo.getEntity());
+        assertEquals("考勤统计", vo.getEntityLabel());
+        assertEquals("attendance_rate", vo.getMetric());
+        assertEquals("2026-12-01", vo.getDateFrom());
+        assertEquals("2026-12-22", vo.getDateTo());
+        assertEquals(0, vo.getRowCount());
+        assertFalse(vo.isTruncated());
+        assertEquals("department", vo.getResultScope());
+        assertEquals("本部门及子部门", vo.getResultScopeLabel());
+        assertEquals(3, vo.getScope());
+        assertEquals("全公司", vo.getScopeLabel());
+        assertEquals("本次查询范围：本部门及子部门；你的数据权限：全公司；"
+                + "2026-12-01 至 2026-12-22（16 个工作日）出勤率为 75%："
+                + "应出勤 32 人次，达标 24 人次，请假 8 人次。", vo.getAnswer());
+        verify(attendanceStatsService).calculate(eq("attendance_rate"), eq("2026-12-01"),
+                eq("2026-12-22"), eq(Set.of("E5", "E6")));
+        verify(dataScopeService).visibleEmployeeIds(EMPLOYEE, 2);
+        verifyNoInteractions(semanticQueryService);
+    }
+
+    @Test
+    void attendance_rate_company_uses_all_active_visible_employee_list() {
+        scope(3);
+        stubPlan(metricPlan("attendance_rate", "company", null, "2026-12-01", "2026-12-22"));
+        when(dataScopeService.visibleEmployeeList(EMPLOYEE, 3)).thenReturn(List.of("C1", "C2"));
+        AssistantAttendanceStatsService.StatsResult stats =
+                new AssistantAttendanceStatsService.StatsResult("attendance_rate", "2026-12-01", "2026-12-22",
+                        1, 2, 2, 0, 100, 0);
+        when(attendanceStatsService.calculate(eq("attendance_rate"), eq("2026-12-01"),
+                eq("2026-12-22"), eq(Set.of("C1", "C2")))).thenReturn(Optional.of(stats));
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "全公司本月出勤率");
+
+        assertFalse(vo.isRefused());
+        assertEquals("attendance_stats", vo.getEntity());
+        assertEquals("company", vo.getResultScope());
+        assertEquals("全公司", vo.getResultScopeLabel());
+        assertEquals("2026-12-01", vo.getDateFrom());
+        assertEquals("2026-12-22", vo.getDateTo());
+        assertEquals("本次查询范围：全公司；你的数据权限：全公司；"
+                + "2026-12-01 至 2026-12-22（1 个工作日）出勤率为 100%："
+                + "应出勤 2 人次，达标 2 人次，请假 0 人次。", vo.getAnswer());
+        verify(dataScopeService).visibleEmployeeList(EMPLOYEE, 3);
+        verify(dataScopeService, never()).visibleEmployeeIds(anyString(), anyInt());
+        verifyNoInteractions(semanticQueryService);
+    }
+
+    @Test
+    void late_count_company_passes_null_scope_filter_and_formats_count() {
+        scope(3);
+        stubPlan(metricPlan("late_count", "company", null, "2026-12-01", "2026-12-31"));
+        AssistantAttendanceStatsService.StatsResult stats =
+                new AssistantAttendanceStatsService.StatsResult("late_count", "2026-12-01", "2026-12-31",
+                        0, 0, 0, 0, 0, 3);
+        when(attendanceStatsService.calculate(eq("late_count"), eq("2026-12-01"),
+                eq("2026-12-31"), isNull())).thenReturn(Optional.of(stats));
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "全公司本月迟到次数");
+
+        assertFalse(vo.isRefused());
+        assertEquals("attendance_stats", vo.getEntity());
+        assertEquals("考勤统计", vo.getEntityLabel());
+        assertEquals("late_count", vo.getMetric());
+        assertEquals("2026-12-01", vo.getDateFrom());
+        assertEquals("2026-12-31", vo.getDateTo());
+        assertEquals(0, vo.getRowCount());
+        assertFalse(vo.isTruncated());
+        assertEquals("company", vo.getResultScope());
+        assertEquals("全公司", vo.getResultScopeLabel());
+        assertEquals("本次查询范围：全公司；你的数据权限：全公司；"
+                + "2026-12-01 至 2026-12-31 共迟到 3 次。", vo.getAnswer());
+        verifyNoInteractions(dataScopeService, semanticQueryService);
+    }
+
+    @Test
+    void late_count_self_uses_current_employee_and_scope1_company_is_refused() {
+        scope(1);
+        stubPlan(metricPlan("late_count", "self", null, "2026-12-01", "2026-12-31"));
+        AssistantAttendanceStatsService.StatsResult stats =
+                new AssistantAttendanceStatsService.StatsResult("late_count", "2026-12-01", "2026-12-31",
+                        0, 0, 0, 0, 0, 2);
+        when(attendanceStatsService.calculate(eq("late_count"), eq("2026-12-01"),
+                eq("2026-12-31"), eq(Set.of(EMPLOYEE)))).thenReturn(Optional.of(stats));
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "我这个月迟到几次");
+
+        assertFalse(vo.isRefused());
+        assertEquals("late_count", vo.getMetric());
+        assertEquals("self", vo.getResultScope());
+        assertEquals("本人", vo.getResultScopeLabel());
+        assertEquals("本次查询范围：本人；你的数据权限：本人；"
+                + "2026-12-01 至 2026-12-31 共迟到 2 次。", vo.getAnswer());
+        verifyNoInteractions(dataScopeService, semanticQueryService);
+
+        stubPlan(metricPlan("late_count", "company", null, "2026-12-01", "2026-12-31"));
+        AssistantDataQueryVO refused = service.query(EMPLOYEE, "全公司本月迟到次数");
+        assertTrue(refused.isRefused());
+        assertEquals("attendance_stats", refused.getEntity());
+        assertEquals("late_count", refused.getMetric());
+        assertEquals(0, refused.getRowCount());
+        assertNull(refused.getResultScope());
+        assertEquals("你当前的数据范围是“本人”，无法查询全公司数据。", refused.getAnswer());
+        verify(attendanceStatsService).calculate(eq("late_count"), eq("2026-12-01"),
+                eq("2026-12-31"), eq(Set.of(EMPLOYEE)));
+    }
+
+    @Test
+    void scope2_department_late_count_uses_department_tree_ids() {
+        scope(2);
+        stubPlan(metricPlan("late_count", "department", null, "2026-12-01", "2026-12-31"));
+        when(dataScopeService.visibleEmployeeIds(EMPLOYEE, 2)).thenReturn(Set.of("E1", "E2"));
+        AssistantAttendanceStatsService.StatsResult stats =
+                new AssistantAttendanceStatsService.StatsResult("late_count", "2026-12-01", "2026-12-31",
+                        0, 0, 0, 0, 0, 1);
+        when(attendanceStatsService.calculate(eq("late_count"), eq("2026-12-01"),
+                eq("2026-12-31"), eq(Set.of("E1", "E2")))).thenReturn(Optional.of(stats));
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "我们部门本月迟到次数");
+
+        assertFalse(vo.isRefused());
+        assertEquals("department", vo.getResultScope());
+        assertEquals("本部门及子部门", vo.getResultScopeLabel());
+        assertEquals("本部门及子部门", vo.getScopeLabel());
+        assertEquals("本次查询范围：本部门及子部门；你的数据权限：本部门及子部门；"
+                + "2026-12-01 至 2026-12-31 共迟到 1 次。", vo.getAnswer());
+        verify(dataScopeService).visibleEmployeeIds(EMPLOYEE, 2);
+        verifyNoInteractions(semanticQueryService);
+    }
+
+    @Test
+    void target_department_outside_current_department_refuses_stats_without_calculation() {
+        scope(3);
+        when(employeeFeignClient.getById(EMPLOYEE)).thenReturn(Result.success(employee("行政部")));
+        stubPlan(metricPlan("attendance_rate", "department", "研发部", "2026-12-01", "2026-12-22"));
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "研发部本月出勤率");
+
+        assertTrue(vo.isRefused());
+        assertEquals("attendance_stats", vo.getEntity());
+        assertEquals("attendance_rate", vo.getMetric());
+        assertEquals(0, vo.getRowCount());
+        assertNull(vo.getResultScope());
+        assertEquals("你当前的数据范围是“全公司”，暂不支持按部门名称查询其他部门的数据。", vo.getAnswer());
+        verifyNoInteractions(attendanceStatsService, semanticQueryService, dataScopeService);
+    }
+
+    @Test
+    void unknown_metric_returns_guidance_without_stats_call() {
+        scope(1);
+        stubPlan(metricPlan("overtime_rank", "self", null, "2026-12-01", "2026-12-31"));
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "我这个月加班排名");
+
+        assertFalse(vo.isRefused());
+        assertEquals(0, vo.getRowCount());
+        assertNull(vo.getMetric());
+        assertNull(vo.getEntity());
+        assertNull(vo.getDateFrom());
+        assertNull(vo.getDateTo());
+        assertNull(vo.getResultScope());
+        assertTrue(vo.getAnswer().contains("暂时无法理解要查的员工范围/条件"));
+        verifyNoInteractions(attendanceStatsService, semanticQueryService, dataScopeService);
+    }
+
+    @Test
+    void empty_stats_outcome_clears_stats_metadata_and_uses_guidance() {
+        scope(1);
+        stubPlan(metricPlan("attendance_rate", "self", null, "2026-12-02", "2026-12-01"));
+        when(attendanceStatsService.calculate(eq("attendance_rate"), eq("2026-12-02"),
+                eq("2026-12-01"), eq(Set.of(EMPLOYEE)))).thenReturn(Optional.empty());
+
+        AssistantDataQueryVO vo = service.query(EMPLOYEE, "我这个月出勤率");
+
+        assertFalse(vo.isRefused());
+        assertEquals(0, vo.getRowCount());
+        assertNull(vo.getMetric());
+        assertNull(vo.getEntity());
+        assertNull(vo.getEntityLabel());
+        assertNull(vo.getDateFrom());
+        assertNull(vo.getDateTo());
+        assertNull(vo.getResultScope());
+        assertTrue(vo.getAnswer().contains("暂时无法理解要查的员工范围/条件"));
+        verify(attendanceStatsService).calculate(eq("attendance_rate"), eq("2026-12-02"),
+                eq("2026-12-01"), eq(Set.of(EMPLOYEE)));
+        verifyNoInteractions(semanticQueryService, dataScopeService);
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private void scope(int scope) {
@@ -763,6 +969,18 @@ class AssistantDataQueryServiceTest {
         plan.setRequestedScope(requestedScope);
         plan.setTargetDepartmentName(targetDepartmentName);
         plan.setQuery(query);
+        return plan;
+    }
+
+    private static AiActQueryPlanResponse metricPlan(String metric, String requestedScope,
+                                                     String targetDepartmentName,
+                                                     String dateFrom, String dateTo) {
+        AiActQueryPlanResponse plan = new AiActQueryPlanResponse();
+        plan.setRequestedScope(requestedScope);
+        plan.setTargetDepartmentName(targetDepartmentName);
+        plan.setMetric(metric);
+        plan.setDateFrom(dateFrom);
+        plan.setDateTo(dateTo);
         return plan;
     }
 

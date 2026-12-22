@@ -2,6 +2,7 @@ package com.example.oa.business.support;
 
 import com.example.oa.business.feign.DepartmentFeignClient;
 import com.example.oa.business.feign.EmployeeFeignClient;
+import com.example.oa.business.pojo.dto.DepartmentInternalDTO;
 import com.example.oa.business.pojo.dto.EmployeeInternalDTO;
 import com.example.oa.common.result.Result;
 import lombok.RequiredArgsConstructor;
@@ -62,6 +63,54 @@ public class DataScopeService {
         } catch (Exception e) {
             log.warn("解析员工范围失败, fallback 到仅个人: {}", e.getMessage());
             return Set.of(employeeId);
+        }
+    }
+
+    /**
+     * B126：出勤率统计需要显式员工名单（scope=3 不能在分母里用 null 表示“全公司”）。
+     * <p>
+     * scope=1/2 与 {@link #visibleEmployeeIds} 同口径；scope=3 取所有部门树下的在职员工，
+     * 与看板 {@code getAllActiveEmployeeIds} 口径一致。查询失败保守返回空名单。
+     */
+    public List<String> visibleEmployeeList(String employeeId, int scope) {
+        if (scope == 3) {
+            return allActiveEmployeeIds();
+        }
+        Set<String> ids = visibleEmployeeIds(employeeId, scope);
+        return ids == null ? List.of() : new ArrayList<>(ids);
+    }
+
+    private List<String> allActiveEmployeeIds() {
+        try {
+            Result<List<DepartmentInternalDTO>> r = departmentFeignClient.listAll();
+            if (r != null && r.getData() != null) {
+                List<String> allDeptIds = new ArrayList<>();
+                collectDeptIds(r.getData(), allDeptIds);
+                if (!allDeptIds.isEmpty()) {
+                    Result<List<String>> empR = employeeFeignClient.getEmployeeIdsByDepts(allDeptIds);
+                    if (empR != null && empR.getData() != null) {
+                        return empR.getData();
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("查全公司员工失败，统计范围按空处理: {}", e.getMessage());
+        }
+        return List.of();
+    }
+
+    private void collectDeptIds(List<DepartmentInternalDTO> tree, List<String> result) {
+        if (tree == null) {
+            return;
+        }
+        for (DepartmentInternalDTO d : tree) {
+            if (d == null) {
+                continue;
+            }
+            result.add(d.getId());
+            if (d.getChildren() != null) {
+                collectDeptIds(d.getChildren(), result);
+            }
         }
     }
 
