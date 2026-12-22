@@ -115,7 +115,8 @@ public class AssistantDataQueryService {
             allowedIds = dataScopeService.visibleEmployeeIds(employeeId, 2);
         }
         if (restrict && (allowedIds == null || allowedIds.isEmpty())) {
-            vo.setAnswer(scopePrefix(actualScope) + "共查到 0 名员工，在当前范围内没有查到员工。");
+            fillResultScope(vo, effective);
+            vo.setAnswer(answer(actualScope, effective, List.of(), false));
             return vo;
         }
 
@@ -148,7 +149,8 @@ public class AssistantDataQueryService {
                 ? List.of() : result.getData();
         vo.setRowCount(rows.size());
         vo.setTruncated(result != null && result.isTruncated());
-        vo.setAnswer(answer(actualScope, rows, vo.isTruncated()));
+        fillResultScope(vo, effective);
+        vo.setAnswer(answer(actualScope, effective, rows, vo.isTruncated()));
         return vo;
     }
 
@@ -199,6 +201,16 @@ public class AssistantDataQueryService {
 
     private static String scopePrefix(int scope) {
         return "你当前的数据范围是“" + scopeLabel(scope) + "”，";
+    }
+
+    private static void fillResultScope(AssistantDataQueryVO vo, String effective) {
+        vo.setResultScope(effective);
+        vo.setResultScopeLabel(requestedLabel(effective));
+    }
+
+    private static String resultPrefix(int actualScope, String resultScope) {
+        return "本次查询范围：" + requestedLabel(resultScope)
+                + "；你的数据权限：" + scopeLabel(actualScope) + "；";
     }
 
     /** 归一化模型输出；null/空白/unspecified 视作未指定，不认识的取值返回 null（按无法理解处理）。 */
@@ -271,8 +283,9 @@ public class AssistantDataQueryService {
         return filter(field, op, value);
     }
 
-    private static String answer(int actualScope, List<Map<String, Object>> rows, boolean truncated) {
-        StringBuilder sb = new StringBuilder(scopePrefix(actualScope))
+    private static String answer(int actualScope, String resultScope, List<Map<String, Object>> rows,
+                                 boolean truncated) {
+        StringBuilder sb = new StringBuilder(resultPrefix(actualScope, resultScope))
                 .append("共查到 ").append(rows.size()).append(" 名员工");
         if (rows.isEmpty()) {
             sb.append("，在当前范围内没有查到员工。");

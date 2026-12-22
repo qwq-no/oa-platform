@@ -28,6 +28,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -81,6 +82,8 @@ class AssistantDataQueryServiceTest {
         assertEquals(1, vo.getScope());
         assertEquals("本人", vo.getScopeLabel());
         assertEquals("company", vo.getRequestedScope());
+        assertNull(vo.getResultScope());
+        assertNull(vo.getResultScopeLabel());
         assertEquals("你当前的数据范围是“本人”，无法查询全公司数据。", vo.getAnswer());
         verifyNoInteractions(semanticQueryService);
         verifyNoInteractions(dataScopeService);
@@ -94,6 +97,8 @@ class AssistantDataQueryServiceTest {
 
         assertTrue(vo.isRefused());
         assertEquals(0, vo.getRowCount());
+        assertNull(vo.getResultScope());
+        assertNull(vo.getResultScopeLabel());
         assertEquals("你当前的数据范围是“本人”，无法查询本部门及子部门数据。", vo.getAnswer());
         verifyNoInteractions(semanticQueryService);
     }
@@ -108,8 +113,10 @@ class AssistantDataQueryServiceTest {
 
         assertFalse(vo.isRefused());
         assertEquals("self", vo.getRequestedScope());
+        assertEquals("self", vo.getResultScope());
+        assertEquals("本人", vo.getResultScopeLabel());
         assertEquals(1, vo.getRowCount());
-        assertTrue(vo.getAnswer().contains("你当前的数据范围是“本人”"));
+        assertTrue(vo.getAnswer().startsWith("本次查询范围：本人；你的数据权限：本人；共查到 1 名员工"));
         assertTrue(vo.getAnswer().contains("共查到 1 名员工"));
         assertTrue(vo.getAnswer().contains("张三（EMP9001）"));
         SemanticQueryRequest request = capturedSemantic();
@@ -140,8 +147,11 @@ class AssistantDataQueryServiceTest {
         assertEquals(2, vo.getScope());
         assertEquals("本部门及子部门", vo.getScopeLabel());
         assertEquals("department", vo.getRequestedScope());
+        assertEquals("department", vo.getResultScope());
+        assertEquals("本部门及子部门", vo.getResultScopeLabel());
         assertEquals(2, vo.getRowCount());
-        assertTrue(vo.getAnswer().contains("你当前的数据范围是“本部门及子部门”"));
+        assertTrue(vo.getAnswer().startsWith(
+                "本次查询范围：本部门及子部门；你的数据权限：本部门及子部门；共查到 2 名员工"));
         assertTrue(vo.getAnswer().contains("共查到 2 名员工"));
         verify(dataScopeService).visibleEmployeeIds(EMPLOYEE, 2);
         assertIdFilterContains(capturedSemantic(), "E1", "E2");
@@ -156,6 +166,8 @@ class AssistantDataQueryServiceTest {
 
         assertTrue(vo.isRefused());
         assertEquals(0, vo.getRowCount());
+        assertNull(vo.getResultScope());
+        assertNull(vo.getResultScopeLabel());
         assertEquals("你当前的数据范围是“本部门及子部门”，无法查询全公司数据。", vo.getAnswer());
         verifyNoInteractions(semanticQueryService);
         verifyNoInteractions(dataScopeService);
@@ -174,6 +186,12 @@ class AssistantDataQueryServiceTest {
         assertEquals(3, vo.getScope());
         assertEquals("全公司", vo.getScopeLabel());
         assertEquals("department", vo.getRequestedScope());
+        assertEquals("department", vo.getResultScope());
+        assertEquals("本部门及子部门", vo.getResultScopeLabel());
+        assertTrue(vo.getAnswer().startsWith(
+                "本次查询范围：本部门及子部门；你的数据权限：全公司；共查到 1 名员工"));
+        assertFalse(vo.getAnswer().contains("全公司，共查到"));
+        assertFalse(vo.getAnswer().contains("你当前的数据范围"));
         verify(dataScopeService).visibleEmployeeIds(EMPLOYEE, 2);
         SemanticQueryRequest request = capturedSemantic();
         List<Object> ids = idFilterValue(request);
@@ -192,7 +210,9 @@ class AssistantDataQueryServiceTest {
         assertFalse(vo.isRefused());
         assertEquals(3, vo.getScope());
         assertEquals("company", vo.getRequestedScope());
-        assertTrue(vo.getAnswer().contains("你当前的数据范围是“全公司”"));
+        assertEquals("company", vo.getResultScope());
+        assertEquals("全公司", vo.getResultScopeLabel());
+        assertTrue(vo.getAnswer().startsWith("本次查询范围：全公司；你的数据权限：全公司；共查到 0 名员工"));
         verify(dataScopeService, never()).visibleEmployeeIds(anyString(), anyInt());
         SemanticQueryRequest request = capturedSemantic();
         assertEquals(1, request.getFilters().size());
@@ -209,6 +229,8 @@ class AssistantDataQueryServiceTest {
 
         assertEquals("unspecified", vo.getRequestedScope());
         assertFalse(vo.isRefused());
+        assertEquals("self", vo.getResultScope());
+        assertEquals("本人", vo.getResultScopeLabel());
         assertIdFilterContains(capturedSemantic(), EMPLOYEE);
         verifyNoInteractions(dataScopeService);
     }
@@ -224,6 +246,8 @@ class AssistantDataQueryServiceTest {
 
         assertEquals("unspecified", vo.getRequestedScope());
         assertFalse(vo.isRefused());
+        assertEquals("department", vo.getResultScope());
+        assertEquals("本部门及子部门", vo.getResultScopeLabel());
         verify(dataScopeService).visibleEmployeeIds(EMPLOYEE, 2);
         assertIdFilterContains(capturedSemantic(), "E1", "E2");
     }
@@ -238,6 +262,8 @@ class AssistantDataQueryServiceTest {
 
         assertEquals("unspecified", vo.getRequestedScope());
         assertFalse(vo.isRefused());
+        assertEquals("company", vo.getResultScope());
+        assertEquals("全公司", vo.getResultScopeLabel());
         assertEquals(0, capturedSemantic().getFilters().size());
         verifyNoInteractions(dataScopeService);
     }
@@ -274,6 +300,8 @@ class AssistantDataQueryServiceTest {
 
         assertTrue(vo.isRefused());
         assertEquals(0, vo.getRowCount());
+        assertNull(vo.getResultScope());
+        assertNull(vo.getResultScopeLabel());
         assertTrue(vo.getAnswer().contains("暂不支持"));
         assertTrue(vo.getAnswer().contains("你当前的数据范围是“全公司”"));
         verifyNoInteractions(semanticQueryService);
@@ -308,6 +336,8 @@ class AssistantDataQueryServiceTest {
         assertFalse(vo.isRefused());
         assertEquals(0, vo.getRowCount());
         assertEquals("unspecified", vo.getRequestedScope());
+        assertNull(vo.getResultScope());
+        assertNull(vo.getResultScopeLabel());
         assertTrue(vo.getAnswer().contains("你当前的数据范围是“本人”"));
         assertTrue(vo.getAnswer().contains("暂时无法理解要查的员工范围/条件，请说明本人、本部门还是全公司"));
         verifyNoInteractions(semanticQueryService);
@@ -359,7 +389,11 @@ class AssistantDataQueryServiceTest {
 
         assertFalse(vo.isRefused());
         assertEquals(0, vo.getRowCount());
+        assertEquals("department", vo.getResultScope());
+        assertEquals("本部门及子部门", vo.getResultScopeLabel());
         assertTrue(vo.getAnswer().contains("共查到 0 名员工"));
+        assertTrue(vo.getAnswer().startsWith(
+                "本次查询范围：本部门及子部门；你的数据权限：本部门及子部门；共查到 0 名员工"));
         assertTrue(vo.getAnswer().contains("在当前范围内没有查到员工"));
         verifyNoInteractions(semanticQueryService);
     }
@@ -373,7 +407,10 @@ class AssistantDataQueryServiceTest {
 
         assertFalse(vo.isRefused());
         assertEquals(0, vo.getRowCount());
+        assertEquals("self", vo.getResultScope());
+        assertEquals("本人", vo.getResultScopeLabel());
         assertTrue(vo.getAnswer().contains("共查到 0 名员工"));
+        assertTrue(vo.getAnswer().startsWith("本次查询范围：本人；你的数据权限：本人；共查到 0 名员工"));
         assertTrue(vo.getAnswer().contains("在当前范围内没有查到员工"));
     }
 
@@ -407,6 +444,9 @@ class AssistantDataQueryServiceTest {
 
         assertFalse(vo.isRefused());
         assertEquals(0, vo.getRowCount());
+        assertNull(vo.getResultScope());
+        assertNull(vo.getResultScopeLabel());
+        assertTrue(vo.getAnswer().startsWith("你当前的数据范围是“本人”，"));
         assertTrue(vo.getAnswer().contains("暂时无法执行这个员工查询条件"));
     }
 

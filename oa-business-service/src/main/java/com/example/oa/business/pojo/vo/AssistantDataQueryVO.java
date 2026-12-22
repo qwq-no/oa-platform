@@ -14,6 +14,10 @@ public class AssistantDataQueryVO {
     /** 当前登录人的实际数据范围：1=本人，2=本部门及子部门，3=全公司 */
     private int scope;
     private String scopeLabel;
+    /** 本次实际查询的范围：self | department | company；仅查询成功时有值 */
+    private String resultScope;
+    /** 本次实际查询范围的中文名：本人 / 本部门及子部门 / 全公司 */
+    private String resultScopeLabel;
     /** 本次返回的行数（最多 200） */
     private int rowCount;
     private boolean truncated;
