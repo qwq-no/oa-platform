@@ -3,6 +3,8 @@ package com.example.oa.ai.act;
 import com.example.oa.ai.client.DeepSeekClient;
 import com.example.oa.common.dto.AiActParseRequest;
 import com.example.oa.common.dto.AiActParseResponse;
+import com.example.oa.common.dto.AiActQueryPlanRequest;
+import com.example.oa.common.dto.AiActQueryPlanResponse;
 import com.example.oa.common.dto.AiActReviseRequest;
 import com.example.oa.common.dto.AiActReviseResponse;
 import com.example.oa.common.dto.AiActRouteRequest;
@@ -16,7 +18,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * B72：Agent 执行层的模型端点——只负责「说人话 → 结构化动作」，不写库、不持有登录态；B105 增加「问 / 办」路由。
+ * B72：Agent 执行层的模型端点——只负责「说人话 → 结构化动作」，不写库、不持有登录态；B105 增加「问 / 办」路由；
+ * B121 增加员工查询计划解析（仍然不写库、不查库，鉴权在 business）。
  * <p>
  * 两条硬约束沿用 {@code 59} 的教训：<b>关思考</b>（{@code thinking=false}）、
  * 预算只给 {@value #MAX_TOKENS}（开思考会把 150 token 吃光，表现为「什么都解析不出来」）。
@@ -31,6 +34,8 @@ public class AiActController {
     static final int MAX_TOKENS = 150;
     /** B105：路由只要一个 kind，预算压到最小（同样关思考）。 */
     static final int MAX_TOKENS_ROUTE = 60;
+    /** B121：只输出一个员工查询计划 JSON；关思考、小预算。 */
+    static final int MAX_TOKENS_QUERY_PLAN = 240;
     static final int MAX_TEXT = 500;
 
     private static final String PARSE_PROMPT = """
@@ -57,14 +62,31 @@ public class AiActController {
             """;
 
     private static final String ROUTE_PROMPT = """
-            你是企业 OA 助手的路由器。只判断用户这句话是「办事」(act) 还是「提问」(ask)，不要执行任何动作。
+            你是企业 OA 助手的路由器。只判断用户这句话是「办事」(act)、「提问」(ask) 还是「查系统员工数据」(query)，不要执行任何动作。
             动作白名单：申请请假、撤回请假、批量处理待办（通过/驳回）、发布通知。
             - act：用户明确要求办理一个可执行动作，例如「帮我请三天下周一到周三的年假」「把等我审批的请假都批了」
               「撤回我上个月那张请假单」「发个通知说明天下午停电两小时」。
               只要意图是办事就判 act，即使信息不完整（例如只说「帮我请假」没给日期），后续会再追问细节。
-            - ask：其他一切——问制度、查数据、闲聊，以及没有要求办理上述动作的话。
+            - query：用户要查系统数据库里的员工信息，例如「查一下我们部门的在职员工」「我自己的员工信息是什么」
+              「全公司有多少员工」「工号 EMP0005 的岗位」。
+            - ask：其他一切——问制度（如年假怎么算）、一般闲聊，以及没有要求办理上述动作或查询员工数据的话。
             只输出 JSON，不要解释，例如：
-            {"kind":"act"}
+            {"kind":"query"}
+            """;
+
+    private static final String QUERY_PLAN_PROMPT = """
+            你是企业 OA 助手的员工查询计划解析器。只输出一个 JSON，不写 SQL、不查数据库、不执行任何动作。
+            - query.entity 只能是 "employee"；query.traverse 必须是 []。
+            - filters 每项 {"field","op","value"}。field 只能是 real_name、employee_no、position、status；
+              status 用数字：1=在职，0=离职。
+            - op 只能是 eq、ne、gt、gte、lt、lte、in、not_in、contains（默认 eq）；in/not_in 的 value 是非空数组。
+            - 不要输出 id 或 department_id 过滤，后端会按当前登录人的数据范围加上。
+            - requestedScope 只能是 "self"（本人）、"department"（本部门/我们部门）或 "company"（全公司）；
+              它表示用户在问题里要求的范围，不是登录人的实际数据范围；用户没有明确说范围时用 "unspecified"。
+            - targetDepartmentName：只有用户点名了一个具体部门（如“研发部”）才填写该部门名；
+              用户说“我们部门/本部门”或没提部门名时填空字符串。
+            只输出 JSON，例如：
+            {"requestedScope":"department","targetDepartmentName":"","query":{"entity":"employee","filters":[{"field":"status","op":"eq","value":1}],"traverse":[]}}
             """;
 
     private final DeepSeekClient deepSeekClient;
@@ -151,7 +173,7 @@ public class AiActController {
     }
 
     /**
-     * B105：一句话 → {@code act} / {@code ask}。
+     * B105：一句话 → {@code act} / {@code ask}；B121 增加 {@code query}。
      * <p>
      * 判不出、调用失败、未配置 Key 一律降级为 {@code ask}（degraded=true）；路由只是分发，
      * 不写库、不执行动作，误判成提问不会产生任何副作用。
@@ -189,6 +211,52 @@ public class AiActController {
         }
         log.info("意图路由: kind={}, degraded={}, 正文 {} 字, 耗时 {}ms",
                 response.getKind(), response.isDegraded(), contentLength, System.currentTimeMillis() - start);
+        return Result.success(response);
+    }
+
+    /**
+     * B121：一句话 → 员工查询计划（仅限白名单字段）；不查库、不负责鉴权。
+     * <p>
+     * 未配置 Key、调用失败或模型输出不合法时 {@code degraded=true}，business 据此不查语义层；
+     * 不会退化成无范围全查。
+     */
+    @PostMapping("/query-plan")
+    public Result<AiActQueryPlanResponse> queryPlan(@RequestBody(required = false) AiActQueryPlanRequest request) {
+        AiActQueryPlanResponse response = new AiActQueryPlanResponse();
+        String text = request == null || request.getText() == null ? "" : request.getText().trim();
+        if (text.isEmpty()) {
+            response.setDegraded(true);
+            response.setReason("查询内容为空");
+            return Result.success(response);
+        }
+        if (text.length() > MAX_TEXT) {
+            text = text.substring(0, MAX_TEXT);
+        }
+        if (!deepSeekClient.configured()) {
+            response.setDegraded(true);
+            response.setReason("未配置 DeepSeek API Key");
+            log.warn("未配置 DeepSeek API Key，员工查询计划降级");
+            return Result.success(response);
+        }
+        String userPrompt = "用户问题：" + text
+                + "\n登录人的实际数据范围（只作上下文，不是用户请求的范围）：" + nullToEmpty(request.getScopeLabel())
+                + "\n本人所在部门名：" + nullToEmpty(request.getDeptName());
+        long start = System.currentTimeMillis();
+        try {
+            DeepSeekClient.Completion completion = deepSeekClient.complete(
+                    QUERY_PLAN_PROMPT, userPrompt, MAX_TOKENS_QUERY_PLAN, false);
+            AiActProtocol.fillQueryPlan(completion.content(), response);
+        } catch (Exception e) {
+            response.setDegraded(true);
+            response.setReason("查询计划调用失败: " + e.getMessage());
+            response.setQuery(null);
+            log.warn("员工查询计划调用失败: {}", e.getMessage());
+        }
+        log.info("员工查询计划: requestedScope={}, degraded={}, filters={}, 耗时 {}ms",
+                response.getRequestedScope(), response.isDegraded(),
+                response.getQuery() == null || response.getQuery().getFilters() == null
+                        ? 0 : response.getQuery().getFilters().size(),
+                System.currentTimeMillis() - start);
         return Result.success(response);
     }
 

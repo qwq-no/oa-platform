@@ -4,7 +4,9 @@ import com.example.oa.business.feign.AiActClient;
 import com.example.oa.business.pojo.dto.ActPlanRequest;
 import com.example.oa.business.pojo.dto.AssistantRouteRequest;
 import com.example.oa.business.pojo.vo.ActPlanVO;
+import com.example.oa.business.pojo.vo.AssistantDataQueryVO;
 import com.example.oa.business.service.AgentActService;
+import com.example.oa.business.service.AssistantDataQueryService;
 import com.example.oa.common.dto.AiActRouteResponse;
 import com.example.oa.common.exception.BusinessException;
 import com.example.oa.common.result.Result;
@@ -36,13 +38,15 @@ class AgentAssistantRouteTest {
 
     private AiActClient aiActClient;
     private AgentActService agentActService;
+    private AssistantDataQueryService dataQueryService;
     private AssistantController controller;
 
     @BeforeEach
     void setUp() {
         aiActClient = mock(AiActClient.class);
         agentActService = mock(AgentActService.class);
-        controller = new AssistantController(aiActClient, agentActService);
+        dataQueryService = mock(AssistantDataQueryService.class);
+        controller = new AssistantController(aiActClient, agentActService, dataQueryService);
     }
 
     @Test
@@ -132,6 +136,51 @@ class AgentAssistantRouteTest {
         Result<Map<String, Object>> result = call("帮我请假");
         assertEquals("ask", result.getData().get("kind"));
         verify(agentActService, never()).createPlan(any(), any());
+    }
+
+    @Test
+    void queryKind_returnsQueryWithoutCreatingPlanOrQueryingData() {
+        when(aiActClient.route(any())).thenReturn(Result.success(route("query", false)));
+        Result<Map<String, Object>> result = call("我们部门有哪些在职员工");
+        assertEquals(1, result.getCode());
+        assertEquals("query", result.getData().get("kind"));
+        verify(agentActService, never()).createPlan(any(), any());
+        verifyNoInteractions(dataQueryService);
+    }
+
+    @Test
+    void unknownKind_stillFallsBackToAsk() {
+        when(aiActClient.route(any())).thenReturn(Result.success(route("sql", false)));
+        Result<Map<String, Object>> result = call("帮我查薪资");
+        assertEquals("ask", result.getData().get("kind"));
+        verifyNoInteractions(dataQueryService);
+    }
+
+    @Test
+    void dataQuery_delegatesTextAndEmployeeIdToService() {
+        AssistantDataQueryVO vo = new AssistantDataQueryVO();
+        vo.setAnswer("ok");
+        when(dataQueryService.query("E1", "我自己的员工信息")).thenReturn(vo);
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getHeader("X-Employee-Id")).thenReturn("E1");
+        AssistantRouteRequest body = new AssistantRouteRequest();
+        body.setText("  我自己的员工信息  ");
+        Result<AssistantDataQueryVO> result = controller.dataQuery(request, body);
+        assertEquals(1, result.getCode());
+        assertSame(vo, result.getData());
+        verify(dataQueryService).query("E1", "我自己的员工信息");
+    }
+
+    @Test
+    void dataQuery_blankOrTooLong_isRejectedBeforeCallingService() {
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        AssistantRouteRequest blank = new AssistantRouteRequest();
+        blank.setText("   ");
+        assertEquals(0, controller.dataQuery(request, blank).getCode());
+        AssistantRouteRequest tooLong = new AssistantRouteRequest();
+        tooLong.setText("字".repeat(501));
+        assertEquals(0, controller.dataQuery(request, tooLong).getCode());
+        verifyNoInteractions(dataQueryService);
     }
 
     private Result<Map<String, Object>> call(String text) {

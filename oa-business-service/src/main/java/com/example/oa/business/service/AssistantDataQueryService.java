@@ -1,0 +1,302 @@
+package com.example.oa.business.service;
+
+import com.example.oa.business.context.UserContext;
+import com.example.oa.business.feign.AiActClient;
+import com.example.oa.business.feign.EmployeeFeignClient;
+import com.example.oa.business.pojo.dto.EmployeeInternalDTO;
+import com.example.oa.business.pojo.vo.AssistantDataQueryVO;
+import com.example.oa.business.semantic.dto.SemanticQueryRequest;
+import com.example.oa.business.semantic.service.SemanticQueryService;
+import com.example.oa.business.semantic.support.SemanticRequestException;
+import com.example.oa.business.semantic.vo.SemanticQueryResultVO;
+import com.example.oa.business.support.DataScopeService;
+import com.example.oa.common.dto.AiActQueryPlanRequest;
+import com.example.oa.common.dto.AiActQueryPlanResponse;
+import com.example.oa.common.result.Result;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * B121：AI 助手的受限员工数据查询。
+ * <p>
+ * 顺序固定：取登录态 scope → 模型只负责把问题变成计划 → 后端校验范围与白名单 →
+ * 按登录态重算员工 id 集合并强制加 {@code id in (...)} → 调既有语义查询（≤200 行）→ 用查询行拼答案。
+ * 模型无权决定数据范围，也不把模型文字当成答案；超范围/跨部门/降级都绝不调用语义查询。
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class AssistantDataQueryService {
+
+    static final String SELF = "self";
+    static final String DEPARTMENT = "department";
+    static final String COMPANY = "company";
+    static final String UNSPECIFIED = "unspecified";
+
+    static final String ANSWER_GUIDANCE =
+            "暂时无法理解要查的员工范围/条件，请说明本人、本部门还是全公司。";
+    private static final Set<String> ALLOWED_FIELDS = Set.of("real_name", "employee_no", "position", "status");
+    private static final Set<String> IDENTITY_FIELDS = Set.of("id", "department_id");
+    private static final Set<String> ALLOWED_OPS =
+            Set.of("eq", "ne", "gt", "gte", "lt", "lte", "in", "not_in", "contains");
+
+    private final AiActClient aiActClient;
+    private final SemanticQueryService semanticQueryService;
+    private final DataScopeService dataScopeService;
+    private final EmployeeFeignClient employeeFeignClient;
+
+    public AssistantDataQueryVO query(String employeeId, String text) {
+        int actualScope = actualScope();
+        AssistantDataQueryVO vo = base(actualScope);
+        if (employeeId == null || employeeId.isBlank()) {
+            vo.setAnswer(scopePrefix(actualScope) + "无法确定当前登录员工，请重新登录后再查询。");
+            return vo;
+        }
+
+        String deptName = currentDepartmentName(employeeId);
+        AiActQueryPlanResponse plan;
+        try {
+            AiActQueryPlanRequest planRequest = new AiActQueryPlanRequest();
+            planRequest.setText(text);
+            planRequest.setScopeLabel(scopeLabel(actualScope));
+            planRequest.setDeptName(deptName);
+            Result<AiActQueryPlanResponse> result = aiActClient.queryPlan(planRequest);
+            plan = result == null || result.getCode() == null || result.getCode() != 1
+                    ? null : result.getData();
+        } catch (Exception e) {
+            log.warn("员工查询计划调用失败，不查数: {}", e.getMessage());
+            plan = null;
+        }
+        if (plan == null || plan.isDegraded()) {
+            vo.setAnswer(scopePrefix(actualScope) + ANSWER_GUIDANCE);
+            return vo;
+        }
+
+        String requested = normalizeRequested(plan.getRequestedScope());
+        if (requested == null) {
+            vo.setAnswer(scopePrefix(actualScope) + ANSWER_GUIDANCE);
+            return vo;
+        }
+        vo.setRequestedScope(requested);
+        AiActQueryPlanResponse.Query query = plan.getQuery();
+        if (query == null || !"employee".equals(query.getEntity())) {
+            vo.setAnswer(scopePrefix(actualScope) + ANSWER_GUIDANCE);
+            return vo;
+        }
+
+        String targetDept = plan.getTargetDepartmentName();
+        if (targetDept != null && !targetDept.isBlank()
+                && (deptName == null || !targetDept.trim().equals(deptName))) {
+            vo.setRefused(true);
+            vo.setAnswer(scopePrefix(actualScope) + "暂不支持按部门名称查询其他部门的数据。");
+            return vo;
+        }
+
+        if (!withinScope(actualScope, requested)) {
+            vo.setRefused(true);
+            vo.setAnswer(scopePrefix(actualScope) + "无法查询" + requestedLabel(requested) + "数据。");
+            return vo;
+        }
+
+        String effective = effectiveScope(requested, actualScope);
+        Set<String> allowedIds = null;
+        boolean restrict = !COMPANY.equals(effective);
+        if (SELF.equals(effective)) {
+            allowedIds = Set.of(employeeId);
+        } else if (DEPARTMENT.equals(effective)) {
+            allowedIds = dataScopeService.visibleEmployeeIds(employeeId, 2);
+        }
+        if (restrict && (allowedIds == null || allowedIds.isEmpty())) {
+            vo.setAnswer(scopePrefix(actualScope) + "共查到 0 名员工，在当前范围内没有查到员工。");
+            return vo;
+        }
+
+        SemanticQueryRequest semantic = new SemanticQueryRequest();
+        semantic.setEntity("employee");
+        semantic.setTraverse(List.of());
+        List<SemanticQueryRequest.Filter> filters = new ArrayList<>();
+        if (restrict) {
+            filters.add(filter("id", "in", new ArrayList<>(new LinkedHashSet<>(allowedIds))));
+        }
+        if (query.getFilters() != null) {
+            for (AiActQueryPlanResponse.Filter modelFilter : query.getFilters()) {
+                SemanticQueryRequest.Filter safe = safeFilter(modelFilter);
+                if (safe != null) {
+                    filters.add(safe);
+                }
+            }
+        }
+        semantic.setFilters(filters);
+
+        SemanticQueryResultVO result;
+        try {
+            result = semanticQueryService.query(semantic);
+        } catch (SemanticRequestException e) {
+            log.info("助手员工查询条件被语义层拒绝: {}", e.getMessage());
+            vo.setAnswer(scopePrefix(actualScope) + "暂时无法执行这个员工查询条件，请换一种说法。");
+            return vo;
+        }
+        List<Map<String, Object>> rows = result == null || result.getData() == null
+                ? List.of() : result.getData();
+        vo.setRowCount(rows.size());
+        vo.setTruncated(result != null && result.isTruncated());
+        vo.setAnswer(answer(actualScope, rows, vo.isTruncated()));
+        return vo;
+    }
+
+    private String currentDepartmentName(String employeeId) {
+        try {
+            Result<EmployeeInternalDTO> result = employeeFeignClient.getById(employeeId);
+            EmployeeInternalDTO employee = result == null ? null : result.getData();
+            return employee == null ? null : employee.getDepartmentName();
+        } catch (Exception e) {
+            log.warn("查询当前员工部门名失败，按无部门名继续: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private static AssistantDataQueryVO base(int actualScope) {
+        AssistantDataQueryVO vo = new AssistantDataQueryVO();
+        vo.setRefused(false);
+        vo.setRequestedScope(UNSPECIFIED);
+        vo.setScope(actualScope);
+        vo.setScopeLabel(scopeLabel(actualScope));
+        vo.setAnswer("");
+        vo.setRowCount(0);
+        vo.setTruncated(false);
+        return vo;
+    }
+
+    private static int actualScope() {
+        int scope = UserContext.getScope();
+        return scope >= 1 && scope <= 3 ? scope : 1;
+    }
+
+    private static String scopeLabel(int scope) {
+        return switch (scope) {
+            case 2 -> "本部门及子部门";
+            case 3 -> "全公司";
+            default -> "本人";
+        };
+    }
+
+    private static String requestedLabel(String requested) {
+        return switch (requested) {
+            case SELF -> "本人";
+            case DEPARTMENT -> "本部门及子部门";
+            case COMPANY -> "全公司";
+            default -> "";
+        };
+    }
+
+    private static String scopePrefix(int scope) {
+        return "你当前的数据范围是“" + scopeLabel(scope) + "”，";
+    }
+
+    /** 归一化模型输出；null/空白/unspecified 视作未指定，不认识的取值返回 null（按无法理解处理）。 */
+    static String normalizeRequested(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return UNSPECIFIED;
+        }
+        String value = raw.trim().toLowerCase();
+        return switch (value) {
+            case SELF, DEPARTMENT, COMPANY, UNSPECIFIED -> value;
+            default -> null;
+        };
+    }
+
+    static boolean withinScope(int actualScope, String requested) {
+        return switch (requested) {
+            case SELF -> true;
+            case DEPARTMENT -> actualScope >= 2;
+            case COMPANY -> actualScope == 3;
+            case UNSPECIFIED -> true;
+            default -> false;
+        };
+    }
+
+    /** 未指定范围时：scope1 用本人，scope2 用本部门树，scope3 用全公司。 */
+    static String effectiveScope(String requested, int actualScope) {
+        if (SELF.equals(requested) || DEPARTMENT.equals(requested) || COMPANY.equals(requested)) {
+            return requested;
+        }
+        return switch (actualScope) {
+            case 2 -> DEPARTMENT;
+            case 3 -> COMPANY;
+            default -> SELF;
+        };
+    }
+
+    private static SemanticQueryRequest.Filter filter(String field, String op, Object value) {
+        SemanticQueryRequest.Filter filter = new SemanticQueryRequest.Filter();
+        filter.setField(field);
+        filter.setOp(op);
+        filter.setValue(value);
+        return filter;
+    }
+
+    /**
+     * 模型给的过滤条件只复制安全部分：id/department_id 与其他非白名单字段直接丢弃，
+     * 运算符/值不合法也丢弃。前端或模型都不能通过 filter 改变服务端算出的范围。
+     */
+    private static SemanticQueryRequest.Filter safeFilter(AiActQueryPlanResponse.Filter source) {
+        if (source == null || source.getField() == null) {
+            return null;
+        }
+        String field = source.getField().trim();
+        if (IDENTITY_FIELDS.contains(field) || !ALLOWED_FIELDS.contains(field)) {
+            return null;
+        }
+        String op = source.getOp() == null || source.getOp().isBlank()
+                ? "eq" : source.getOp().trim().toLowerCase();
+        if (!ALLOWED_OPS.contains(op)) {
+            return null;
+        }
+        Object value = source.getValue();
+        if (value == null || value instanceof Map<?, ?> || value instanceof Collection<?>) {
+            if (!("in".equals(op) || "not_in".equals(op)) || !(value instanceof Collection<?> values)
+                    || values.isEmpty()) {
+                return null;
+            }
+            return filter(field, op, new ArrayList<>(values));
+        }
+        return filter(field, op, value);
+    }
+
+    private static String answer(int actualScope, List<Map<String, Object>> rows, boolean truncated) {
+        StringBuilder sb = new StringBuilder(scopePrefix(actualScope))
+                .append("共查到 ").append(rows.size()).append(" 名员工");
+        if (rows.isEmpty()) {
+            sb.append("，在当前范围内没有查到员工。");
+            return sb.toString();
+        }
+        sb.append("：");
+        int shown = Math.min(10, rows.size());
+        for (int i = 0; i < shown; i++) {
+            if (i > 0) {
+                sb.append('、');
+            }
+            Map<String, Object> row = rows.get(i);
+            Object name = row == null ? null : row.get("employee.real_name");
+            Object no = row == null ? null : row.get("employee.employee_no");
+            sb.append(name == null ? "（未知）" : name)
+                    .append('（').append(no == null ? "—" : no).append('）');
+        }
+        if (rows.size() > shown) {
+            sb.append(" 等，仅列出前 10 名");
+        }
+        sb.append('。');
+        if (truncated) {
+            sb.append("结果超过 200 条，已截断。");
+        }
+        return sb.toString();
+    }
+}

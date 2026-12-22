@@ -2,6 +2,8 @@ package com.example.oa.business.feign;
 
 import com.example.oa.common.dto.AiActParseRequest;
 import com.example.oa.common.dto.AiActParseResponse;
+import com.example.oa.common.dto.AiActQueryPlanRequest;
+import com.example.oa.common.dto.AiActQueryPlanResponse;
 import com.example.oa.common.dto.AiActReviseRequest;
 import com.example.oa.common.dto.AiActReviseResponse;
 import com.example.oa.common.dto.AiActRouteRequest;
@@ -28,4 +30,8 @@ public interface AiActClient {
     /** B105：判断一句话是提问（ask）还是办事（act）。 */
     @PostMapping("/route")
     Result<AiActRouteResponse> route(@RequestBody AiActRouteRequest request);
+
+    /** B121：把员工数据问题解析成受白名单约束的查询计划（不查库、不鉴权）。 */
+    @PostMapping("/query-plan")
+    Result<AiActQueryPlanResponse> queryPlan(@RequestBody AiActQueryPlanRequest request);
 }
