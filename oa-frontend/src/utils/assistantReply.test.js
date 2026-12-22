@@ -85,6 +85,11 @@ describe('数据查询卡片视图', () => {
       refused: false,
       entity: 'employee',
       entityLabel: '员工',
+      metric: '',
+      dateFrom: '',
+      dateTo: '',
+      isMetric: false,
+      hasStatsRange: false,
       title: '员工数据查询',
       rowUnit: '名',
       answer: ALLOWED.answer,
@@ -114,6 +119,11 @@ describe('数据查询卡片视图', () => {
       resultScopeLabel: '',
       entity: '',
       entityLabel: '',
+      metric: '',
+      dateFrom: '',
+      dateTo: '',
+      isMetric: false,
+      hasStatsRange: false,
       title: '数据查询',
       rowUnit: '条',
       rowCount: 0,
@@ -128,6 +138,11 @@ describe('数据查询卡片视图', () => {
       answer: '',
       entity: '',
       entityLabel: '',
+      metric: '',
+      dateFrom: '',
+      dateTo: '',
+      isMetric: false,
+      hasStatsRange: false,
       title: '数据查询',
       rowUnit: '条',
       scopeLabel: '',
@@ -185,6 +200,111 @@ describe('数据查询卡片视图', () => {
       title: '请假记录查询',
       rowUnit: '条',
       statusText: '范围受限',
+    })
+  })
+
+  it.each([
+    ['attendance_rate', '2026-12-22', '2026-12-22'],
+    ['late_count', '2026-12-01', '2026-12-31'],
+  ])('考勤统计 %s：标题「考勤统计」并带统计区间', (metric, dateFrom, dateTo) => {
+    const view = assistantQueryView({
+      refused: false,
+      entity: 'attendance_stats',
+      entityLabel: '考勤统计',
+      metric,
+      dateFrom,
+      dateTo,
+      answer: `本次查询范围：本部门及子部门；你的数据权限：全公司；统计区间：${dateFrom} 至 ${dateTo}。`,
+      scopeLabel: '全公司',
+      resultScopeLabel: '本部门及子部门',
+      rowCount: 0,
+      truncated: false,
+    })
+    expect(view).toMatchObject({
+      entity: 'attendance_stats',
+      entityLabel: '考勤统计',
+      metric,
+      dateFrom,
+      dateTo,
+      isMetric: true,
+      hasStatsRange: true,
+      title: '考勤统计',
+      rowUnit: '条',
+      rowCount: 0,
+      statusText: '查询完成',
+    })
+  })
+
+  it('考勤统计拒绝态：标题与 metric 保留，日期为空时不显示统计区间', () => {
+    const view = assistantQueryView({
+      refused: true,
+      entity: 'attendance_stats',
+      entityLabel: '考勤统计',
+      metric: 'late_count',
+      dateFrom: null,
+      dateTo: null,
+      answer: '你当前的数据范围是“本人”，无法查询全公司数据。',
+      scopeLabel: '本人',
+      resultScopeLabel: null,
+      rowCount: 0,
+    })
+    expect(view).toMatchObject({
+      refused: true,
+      entity: 'attendance_stats',
+      entityLabel: '考勤统计',
+      metric: 'late_count',
+      dateFrom: '',
+      dateTo: '',
+      isMetric: true,
+      hasStatsRange: false,
+      title: '考勤统计',
+      statusText: '范围受限',
+    })
+  })
+
+  it('未知指标/降级：实体与统计字段全空时回退「数据查询」，无统计区间', () => {
+    const view = assistantQueryView({
+      refused: false,
+      entity: null,
+      entityLabel: null,
+      metric: null,
+      dateFrom: null,
+      dateTo: null,
+      answer: '暂时无法理解这个统计指标。',
+      scopeLabel: '',
+      resultScopeLabel: null,
+      rowCount: 0,
+    })
+    expect(view).toMatchObject({
+      entity: '',
+      entityLabel: '',
+      metric: '',
+      dateFrom: '',
+      dateTo: '',
+      isMetric: false,
+      hasStatsRange: false,
+      title: '数据查询',
+      rowCount: 0,
+    })
+  })
+
+  it.each([
+    ['2026-12-22', ''],
+    ['', '2026-12-31'],
+  ])('考勤统计缺少任一日期（%s/%s）时不进入统计区间', (dateFrom, dateTo) => {
+    const view = assistantQueryView({
+      refused: false,
+      entity: 'attendance_stats',
+      entityLabel: '考勤统计',
+      metric: 'attendance_rate',
+      dateFrom,
+      dateTo,
+      rowCount: 0,
+    })
+    expect(view).toMatchObject({
+      isMetric: true,
+      hasStatsRange: false,
+      title: '考勤统计',
     })
   })
 })

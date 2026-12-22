@@ -20,6 +20,7 @@ const QUERY_ENTITY_TITLES = new Map([
   ['attendance_record', '考勤记录查询'],
   ['leave_request', '请假记录查询'],
   ['leave_balance', '假期额度查询'],
+  ['attendance_stats', '考勤统计'],
 ])
 
 /**
@@ -30,6 +31,11 @@ export function assistantQueryView(data) {
   const refused = data?.refused === true
   const entity = typeof data?.entity === 'string' ? data.entity : ''
   const entityLabel = typeof data?.entityLabel === 'string' ? data.entityLabel : ''
+  const metric = typeof data?.metric === 'string' ? data.metric : ''
+  const dateFrom = typeof data?.dateFrom === 'string' ? data.dateFrom : ''
+  const dateTo = typeof data?.dateTo === 'string' ? data.dateTo : ''
+  const isMetric = !!metric
+  const hasStatsRange = isMetric && !!dateFrom && !!dateTo
   const rowCount = Number(data?.rowCount)
   const title = QUERY_ENTITY_TITLES.get(entity) || '数据查询'
   return {
@@ -37,6 +43,11 @@ export function assistantQueryView(data) {
     answer: typeof data?.answer === 'string' ? data.answer : '',
     entity,
     entityLabel,
+    metric,
+    dateFrom,
+    dateTo,
+    isMetric,
+    hasStatsRange,
     title,
     rowUnit: entity === 'employee' ? '名' : '条',
     scopeLabel: data?.scopeLabel == null ? '' : String(data.scopeLabel),

@@ -89,8 +89,13 @@
                 <div v-if="!queryView(t).refused" class="query-meta">
                   <span>本次查询范围：{{ queryView(t).resultScopeLabel }}</span>
                   <span>你的数据权限：{{ queryView(t).scopeLabel }}</span>
-                  <span>返回 {{ queryView(t).rowCount }} {{ queryView(t).rowUnit }}</span>
-                  <el-tag v-if="queryView(t).truncated" type="warning" size="small">已截断</el-tag>
+                  <template v-if="queryView(t).hasStatsRange">
+                    <span>统计区间：{{ queryView(t).dateFrom }} 至 {{ queryView(t).dateTo }}</span>
+                  </template>
+                  <template v-else-if="queryView(t).entity && !queryView(t).isMetric">
+                    <span>返回 {{ queryView(t).rowCount }} {{ queryView(t).rowUnit }}</span>
+                    <el-tag v-if="queryView(t).truncated" type="warning" size="small">已截断</el-tag>
+                  </template>
                 </div>
                 <div v-else-if="queryView(t).scopeLabel" class="query-meta">
                   <span>你的数据权限：{{ queryView(t).scopeLabel }}</span>
